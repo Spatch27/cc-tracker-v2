@@ -5,6 +5,7 @@ import {
   ApprovalRequiredError,
   ApprovalStaleError,
   ForbiddenGovernanceActionError,
+  ProposalConflictError,
   ProposalGovernanceService,
   type ChangeProposalRecord,
   type ProposalStore,
@@ -398,5 +399,56 @@ describe("proposal governance (Phase 1 exit check)", () => {
     expect(retried.outcome).toBe("applied");
     expect(retried.proposal.status).toBe("applied");
     expect(retried.proposal.applyError).toBeNull();
+  });
+
+  it("flags ProposalConflictError as status conflict without mutating tracker state", async () => {
+    const store = createInMemoryProposalStore();
+    const service = new ProposalGovernanceService(store);
+    const folkClient = createFakeFolkClient(basePerson);
+
+    const proposal = await service.createProposal({
+      targetSystem: "tracker",
+      entityType: "breakfast_event",
+      entityId: "inv_stale",
+      summary: "Update stale invitee",
+      proposedChangesJson: {
+        _operation: "update_breakfast_invitation_status",
+        _eventId: "evt_1",
+        _invitationId: "inv_stale",
+        responseStatus: "interested_next_time",
+      },
+      baseSnapshotJson: {
+        responseStatus: "no_response",
+      },
+    });
+
+    await service.approveProposal({
+      proposalId: proposal.id,
+      approverUserId: "founder_tim",
+      actorType: "human",
+    });
+
+    const result = await service.applyApprovedProposal({
+      proposalId: proposal.id,
+      folkClient,
+      applyTrackerChange: async () => {
+        throw new ProposalConflictError(
+          "Invitee changed since proposed (was no_response, now accepted)",
+          [
+            {
+              field: "responseStatus",
+              baseValue: "no_response",
+              liveFolkValue: "accepted",
+              proposedValue: "interested_next_time",
+            },
+          ],
+        );
+      },
+    });
+
+    expect(result.outcome).toBe("conflict");
+    expect(result.proposal.status).toBe("conflict");
+    expect(result.proposal.applyError).toContain("Invitee changed since proposed");
+    expect(result.conflicts?.[0]?.liveFolkValue).toBe("accepted");
   });
 });

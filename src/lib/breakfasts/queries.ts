@@ -4,6 +4,7 @@ import { schema } from "@/db";
 import { ensureAllowlistedFounders } from "@/lib/founders";
 import {
   calculateBreakfastCapacity,
+  computeInviteeLastActivityAt,
   formatLocaleLabel,
   isPostEventActivity,
   isPostEventMessage,
@@ -181,14 +182,10 @@ export async function loadFullBreakfastWorkspace(
     const allPersonActs = eventActivities.filter(
       (a) => a.folkPersonLinkId === inv.folkPersonLinkId,
     );
-    const activityDates: number[] = [
-      ...allPersonActs.map((a) => a.occurredAt.getTime()),
-      ...invHistory.map((h) => h.createdAt.getTime()),
-    ];
-    const lastActivityAt =
-      activityDates.length > 0
-        ? new Date(Math.max(...activityDates)).toISOString()
-        : null;
+    const lastActivityAt = computeInviteeLastActivityAt({
+      outreachOccurredAt: allPersonActs.map((a) => a.occurredAt),
+      historyCreatedAt: invHistory.map((h) => h.createdAt),
+    });
 
     return {
       ...inv,
@@ -237,7 +234,7 @@ export async function loadFullBreakfastWorkspace(
   const otherEventIds = otherSameLocaleEvents.map((e) => e.id);
   const currentPersonIdSet = new Set(personIds);
 
-  let manualCarryForwardOptions: Array<{
+  const manualCarryForwardOptions: Array<{
     folkPersonLinkId: string;
     fullName: string;
     email: string | null;
@@ -402,6 +399,9 @@ export async function listBreakfastsSummary(db: AppDatabase) {
   const queuedCompanyMap = new Map(queuedCompanies.map((c) => [c.id, c.name]));
   const queuedPersonMap = new Map(queuedPeople.map((p) => [p.id, p]));
   const eventTitleMap = new Map(events.map((e) => [e.id, e.title]));
+  const inviteByEventPerson = new Map(
+    invitations.map((inv) => [`${inv.eventId}:${inv.folkPersonLinkId}`, inv]),
+  );
 
   const queueCountsByLocale: Record<string, number> = {};
   for (const q of activeQueuedRows) {
@@ -415,6 +415,9 @@ export async function listBreakfastsSummary(db: AppDatabase) {
       const companyName = p?.folkCompanyLinkId
         ? (queuedCompanyMap.get(p.folkCompanyLinkId) ?? null)
         : null;
+      const sourceInv = inviteByEventPerson.get(
+        `${q.sourceEventId}:${q.folkPersonLinkId}`,
+      );
       return {
         id: q.id,
         locale: formatLocaleLabel(q.locale),
@@ -424,6 +427,11 @@ export async function listBreakfastsSummary(db: AppDatabase) {
         email: p?.email ?? null,
         sourceEventId: q.sourceEventId,
         sourceEventTitle: eventTitleMap.get(q.sourceEventId) ?? "Earlier breakfast",
+        sourceCarryForwardLocales:
+          sourceInv?.carryForwardLocales &&
+          sourceInv.carryForwardLocales.length > 0
+            ? sourceInv.carryForwardLocales
+            : [formatLocaleLabel(q.locale)],
         createdAt: q.createdAt,
       };
     })

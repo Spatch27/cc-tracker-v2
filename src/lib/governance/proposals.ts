@@ -90,6 +90,16 @@ export interface ConflictDetail {
   proposedValue: unknown;
 }
 
+export class ProposalConflictError extends Error {
+  readonly conflicts: ConflictDetail[];
+
+  constructor(message: string, conflicts: ConflictDetail[]) {
+    super(message);
+    this.name = "ProposalConflictError";
+    this.conflicts = conflicts;
+  }
+}
+
 export interface ApplyProposalResult {
   proposal: ChangeProposalRecord;
   outcome: "applied" | "already_applied" | "conflict";
@@ -477,6 +487,17 @@ export class ProposalGovernanceService {
       try {
         trackerEffect = await params.applyTrackerChange(existing);
       } catch (err) {
+        if (err instanceof ProposalConflictError) {
+          const conflicted = await this.store.update(existing.id, {
+            status: "conflict",
+            applyError: err.message,
+          });
+          return {
+            proposal: conflicted,
+            outcome: "conflict",
+            conflicts: err.conflicts,
+          };
+        }
         const message =
           err instanceof Error ? err.message : "Failed to apply tracker change";
         await this.store.update(existing.id, {

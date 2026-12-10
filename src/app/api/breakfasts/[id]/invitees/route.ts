@@ -4,13 +4,19 @@ import { getDb, isDatabaseConfigured, schema } from "@/db";
 import { errorResponse } from "@/lib/api-auth";
 import { requireFounderSession } from "@/lib/auth";
 import { syncCarryForwardForInvitation } from "@/lib/breakfasts/mutations";
-import { loadBreakfastCapacityForEvent } from "@/lib/breakfasts/queries";
 import {
+  loadBreakfastCapacityForEvent,
+  loadFullBreakfastWorkspace,
+} from "@/lib/breakfasts/queries";
+import {
+  buildInviteDraftMessage,
   evaluateInvitationAcceptance,
   isConfirmedGuestSeat,
   normalizeCarryForwardLocales,
+  selectBulkInviteDraftCandidates,
 } from "@/lib/breakfasts/rules";
 import { recordAuditEvent } from "@/lib/governance/audit";
+import { computeMessageContentHash } from "@/lib/governance/hashing";
 
 export const dynamic = "force-dynamic";
 
@@ -281,9 +287,15 @@ export async function POST(
   }
 }
 
-const bulkInviteeActionSchema = z.object({
-  action: z.literal("mark_all_confirmed_attended"),
-});
+const bulkInviteeActionSchema = z.discriminatedUnion("action", [
+  z.object({
+    action: z.literal("mark_all_confirmed_attended"),
+  }),
+  z.object({
+    action: z.literal("bulk_draft_invites"),
+    senderUserId: z.string().uuid().optional(),
+  }),
+]);
 
 export async function PATCH(
   request: Request,
@@ -299,8 +311,79 @@ export async function PATCH(
     }
 
     const { id: eventId } = await context.params;
-    bulkInviteeActionSchema.parse(await request.json());
+    const body = bulkInviteeActionSchema.parse(await request.json());
     const db = getDb();
+
+    if (body.action === "bulk_draft_invites") {
+      const ws = await loadFullBreakfastWorkspace(db, eventId);
+      const senderUserId =
+        body.senderUserId ?? founder.userId ?? ws.founders[0]?.id;
+      if (!senderUserId) {
+        return Response.json(
+          { error: "No sender founder account resolved" },
+          { status: 400 },
+        );
+      }
+
+      const candidates = selectBulkInviteDraftCandidates(ws.invitations);
+      const provisionalCount = ws.invitations.filter(
+        (i) => i.responseStatus === "provisional",
+      ).length;
+
+      for (const inv of candidates) {
+        const person = inv.person!;
+        const email = person.email!.trim();
+        const draft = buildInviteDraftMessage({
+          firstName: person.fullName.split(/\s+/)[0] || person.fullName,
+          locale: ws.event.locale,
+          eventTitle: ws.event.title,
+          eventDate: ws.event.eventDate,
+          venueName: ws.event.venueName,
+          isWaitlistOffer: false,
+        });
+        const contentHash = computeMessageContentHash({
+          senderUserId,
+          recipientName: person.fullName,
+          recipientAddress: email,
+          channel: "email",
+          subject: draft.subject,
+          body: draft.body,
+        });
+
+        await db.insert(schema.messageApprovals).values({
+          breakfastEventId: eventId,
+          folkPersonLinkId: inv.folkPersonLinkId,
+          senderUserId,
+          recipientName: person.fullName,
+          recipientAddress: email,
+          channel: "email",
+          subject: draft.subject,
+          body: draft.body,
+          contentHash,
+          proposedByUserId: founder.userId,
+          status: "awaiting_approval",
+        });
+      }
+
+      await recordAuditEvent({
+        actorType: "human",
+        actorUserId: founder.userId,
+        action: "breakfast_bulk_invite_drafts_queued",
+        entityType: "breakfast_event",
+        entityId: eventId,
+        newValue: {
+          createdCount: candidates.length,
+          skippedCount: Math.max(0, provisionalCount - candidates.length),
+        },
+        outcome: "succeeded",
+      });
+
+      return Response.json({
+        ok: true,
+        createdCount: candidates.length,
+        skippedCount: Math.max(0, provisionalCount - candidates.length),
+      });
+    }
 
     const { invitations } = await loadBreakfastCapacityForEvent(db, eventId);
     const toMark = invitations.filter(

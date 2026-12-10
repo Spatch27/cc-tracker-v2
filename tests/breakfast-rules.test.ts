@@ -3,18 +3,24 @@ import {
   BreakfastRuleError,
   buildInviteDraftMessage,
   calculateBreakfastCapacity,
+  computeInviteeLastActivityAt,
   deriveChaseCount,
   deriveInvitationPatchForSentMessage,
   evaluateCancellation,
   evaluateInvitationAcceptance,
   evaluateManualWaitlistConfirm,
   evaluateManualWaitlistOffer,
+  isPaymentOverdue,
   isPostEventActivity,
   isPostEventMessage,
   partitionBreakfastEvents,
   partitionConsumableQueueRows,
   planCarryForwardDiff,
+  removeLocaleFromCarryForward,
   selectAutomaticCarryForwardCandidates,
+  selectBulkInviteDraftCandidates,
+  shouldDemoteForOverbooking,
+  shouldRunCarryForwardSync,
 } from "@/lib/breakfasts/rules";
 
 describe("CMO Breakfast domain rules (Phase 2 exit checks)", () => {
@@ -436,5 +442,140 @@ describe("CMO Breakfast domain rules (Phase 2 exit checks)", () => {
         currentChaseStatus: "none",
       }),
     ).toBeNull();
+  });
+
+  it("flags overbooked acceptances so the second concurrent acceptance demotes to waitlist", () => {
+    const capAfterFirst = calculateBreakfastCapacity({
+      totalCapacity: 4,
+      attendingHostCount: 2,
+      invitations: [
+        { responseStatus: "accepted", attendanceOutcome: "pending", waitlistStatus: "none" },
+        { responseStatus: "accepted", attendanceOutcome: "pending", waitlistStatus: "none" },
+      ],
+    });
+    expect(shouldDemoteForOverbooking(capAfterFirst, true)).toBe(false);
+
+    const capAfterRace = calculateBreakfastCapacity({
+      totalCapacity: 4,
+      attendingHostCount: 2,
+      invitations: [
+        { responseStatus: "accepted", attendanceOutcome: "pending", waitlistStatus: "none" },
+        { responseStatus: "accepted", attendanceOutcome: "pending", waitlistStatus: "none" },
+        { responseStatus: "accepted", attendanceOutcome: "pending", waitlistStatus: "none" },
+      ],
+    });
+    expect(capAfterRace.confirmedGuestCount).toBe(3);
+    expect(capAfterRace.guestCapacity).toBe(2);
+    expect(shouldDemoteForOverbooking(capAfterRace, true)).toBe(true);
+    expect(shouldDemoteForOverbooking(capAfterRace, false)).toBe(false);
+  });
+
+  it("runs carry-forward sync only when status, cities, reason, or suppression changed and computes added cities", () => {
+    expect(
+      shouldRunCarryForwardSync({
+        previousResponseStatus: "interested_next_time",
+        nextResponseStatus: "interested_next_time",
+        previousLocales: ["Bristol"],
+        nextLocales: ["Bristol"],
+        previousReason: "Away",
+        nextReason: "Away",
+        previousSuppressed: false,
+        nextSuppressed: false,
+      }),
+    ).toBe(false);
+
+    expect(
+      shouldRunCarryForwardSync({
+        previousResponseStatus: "interested_next_time",
+        nextResponseStatus: "interested_next_time",
+        previousLocales: ["Bristol"],
+        nextLocales: ["Bristol", "London"],
+        previousReason: "Away",
+        nextReason: "Away",
+        previousSuppressed: false,
+        nextSuppressed: false,
+      }),
+    ).toBe(true);
+
+    expect(
+      shouldRunCarryForwardSync({
+        previousResponseStatus: "no_response",
+        nextResponseStatus: "declined",
+        previousLocales: null,
+        nextLocales: null,
+        previousReason: null,
+        nextReason: null,
+        previousSuppressed: false,
+        nextSuppressed: false,
+      }),
+    ).toBe(false);
+
+    const addedOnly = planCarryForwardDiff({
+      wasInterested: true,
+      isNowInterested: true,
+      previousLocales: ["Bristol"],
+      nextLocales: ["Bristol", "London"],
+      sourceLocale: "Bristol",
+    });
+    expect(addedOnly.addedTargetLocales).toEqual(["London"]);
+    expect(addedOnly.removedNormalizedLocales).toEqual([]);
+  });
+
+  it("removes a city from carryForwardLocales cleanly when deleting a queue row", () => {
+    const partial = removeLocaleFromCarryForward(["Bristol", "London"], "London");
+    expect(partial).toEqual({ nextLocales: ["Bristol"], isEmpty: false });
+
+    const last = removeLocaleFromCarryForward(["Bristol"], "bristol");
+    expect(last).toEqual({ nextLocales: [], isEmpty: true });
+  });
+
+  it("computes invitee lastActivityAt consistently and filters bulk drafts & overdue payments", () => {
+    expect(
+      computeInviteeLastActivityAt({
+        outreachOccurredAt: ["2026-05-01T10:00:00.000Z", null],
+        historyCreatedAt: [new Date("2026-05-12T08:00:00.000Z")],
+      }),
+    ).toBe("2026-05-12T08:00:00.000Z");
+
+    const candidates = selectBulkInviteDraftCandidates([
+      {
+        id: "ok",
+        responseStatus: "provisional",
+        person: { email: "ok@acme.com", contactSuppressed: false },
+        inviteDraft: null,
+      },
+      {
+        id: "dnc",
+        responseStatus: "provisional",
+        person: { email: "dnc@acme.com", contactSuppressed: true },
+        inviteDraft: null,
+      },
+      {
+        id: "no_email",
+        responseStatus: "provisional",
+        person: { email: null, contactSuppressed: false },
+        inviteDraft: null,
+      },
+      {
+        id: "already_drafted",
+        responseStatus: "provisional",
+        person: { email: "drafted@acme.com", contactSuppressed: false },
+        inviteDraft: { status: "awaiting_approval" },
+      },
+      {
+        id: "accepted",
+        responseStatus: "accepted",
+        person: { email: "acc@acme.com", contactSuppressed: false },
+        inviteDraft: null,
+      },
+    ]);
+    expect(candidates.map((c) => c.id)).toEqual(["ok"]);
+
+    const now = new Date("2026-12-10T10:00:00.000Z");
+    expect(isPaymentOverdue("2026-12-09T00:00:00.000Z", false, now)).toBe(true);
+    expect(isPaymentOverdue("2026-12-09T00:00:00.000Z", true, now)).toBe(false);
+    expect(isPaymentOverdue("2026-12-10T00:00:00.000Z", false, now)).toBe(false);
+    expect(isPaymentOverdue("2026-12-15T00:00:00.000Z", false, now)).toBe(false);
+    expect(isPaymentOverdue(null, false, now)).toBe(false);
   });
 });

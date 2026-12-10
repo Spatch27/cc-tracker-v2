@@ -8,8 +8,6 @@ import {
   ArrowLeft,
   CalendarDays,
   Check,
-  ChevronDown,
-  ChevronUp,
   Copy,
   CreditCard,
   History,
@@ -29,6 +27,8 @@ import type { FounderOption } from "@/lib/founders";
 import {
   buildInviteDraftMessage,
   isConfirmedGuestSeat,
+  isPaymentOverdue,
+  selectBulkInviteDraftCandidates,
   type BreakfastCapacityMetrics,
 } from "@/lib/breakfasts/rules";
 
@@ -264,6 +264,18 @@ function invitePriorityRank(inv: SerializedInvitee): number {
   if (inv.responseStatus === "no_response") return 4;
   if (inv.responseStatus === "provisional") return 5;
   return 6;
+}
+
+const capacityPatchQueueByEvent = new Map<string, Promise<void>>();
+
+function enqueueCapacityPatch(
+  eventId: string,
+  task: () => Promise<void>,
+): Promise<void> {
+  const prev = capacityPatchQueueByEvent.get(eventId) ?? Promise.resolve();
+  const next = prev.catch(() => {}).then(task);
+  capacityPatchQueueByEvent.set(eventId, next);
+  return next;
 }
 
 export function BreakfastWorkspaceClient({
@@ -638,7 +650,7 @@ export function BreakfastWorkspaceClient({
     }
   }
 
-  async function patchInvitee(
+  async function executePatchInvitee(
     invitationId: string,
     payload: Record<string, unknown>,
   ) {
@@ -724,13 +736,21 @@ export function BreakfastWorkspaceClient({
           msgParts.push(`Removed from queue: ${removedQueued.join(", ")}`);
         }
 
-        setBanner({
-          kind: "info",
-          text:
-            msgParts.length > 0
-              ? `${msgParts.join(" · ")}.`
-              : "No new carry-forward.",
-        });
+        const shouldShowNoNewCarry =
+          data.carryForwardAction === "no_change" &&
+          ("responseStatus" in payload || "carryForwardLocales" in payload);
+
+        if (msgParts.length > 0) {
+          setBanner({
+            kind: "info",
+            text: `${msgParts.join(" · ")}.`,
+          });
+        } else if (shouldShowNoNewCarry) {
+          setBanner({
+            kind: "info",
+            text: "No new carry-forward.",
+          });
+        }
       }
 
       if (needsFullReload || !data.invitation) {
@@ -800,6 +820,21 @@ export function BreakfastWorkspaceClient({
     }
   }
 
+  function patchInvitee(
+    invitationId: string,
+    payload: Record<string, unknown>,
+  ): Promise<void> {
+    const isCapacityMutation =
+      payload.responseStatus === "accepted" ||
+      payload.waitlistAction === "confirm_replacement";
+    if (!isCapacityMutation) {
+      return executePatchInvitee(invitationId, payload);
+    }
+    return enqueueCapacityPatch(ws.event.id, () =>
+      executePatchInvitee(invitationId, payload),
+    );
+  }
+
   async function searchRelinkFolk(queryText: string) {
     setRelinkLoading(true);
     setBanner(null);
@@ -848,6 +883,13 @@ export function BreakfastWorkspaceClient({
   }
 
   async function draftApprovalMessage(inv: SerializedInvitee) {
+    if (inv.person?.contactSuppressed) {
+      setBanner({
+        kind: "warning",
+        text: `${inv.person.fullName} is marked Do Not Contact and cannot receive message drafts.`,
+      });
+      return;
+    }
     if (!inv.person?.email) {
       setBanner({
         kind: "warning",
@@ -932,6 +974,49 @@ export function BreakfastWorkspaceClient({
     }
   }
 
+  async function bulkDraftInvites(candidateCount: number) {
+    if (
+      !window.confirm(
+        `Queue ${candidateCount} invite draft(s) in Message Approvals for "Not invited yet" contacts with emails?\n\nNothing will be sent automatically — each draft requires founder approval in Message Approvals.`,
+      )
+    ) {
+      return;
+    }
+    setBusy(true);
+    setBanner(null);
+    try {
+      const senderId = currentFounderUserId ?? ws.founders[0]?.id;
+      const res = await fetch(`/api/breakfasts/${ws.event.id}/invitees`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "bulk_draft_invites",
+          ...(senderId ? { senderUserId: senderId } : {}),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setBanner({
+          kind: "error",
+          text: data.error ?? "Failed to queue invite drafts",
+        });
+        return;
+      }
+      setBanner({
+        kind: "info",
+        text: `Queued ${data.createdCount ?? 0} invite draft(s) in Message Approvals (${data.skippedCount ?? 0} skipped).`,
+      });
+      await refreshWorkspace();
+    } catch {
+      setBanner({
+        kind: "error",
+        text: "Network error queueing bulk invite drafts",
+      });
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function markAllConfirmedAttended() {
     setBusy(true);
     setBanner(null);
@@ -979,16 +1064,26 @@ export function BreakfastWorkspaceClient({
   async function submitFeedback(e: React.FormEvent) {
     e.preventDefault();
     setBusy(true);
+    setBanner(null);
     try {
       const res = await fetch(`/api/breakfasts/${ws.event.id}/feedback`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ category: fbCategory, summary: fbSummary }),
       });
-      if (res.ok) {
-        setFbSummary("");
-        await refreshWorkspace();
+      const data = await res.json();
+      if (!res.ok) {
+        setBanner({
+          kind: "error",
+          text: data.error ?? "Failed to save feedback",
+        });
+        return;
       }
+      setFbSummary("");
+      setBanner({ kind: "info", text: "Saved event feedback." });
+      await refreshWorkspace();
+    } catch {
+      setBanner({ kind: "error", text: "Network error saving feedback" });
     } finally {
       setBusy(false);
     }
@@ -997,6 +1092,7 @@ export function BreakfastWorkspaceClient({
   async function submitReferral(e: React.FormEvent) {
     e.preventDefault();
     setBusy(true);
+    setBanner(null);
     try {
       const res = await fetch(`/api/breakfasts/${ws.event.id}/referrals`, {
         method: "POST",
@@ -1010,14 +1106,23 @@ export function BreakfastWorkspaceClient({
           notes: refNotes || null,
         }),
       });
-      if (res.ok) {
-        setRefName("");
-        setRefCompany("");
-        setRefRole("");
-        setRefEmail("");
-        setRefNotes("");
-        await refreshWorkspace();
+      const data = await res.json();
+      if (!res.ok) {
+        setBanner({
+          kind: "error",
+          text: data.error ?? "Failed to save referral",
+        });
+        return;
       }
+      setRefName("");
+      setRefCompany("");
+      setRefRole("");
+      setRefEmail("");
+      setRefNotes("");
+      setBanner({ kind: "info", text: "Saved referral." });
+      await refreshWorkspace();
+    } catch {
+      setBanner({ kind: "error", text: "Network error saving referral" });
     } finally {
       setBusy(false);
     }
@@ -1242,28 +1347,40 @@ export function BreakfastWorkspaceClient({
       )}
 
       {/* Tabs */}
-      <div className="flex gap-2 border-b border-border pb-2">
-        {(
-          [
-            ["invitees", `Invitees & Waitlist (${ws.invitations.length})`],
-            ["logistics", "Booking & Payments"],
-            ["preread", "Preread & Follow-up"],
-          ] as const
-        ).map(([key, label]) => (
-          <button
-            key={key}
-            type="button"
-            onClick={() => setActiveTab(key)}
-            className={`rounded-lg px-3.5 py-1.5 text-xs font-medium transition-colors ${
-              activeTab === key
-                ? "bg-surface-elevated text-foreground border border-border"
-                : "text-muted hover:text-foreground"
-            }`}
-          >
-            {label}
-          </button>
-        ))}
-      </div>
+      {(() => {
+        const anyPaymentOverdue =
+          isPaymentOverdue(ws.event.depositDueDate, ws.event.depositPaid) ||
+          isPaymentOverdue(ws.event.balanceDueDate, ws.event.balancePaid);
+        return (
+          <div className="flex gap-2 border-b border-border pb-2">
+            {(
+              [
+                ["invitees", `Invitees & Waitlist (${ws.invitations.length})`],
+                ["logistics", "Booking & Payments"],
+                ["preread", "Preread & Follow-up"],
+              ] as const
+            ).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => setActiveTab(key)}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-medium transition-colors ${
+                  activeTab === key
+                    ? "bg-surface-elevated text-foreground border border-border"
+                    : "text-muted hover:text-foreground"
+                }`}
+              >
+                <span>{label}</span>
+                {key === "logistics" && anyPaymentOverdue && (
+                  <span className="rounded-full bg-danger/15 border border-danger/40 px-1.5 py-0.5 text-[10px] font-semibold text-danger">
+                    Overdue
+                  </span>
+                )}
+              </button>
+            ))}
+          </div>
+        );
+      })()}
 
       {/* TAB 1: Invitees & Waitlist */}
       {activeTab === "invitees" && (() => {
@@ -1274,6 +1391,9 @@ export function BreakfastWorkspaceClient({
           (inv) =>
             isConfirmedGuestSeat(inv) && inv.attendanceOutcome === "pending",
         ).length;
+        const bulkDraftCandidates = selectBulkInviteDraftCandidates(
+          ws.invitations,
+        );
         const tableColSpan = showAttendanceColumn ? 5 : 4;
 
         return (
@@ -1300,6 +1420,17 @@ export function BreakfastWorkspaceClient({
                 >
                   <Check className="h-3.5 w-3.5" />
                   Mark confirmed attended ({confirmedPendingAttendanceCount})
+                </button>
+              )}
+              {!showAttendanceColumn && bulkDraftCandidates.length > 0 && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => bulkDraftInvites(bulkDraftCandidates.length)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-accent/40 bg-accent/10 px-3.5 py-2 text-xs font-medium text-accent hover:bg-accent/15 disabled:opacity-40"
+                >
+                  <MailPlus className="h-3.5 w-3.5" />
+                  Draft invites ({bulkDraftCandidates.length})
                 </button>
               )}
               <button
@@ -1405,11 +1536,9 @@ export function BreakfastWorkspaceClient({
                       );
                       const carry = carryEdits[inv.id] ?? {
                         reason: inv.carryForwardReason ?? "",
-                        locales:
-                          inv.carryForwardLocales &&
-                          inv.carryForwardLocales.length > 0
-                            ? inv.carryForwardLocales
-                            : [ws.event.locale],
+                        locales: Array.isArray(inv.carryForwardLocales)
+                          ? inv.carryForwardLocales
+                          : [ws.event.locale],
                         customCity: "",
                       };
                       const standardCities = Array.from(
@@ -1547,10 +1676,11 @@ export function BreakfastWorkspaceClient({
                                   }
                                   className="mt-1 inline-flex items-center rounded-full border border-warning/30 bg-warning/10 px-2 py-0.5 text-[10px] text-warning hover:bg-warning/15 max-w-[360px] truncate"
                                 >
-                                  {(inv.carryForwardLocales?.length
-                                    ? inv.carryForwardLocales
-                                    : [ws.event.locale]
-                                  ).join(" + ")}
+                                  {Array.isArray(inv.carryForwardLocales)
+                                    ? inv.carryForwardLocales.length > 0
+                                      ? inv.carryForwardLocales.join(" + ")
+                                      : "No cities"
+                                    : ws.event.locale}
                                   {inv.carryForwardReason
                                     ? ` · ${inv.carryForwardReason}`
                                     : ""}
@@ -1662,18 +1792,19 @@ export function BreakfastWorkspaceClient({
 
                             <td className="px-4 py-3 align-top text-right whitespace-nowrap">
                               <div className="relative inline-flex items-center gap-1 justify-end">
-                                {!showAttendanceColumn && (
-                                  <button
-                                    type="button"
-                                    disabled={rowBusy}
-                                    title="Draft invite"
-                                    aria-label="Draft invite"
-                                    onClick={() => draftApprovalMessage(inv)}
-                                    className="inline-flex items-center justify-center rounded-lg border border-border bg-surface-elevated p-1.5 text-accent hover:border-accent/60"
-                                  >
-                                    <MailPlus className="h-3.5 w-3.5" />
-                                  </button>
-                                )}
+                                {!showAttendanceColumn &&
+                                  !inv.person?.contactSuppressed && (
+                                    <button
+                                      type="button"
+                                      disabled={rowBusy}
+                                      title="Draft invite"
+                                      aria-label="Draft invite"
+                                      onClick={() => draftApprovalMessage(inv)}
+                                      className="inline-flex items-center justify-center rounded-lg border border-border bg-surface-elevated p-1.5 text-accent hover:border-accent/60"
+                                    >
+                                      <MailPlus className="h-3.5 w-3.5" />
+                                    </button>
+                                  )}
 
                                 <button
                                   type="button"
@@ -1693,18 +1824,20 @@ export function BreakfastWorkspaceClient({
                                       onClick={() => setOpenMenuInvId(null)}
                                     />
                                     <div className="absolute right-0 top-8 z-30 w-48 rounded-xl border border-border bg-surface-elevated p-1.5 shadow-xl text-left text-xs space-y-0.5">
-                                      <button
-                                        type="button"
-                                        disabled={rowBusy}
-                                        onClick={() => {
-                                          setOpenMenuInvId(null);
-                                          draftApprovalMessage(inv);
-                                        }}
-                                        className="w-full flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-foreground hover:bg-surface"
-                                      >
-                                        <MailPlus className="h-3.5 w-3.5 text-accent" />
-                                        Draft invite
-                                      </button>
+                                      {!inv.person?.contactSuppressed && (
+                                        <button
+                                          type="button"
+                                          disabled={rowBusy}
+                                          onClick={() => {
+                                            setOpenMenuInvId(null);
+                                            draftApprovalMessage(inv);
+                                          }}
+                                          className="w-full flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-foreground hover:bg-surface"
+                                        >
+                                          <MailPlus className="h-3.5 w-3.5 text-accent" />
+                                          Draft invite
+                                        </button>
+                                      )}
                                       <button
                                         type="button"
                                         disabled={rowBusy}
@@ -1920,10 +2053,7 @@ export function BreakfastWorkspaceClient({
                                                             .toLowerCase(),
                                                       )
                                                     : [...carry.locales, city];
-                                                  const safeLocales =
-                                                    nextLocales.length > 0
-                                                      ? nextLocales
-                                                      : [ws.event.locale];
+                                                  const safeLocales = nextLocales;
                                                   setCarryEdits((prev) => ({
                                                     ...prev,
                                                     [inv.id]: {
@@ -2448,7 +2578,14 @@ export function BreakfastWorkspaceClient({
               </div>
 
               <div className="rounded-lg border border-border bg-surface-elevated p-3.5 space-y-3 text-xs">
-                <p className="font-medium text-foreground">Deposit</p>
+                <div className="flex items-center justify-between gap-2">
+                  <p className="font-medium text-foreground">Deposit</p>
+                  {isPaymentOverdue(depositDueDate || null, depositPaid) && (
+                    <span className="rounded-full border border-danger/40 bg-danger/15 px-2 py-0.5 text-[10px] font-semibold text-danger">
+                      Overdue
+                    </span>
+                  )}
+                </div>
                 <div className="grid grid-cols-2 gap-3">
                   <div>
                     <label className="text-muted block mb-1">Amount (£)</label>
@@ -2490,7 +2627,14 @@ export function BreakfastWorkspaceClient({
               </div>
 
               <div className="rounded-lg border border-border bg-surface-elevated p-3.5 space-y-3 text-xs">
-                <p className="font-medium text-foreground">Remaining Balance</p>
+                <div className="flex items-center justify-between gap-2">
+                  <p className="font-medium text-foreground">Remaining Balance</p>
+                  {isPaymentOverdue(balanceDueDate || null, balancePaid) && (
+                    <span className="rounded-full border border-danger/40 bg-danger/15 px-2 py-0.5 text-[10px] font-semibold text-danger">
+                      Overdue
+                    </span>
+                  )}
+                </div>
                 <div className="grid grid-cols-2 gap-3">
                   <div>
                     <label className="text-muted block mb-1">Amount (£)</label>
@@ -2938,18 +3082,36 @@ export function BreakfastWorkspaceClient({
                       <select
                         value={r.status}
                         onChange={async (e) => {
-                          await fetch(
-                            `/api/breakfasts/${ws.event.id}/referrals`,
-                            {
-                              method: "PATCH",
-                              headers: { "Content-Type": "application/json" },
-                              body: JSON.stringify({
-                                referralId: r.id,
-                                status: e.target.value,
-                              }),
-                            },
-                          );
-                          await refreshWorkspace();
+                          setBanner(null);
+                          try {
+                            const res = await fetch(
+                              `/api/breakfasts/${ws.event.id}/referrals`,
+                              {
+                                method: "PATCH",
+                                headers: { "Content-Type": "application/json" },
+                                body: JSON.stringify({
+                                  referralId: r.id,
+                                  status: e.target.value,
+                                }),
+                              },
+                            );
+                            const data = await res.json();
+                            if (!res.ok) {
+                              setBanner({
+                                kind: "error",
+                                text:
+                                  data.error ??
+                                  "Failed to update referral status",
+                              });
+                              return;
+                            }
+                            await refreshWorkspace();
+                          } catch {
+                            setBanner({
+                              kind: "error",
+                              text: "Network error updating referral status",
+                            });
+                          }
                         }}
                         className="rounded border border-border bg-background px-2 py-1 text-[11px]"
                       >

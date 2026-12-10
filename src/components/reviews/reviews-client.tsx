@@ -267,7 +267,8 @@ export function ReviewsClient({
       if (!res.ok) {
         if (data.outcome === "conflict") {
           setError(
-            "Live Folk values changed since this proposal was prepared — moved to Data Conflicts for review.",
+            data.proposal?.applyError ||
+              "Live values changed since this proposal was prepared — moved to Data Conflicts for review.",
           );
           setTab("conflict");
         } else {
@@ -951,7 +952,22 @@ export function ReviewsClient({
                       )}
 
                       {p.status === "conflict" &&
-                        p.targetSystem === "tracker" && (
+                        p.targetSystem === "tracker" &&
+                        (isBreakfastStatusChange ? (
+                          <button
+                            type="button"
+                            disabled={busyId === p.id}
+                            onClick={() =>
+                              handleDecision(p, "resolve_conflict_apply", {
+                                resolvedChangesJson: p.proposedChangesJson,
+                                refreshedBaseSnapshotJson: p.baseSnapshotJson,
+                              })
+                            }
+                            className="inline-flex items-center gap-1 rounded-lg bg-accent px-3 py-1.5 text-xs font-semibold text-accent-foreground hover:opacity-90"
+                          >
+                            Apply Anyway
+                          </button>
+                        ) : (
                           <button
                             type="button"
                             disabled={busyId === p.id}
@@ -962,7 +978,7 @@ export function ReviewsClient({
                           >
                             Accept Live Folk → Update Tracker
                           </button>
-                        )}
+                        ))}
 
                       <button
                         type="button"
@@ -971,7 +987,9 @@ export function ReviewsClient({
                         className="rounded-lg border border-danger/40 bg-danger/10 px-3 py-1.5 text-xs text-danger hover:bg-danger/20"
                       >
                         {p.status === "conflict" && p.targetSystem === "tracker"
-                          ? "Keep Tracker Value"
+                          ? isBreakfastStatusChange
+                            ? "Keep Current Status"
+                            : "Keep Tracker Value"
                           : "Reject"}
                       </button>
                     </div>

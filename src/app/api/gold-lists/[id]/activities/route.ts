@@ -118,7 +118,7 @@ export async function POST(
       })
       .returning();
 
-    let flaggedActionIds: string[] = [];
+    const flaggedActionIds: string[] = [];
     if (body.direction === "inbound") {
       const openActions = await db
         .select()

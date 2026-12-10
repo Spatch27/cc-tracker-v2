@@ -15,7 +15,10 @@ import {
   listBreakfastsSummary,
   loadFullBreakfastWorkspace,
 } from "@/lib/breakfasts/queries";
-import { deriveChaseCount } from "@/lib/breakfasts/rules";
+import {
+  computeInviteeLastActivityAt,
+  deriveChaseCount,
+} from "@/lib/breakfasts/rules";
 import {
   listGoldAccountsSummary,
   loadGoldAccountWorkspace,
@@ -428,13 +431,10 @@ export function createDefaultMcpHandlers(agent: AgentIdentityRecord): McpToolHan
       const invitees = ws.invitations.map((inv) => {
         const latestOutreach = latestActByPerson.get(inv.folkPersonLinkId) ?? null;
         const latestHistory = inv.history[0]?.createdAt ?? null;
-        const candidates = [latestOutreach, latestHistory].filter(
-          (d): d is Date => d instanceof Date && !Number.isNaN(d.getTime()),
-        );
-        const lastActivityAt =
-          candidates.length > 0
-            ? new Date(Math.max(...candidates.map((d) => d.getTime()))).toISOString()
-            : null;
+        const lastActivityAt = computeInviteeLastActivityAt({
+          outreachOccurredAt: [latestOutreach],
+          historyCreatedAt: [latestHistory],
+        });
 
         return {
           invitationId: inv.id,

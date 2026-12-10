@@ -53,7 +53,7 @@ export async function PATCH(
       );
     }
 
-    let patch: Partial<typeof schema.followUpActions.$inferInsert> = {
+    const patch: Partial<typeof schema.followUpActions.$inferInsert> = {
       updatedAt: new Date(),
     };
 

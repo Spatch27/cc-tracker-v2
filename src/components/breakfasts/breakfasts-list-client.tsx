@@ -15,6 +15,7 @@ import {
 import type { FounderOption } from "@/lib/founders";
 import {
   partitionBreakfastEvents,
+  removeLocaleFromCarryForward,
   type BreakfastCapacityMetrics,
 } from "@/lib/breakfasts/rules";
 
@@ -42,6 +43,7 @@ export interface SerializedQueuedItem {
   email: string | null;
   sourceEventId: string;
   sourceEventTitle: string;
+  sourceCarryForwardLocales?: string[];
   createdAt: string;
 }
 
@@ -256,12 +258,23 @@ export function BreakfastsListClient({
   }
 
   async function removeQueuedItem(item: SerializedQueuedItem) {
+    const { nextLocales, isEmpty } = removeLocaleFromCarryForward(
+      item.sourceCarryForwardLocales,
+      item.locale,
+    );
+    let keepStatus = true;
+    if (isEmpty) {
+      keepStatus = window.confirm(
+        `Removing ${item.locale} leaves no carry-forward cities for ${item.fullName} on "${item.sourceEventTitle}".\n\nClick OK to keep their status as "Interested – next time", or Cancel to also revert their status to "Invited (no reply)".`,
+      );
+    }
+
     setError(null);
     setNotice(null);
     setRemovingQueueId(item.id);
     try {
       const res = await fetch(
-        `/api/breakfasts/carry-forward-queue/${item.id}`,
+        `/api/breakfasts/carry-forward-queue/${item.id}?keepStatus=${keepStatus ? "true" : "false"}`,
         { method: "DELETE" },
       );
       const data = await res.json();
@@ -269,9 +282,20 @@ export function BreakfastsListClient({
         setError(data.error ?? "Failed to remove queued contact");
         return;
       }
-      setQueuedItems((prev) => prev.filter((q) => q.id !== item.id));
+      setQueuedItems((prev) =>
+        prev
+          .filter((q) => q.id !== item.id)
+          .map((q) =>
+            q.sourceEventId === item.sourceEventId &&
+            q.folkPersonLinkId === item.folkPersonLinkId
+              ? { ...q, sourceCarryForwardLocales: nextLocales }
+              : q,
+          ),
+      );
       setNotice(
-        `Removed ${item.fullName} from the ${item.locale} carry-forward queue.`,
+        isEmpty && !keepStatus
+          ? `Removed ${item.fullName} from the ${item.locale} queue and reverted "${item.sourceEventTitle}" status to Invited (no reply).`
+          : `Removed ${item.fullName} from the ${item.locale} carry-forward queue and updated "${item.sourceEventTitle}".`,
       );
       router.refresh();
     } catch {

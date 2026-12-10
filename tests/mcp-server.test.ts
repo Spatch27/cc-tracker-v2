@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentIdentityRecord } from "@/lib/agent-auth";
 import { handleMcpJsonRpc } from "@/lib/mcp/server";
 import {
@@ -12,6 +12,152 @@ import {
   type MessageApprovalRecord,
   type MessageStore,
 } from "@/lib/governance/messages";
+
+const routeMocks = vi.hoisted(() => {
+  const proposals: ChangeProposalRecord[] = [];
+  const proposalStore: ProposalStore = {
+    async create(input) {
+      const rec: ChangeProposalRecord = {
+        ...input,
+        id: randomUUID(),
+        reviewedByUserId: null,
+        reviewedAt: null,
+        reviewNote: null,
+        appliedAt: null,
+        applyError: null,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      };
+      proposals.push(rec);
+      return rec;
+    },
+    async getById(id) {
+      return proposals.find((p) => p.id === id) ?? null;
+    },
+    async findByIdempotencyKey(key) {
+      return proposals.find((p) => p.idempotencyKey === key) ?? null;
+    },
+    async update(id, patch) {
+      const idx = proposals.findIndex((p) => p.id === id);
+      proposals[idx] = { ...proposals[idx], ...patch, updatedAt: new Date() };
+      return proposals[idx];
+    },
+  };
+
+  return {
+    proposals,
+    proposalStore,
+    eventId: "11111111-1111-4111-8111-111111111111",
+    invitationId: "22222222-2222-4222-8222-222222222222",
+    founderUserId: "33333333-3333-4333-8333-333333333333",
+    shouldFailApply: false,
+    inviteeState: {
+      id: "22222222-2222-4222-8222-222222222222",
+      eventId: "11111111-1111-4111-8111-111111111111",
+      folkPersonLinkId: "44444444-4444-4444-8444-444444444444",
+      responseStatus: "no_response",
+      attendanceOutcome: "pending",
+      waitlistStatus: "none",
+      chaseStatus: "chased_1",
+      carryForwardReason: null as string | null,
+      carryForwardLocales: null as string[] | null,
+    },
+  };
+});
+
+vi.mock("@/lib/auth", () => ({
+  requireFounderSession: vi.fn(async () => ({
+    userId: routeMocks.founderUserId,
+    email: "tim@committedcitizens.co.uk",
+    name: "Tim",
+    role: "founder",
+  })),
+}));
+
+vi.mock("@/lib/governance/audit", () => ({
+  recordAuditEvent: vi.fn(async () => {}),
+}));
+
+vi.mock("@/db", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/db")>();
+  return {
+    ...actual,
+    isDatabaseConfigured: () => true,
+    getDb: () => ({
+      select: () => ({
+        from: () => ({
+          where: () => ({
+            limit: async () => [routeMocks.inviteeState],
+          }),
+        }),
+      }),
+    }),
+  };
+});
+
+vi.mock("@/lib/governance/proposals", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/lib/governance/proposals")>();
+  return {
+    ...actual,
+    createDrizzleProposalStore: () => routeMocks.proposalStore,
+  };
+});
+
+vi.mock("@/lib/breakfasts/mutations", () => ({
+  applyBreakfastInvitationUpdate: vi.fn(
+    async (_db: unknown, input: Record<string, unknown>) => {
+      if (routeMocks.shouldFailApply) {
+        throw new Error("Transient database write error");
+      }
+      routeMocks.inviteeState = {
+        ...routeMocks.inviteeState,
+        responseStatus:
+          (input.responseStatus as string | undefined) ??
+          routeMocks.inviteeState.responseStatus,
+        carryForwardReason:
+          "carryForwardReason" in input
+            ? ((input.carryForwardReason as string | null) ?? null)
+            : routeMocks.inviteeState.carryForwardReason,
+        carryForwardLocales:
+          "carryForwardLocales" in input
+            ? ((input.carryForwardLocales as string[] | null) ?? null)
+            : routeMocks.inviteeState.carryForwardLocales,
+      };
+      return {
+        invitation: routeMocks.inviteeState,
+        capacity: {
+          totalCapacity: 14,
+          attendingHostCount: 2,
+          guestCapacity: 12,
+          confirmedGuestCount: 4,
+          waitlistedCount: 0,
+          offeredPlaceCount: 0,
+          availableGuestPlaces: 8,
+          isFull: false,
+          hasFreedPlaceForWaitlist: false,
+        },
+        historyEntry: null,
+        wasAutoWaitlisted: false,
+        carryForwardAction: "carried_or_queued",
+        carryForward: {
+          carriedEvents: [
+            {
+              eventId: "55555555-5555-4555-8555-555555555555",
+              title: "London CMO Breakfast — Q2",
+              locale: "London",
+            },
+          ],
+          queuedLocales: ["Bristol"],
+          removedEvents: [],
+          removedQueuedLocales: [],
+        },
+      };
+    },
+  ),
+}));
+
+import { POST as reviewProposalPost } from "@/app/api/proposals/[id]/review/route";
 
 function createTestAgent(scopes: string[]): AgentIdentityRecord {
   return {
@@ -299,53 +445,27 @@ describe("Tracker MCP server (Phase 4)", () => {
     expect(parsedRetry.replayed).toBe(true);
   });
 
-  it("supports list_breakfast_invitees and queues propose_invitee_status_change into Review Queue before applying on founder approval", async () => {
-    const auditSpy = vi.fn(async () => {});
-    const proposals: ChangeProposalRecord[] = [];
-    const proposalStore: ProposalStore = {
-      async create(input) {
-        const rec: ChangeProposalRecord = {
-          ...input,
-          id: randomUUID(),
-          reviewedByUserId: null,
-          reviewedAt: null,
-          reviewNote: null,
-          appliedAt: null,
-          applyError: null,
-          createdAt: new Date(),
-          updatedAt: new Date(),
-        };
-        proposals.push(rec);
-        return rec;
-      },
-      async getById(id) {
-        return proposals.find((p) => p.id === id) ?? null;
-      },
-      async findByIdempotencyKey(key) {
-        return proposals.find((p) => p.idempotencyKey === key) ?? null;
-      },
-      async update(id, patch) {
-        const idx = proposals.findIndex((p) => p.id === id);
-        proposals[idx] = { ...proposals[idx], ...patch, updatedAt: new Date() };
-        return proposals[idx];
-      },
-    };
-    const proposalService = new ProposalGovernanceService(proposalStore);
-
-    let inviteeState = {
-      invitationId: "inv_1",
-      name: "Jane CMO",
-      email: "jane@acme.co.uk",
-      company: "Acme",
-      folkPersonLinkId: "fpl_1",
+  beforeEach(() => {
+    routeMocks.proposals.length = 0;
+    routeMocks.shouldFailApply = false;
+    routeMocks.inviteeState = {
+      id: routeMocks.invitationId,
+      eventId: routeMocks.eventId,
+      folkPersonLinkId: "44444444-4444-4444-8444-444444444444",
       responseStatus: "no_response",
       attendanceOutcome: "pending",
       waitlistStatus: "none",
-      chaseCount: 1,
-      carryForwardReason: null as string | null,
-      carryForwardLocales: null as string[] | null,
-      lastActivityAt: "2026-12-09T10:00:00.000Z",
+      chaseStatus: "chased_1",
+      carryForwardReason: null,
+      carryForwardLocales: null,
     };
+  });
+
+  it("supports list_breakfast_invitees -> propose_invitee_status_change -> real Review Queue route (retry & stale check)", async () => {
+    const auditSpy = vi.fn(async () => {});
+    const proposalService = new ProposalGovernanceService(
+      routeMocks.proposalStore,
+    );
 
     const readOnlyAgent = createTestAgent(["read:context"]);
     const researchAgent = createTestAgent(["read:context", "propose:research"]);
@@ -357,15 +477,30 @@ describe("Tracker MCP server (Phase 4)", () => {
         method: "tools/call",
         params: {
           name: "list_breakfast_invitees",
-          arguments: { eventId: "evt_bristol_1" },
+          arguments: { eventId: routeMocks.eventId },
         },
       },
       {
         agent: readOnlyAgent,
         handlers: {
           list_breakfast_invitees: async () => ({
-            eventId: "evt_bristol_1",
-            invitees: [inviteeState],
+            eventId: routeMocks.eventId,
+            invitees: [
+              {
+                invitationId: routeMocks.invitationId,
+                name: "Jane CMO",
+                email: "jane@acme.co.uk",
+                company: "Acme",
+                folkPersonLinkId: routeMocks.inviteeState.folkPersonLinkId,
+                responseStatus: routeMocks.inviteeState.responseStatus,
+                attendanceOutcome: routeMocks.inviteeState.attendanceOutcome,
+                waitlistStatus: routeMocks.inviteeState.waitlistStatus,
+                chaseCount: 1,
+                carryForwardReason: routeMocks.inviteeState.carryForwardReason,
+                carryForwardLocales: routeMocks.inviteeState.carryForwardLocales,
+                lastActivityAt: "2026-12-09T10:00:00.000Z",
+              },
+            ],
           }),
         },
         recordAudit: auditSpy,
@@ -387,8 +522,8 @@ describe("Tracker MCP server (Phase 4)", () => {
         params: {
           name: "propose_invitee_status_change",
           arguments: {
-            eventId: "evt_bristol_1",
-            invitationId: "inv_1",
+            eventId: routeMocks.eventId,
+            invitationId: routeMocks.invitationId,
             responseStatus: "interested_next_time",
           },
         },
@@ -406,8 +541,8 @@ describe("Tracker MCP server (Phase 4)", () => {
         params: {
           name: "propose_invitee_status_change",
           arguments: {
-            eventId: "evt_bristol_1",
-            invitationId: "inv_1",
+            eventId: routeMocks.eventId,
+            invitationId: routeMocks.invitationId,
             responseStatus: "interested_next_time",
             carryForwardReason: "no travel budget",
             carryForwardLocales: ["Bristol", "London"],
@@ -434,7 +569,9 @@ describe("Tracker MCP server (Phase 4)", () => {
                 carryForwardReason: args.carryForwardReason,
                 carryForwardLocales: args.carryForwardLocales,
               },
-              baseSnapshotJson: { responseStatus: inviteeState.responseStatus },
+              baseSnapshotJson: {
+                responseStatus: routeMocks.inviteeState.responseStatus,
+              },
               sourceNote: args.sourceNote as string,
               factType: "verified",
             });
@@ -450,41 +587,82 @@ describe("Tracker MCP server (Phase 4)", () => {
         .text,
     ).proposal as ChangeProposalRecord;
     expect(queuedProp.status).toBe("pending_review");
-    expect(inviteeState.responseStatus).toBe("no_response");
+    expect(routeMocks.inviteeState.responseStatus).toBe("no_response");
 
-    // Founder approves -> invitee updates
-    await proposalService.approveProposal({
-      proposalId: queuedProp.id,
-      approverUserId: "user_tim",
-      actorType: "human",
-    });
-    const fakeFolkClient = {} as Parameters<
-      ProposalGovernanceService["applyApprovedProposal"]
-    >[0]["folkClient"];
-    const applied = await proposalService.applyApprovedProposal({
-      proposalId: queuedProp.id,
-      folkClient: fakeFolkClient,
-    });
-    expect(applied.outcome).toBe("applied");
+    // 1. Apply failure keeps proposal approved + retryable via real review route
+    routeMocks.shouldFailApply = true;
+    const failedApplyRes = await reviewProposalPost(
+      new Request(`http://localhost/api/proposals/${queuedProp.id}/review`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          decision: "approve_and_apply",
+          expectedPayloadHash: queuedProp.payloadHash,
+        }),
+      }),
+      { params: Promise.resolve({ id: queuedProp.id }) },
+    );
+    const failedBody = await failedApplyRes.json();
+    expect(failedApplyRes.status).toBe(409);
+    expect(failedBody.proposal.status).toBe("approved");
+    expect(failedBody.proposal.applyError).toBe("Transient database write error");
+    expect(routeMocks.inviteeState.responseStatus).toBe("no_response");
 
-    // Simulate tracker mutation hook invoked after approval
-    if (
-      applied.outcome === "applied" &&
-      applied.proposal.proposedChangesJson._operation ===
-        "update_breakfast_invitation_status"
-    ) {
-      inviteeState = {
-        ...inviteeState,
-        responseStatus: applied.proposal.proposedChangesJson
-          .responseStatus as string,
-        carryForwardReason: applied.proposal.proposedChangesJson
-          .carryForwardReason as string,
-        carryForwardLocales: applied.proposal.proposedChangesJson
-          .carryForwardLocales as string[],
-      };
-    }
-    expect(inviteeState.responseStatus).toBe("interested_next_time");
-    expect(inviteeState.carryForwardReason).toBe("no travel budget");
-    expect(inviteeState.carryForwardLocales).toEqual(["Bristol", "London"]);
+    // 2. Retry with decision: "apply" updates invitee & carries copies forward
+    routeMocks.shouldFailApply = false;
+    const retryRes = await reviewProposalPost(
+      new Request(`http://localhost/api/proposals/${queuedProp.id}/review`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ decision: "apply" }),
+      }),
+      { params: Promise.resolve({ id: queuedProp.id }) },
+    );
+    const retryBody = await retryRes.json();
+    expect(retryRes.status).toBe(200);
+    expect(retryBody.outcome).toBe("applied");
+    expect(retryBody.proposal.status).toBe("applied");
+    expect(retryBody.trackerEffect.carryForward.carriedEvents).toHaveLength(1);
+    expect(routeMocks.inviteeState.responseStatus).toBe("interested_next_time");
+    expect(routeMocks.inviteeState.carryForwardReason).toBe("no travel budget");
+    expect(routeMocks.inviteeState.carryForwardLocales).toEqual([
+      "Bristol",
+      "London",
+    ]);
+
+    // 3. Stale check: proposal with outdated baseSnapshotJson is flagged as conflict
+    routeMocks.inviteeState.responseStatus = "accepted";
+    const staleProp = await proposalService.createProposal({
+      targetSystem: "tracker",
+      entityType: "breakfast_event",
+      entityId: routeMocks.invitationId,
+      proposedByAgentId: researchAgent.id,
+      summary: "Stale decline update",
+      proposedChangesJson: {
+        _operation: "update_breakfast_invitation_status",
+        _eventId: routeMocks.eventId,
+        _invitationId: routeMocks.invitationId,
+        responseStatus: "declined",
+      },
+      baseSnapshotJson: { responseStatus: "provisional" },
+    });
+
+    const staleRes = await reviewProposalPost(
+      new Request(`http://localhost/api/proposals/${staleProp.id}/review`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          decision: "approve_and_apply",
+          expectedPayloadHash: staleProp.payloadHash,
+        }),
+      }),
+      { params: Promise.resolve({ id: staleProp.id }) },
+    );
+    const staleBody = await staleRes.json();
+    expect(staleRes.status).toBe(409);
+    expect(staleBody.outcome).toBe("conflict");
+    expect(staleBody.proposal.status).toBe("conflict");
+    expect(staleBody.proposal.applyError).toContain("Invitee changed since proposed");
+    expect(routeMocks.inviteeState.responseStatus).toBe("accepted");
   });
 });

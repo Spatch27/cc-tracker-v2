@@ -1,4 +1,4 @@
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 import { getDb, isDatabaseConfigured, schema } from "@/db";
 import { errorResponse } from "@/lib/api-auth";
@@ -12,6 +12,7 @@ import {
   ApprovalStaleError,
   createDrizzleProposalStore,
   ForbiddenGovernanceActionError,
+  ProposalConflictError,
   ProposalGovernanceService,
   type ApplyProposalResult,
   type ChangeProposalRecord,
@@ -141,6 +142,7 @@ async function syncCreatedFolkPersonToTracker(params: {
 async function applyTrackerProposalMutation(params: {
   proposal: ChangeProposalRecord;
   founderUserId: string;
+  skipStaleCheck?: boolean;
 }) {
   const changes = params.proposal.proposedChangesJson;
   if (
@@ -185,7 +187,47 @@ async function applyTrackerProposalMutation(params: {
         : null
       : undefined;
 
-  return applyBreakfastInvitationUpdate(getDb(), {
+  const db = getDb();
+  if (!params.skipStaleCheck) {
+    const [currentInv] = await db
+      .select({
+        id: schema.breakfastInvitations.id,
+        responseStatus: schema.breakfastInvitations.responseStatus,
+      })
+      .from(schema.breakfastInvitations)
+      .where(
+        and(
+          eq(schema.breakfastInvitations.id, invitationId),
+          eq(schema.breakfastInvitations.eventId, eventId),
+        ),
+      )
+      .limit(1);
+
+    if (!currentInv) {
+      throw new BreakfastRuleError("Invitation not found for this event", 404);
+    }
+
+    const expectedStatus =
+      typeof params.proposal.baseSnapshotJson?.responseStatus === "string"
+        ? params.proposal.baseSnapshotJson.responseStatus
+        : null;
+
+    if (expectedStatus && currentInv.responseStatus !== expectedStatus) {
+      throw new ProposalConflictError(
+        `Invitee changed since proposed (was ${expectedStatus}, now ${currentInv.responseStatus})`,
+        [
+          {
+            field: "responseStatus",
+            baseValue: expectedStatus,
+            liveFolkValue: currentInv.responseStatus,
+            proposedValue: responseStatus ?? null,
+          },
+        ],
+      );
+    }
+  }
+
+  return applyBreakfastInvitationUpdate(db, {
     eventId,
     invitationId,
     actorUserId: params.founderUserId,
@@ -492,6 +534,7 @@ export async function POST(
           applyTrackerProposalMutation({
             proposal,
             founderUserId: founder.userId!,
+            skipStaleCheck: true,
           }),
       });
 

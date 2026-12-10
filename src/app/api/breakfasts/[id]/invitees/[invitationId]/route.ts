@@ -1,4 +1,4 @@
-import { and, eq } from "drizzle-orm";
+import { and, eq, isNull, ne } from "drizzle-orm";
 import { z } from "zod";
 import { getDb, isDatabaseConfigured, schema } from "@/db";
 import { errorResponse } from "@/lib/api-auth";
@@ -253,6 +253,88 @@ export async function PATCH(
         })
         .where(eq(schema.breakfastInvitations.id, invitationId))
         .returning();
+
+      if (newPerson.id !== person.id) {
+        const carriedCopies = await db
+          .select({
+            id: schema.breakfastInvitations.id,
+            eventId: schema.breakfastInvitations.eventId,
+          })
+          .from(schema.breakfastInvitations)
+          .where(
+            and(
+              eq(schema.breakfastInvitations.carriedForwardFromEventId, eventId),
+              eq(schema.breakfastInvitations.folkPersonLinkId, person.id),
+              ne(schema.breakfastInvitations.eventId, eventId),
+            ),
+          );
+
+        for (const ci of carriedCopies) {
+          const [alreadyOnTarget] = await db
+            .select({ id: schema.breakfastInvitations.id })
+            .from(schema.breakfastInvitations)
+            .where(
+              and(
+                eq(schema.breakfastInvitations.eventId, ci.eventId),
+                eq(schema.breakfastInvitations.folkPersonLinkId, newPerson.id),
+              ),
+            )
+            .limit(1);
+
+          if (alreadyOnTarget) {
+            await db
+              .delete(schema.breakfastInvitations)
+              .where(eq(schema.breakfastInvitations.id, ci.id));
+          } else {
+            await db
+              .update(schema.breakfastInvitations)
+              .set({
+                folkPersonLinkId: newPerson.id,
+                updatedAt: new Date(),
+              })
+              .where(eq(schema.breakfastInvitations.id, ci.id));
+          }
+        }
+
+        const oldQueueRows = await db
+          .select({
+            id: schema.localeCarryForwardQueue.id,
+            locale: schema.localeCarryForwardQueue.locale,
+          })
+          .from(schema.localeCarryForwardQueue)
+          .where(
+            and(
+              eq(schema.localeCarryForwardQueue.sourceEventId, eventId),
+              eq(schema.localeCarryForwardQueue.folkPersonLinkId, person.id),
+              isNull(schema.localeCarryForwardQueue.consumedByEventId),
+            ),
+          );
+
+        for (const qr of oldQueueRows) {
+          const [existingNewQueue] = await db
+            .select({ id: schema.localeCarryForwardQueue.id })
+            .from(schema.localeCarryForwardQueue)
+            .where(
+              and(
+                eq(schema.localeCarryForwardQueue.locale, qr.locale),
+                eq(schema.localeCarryForwardQueue.folkPersonLinkId, newPerson.id),
+                eq(schema.localeCarryForwardQueue.sourceEventId, eventId),
+              ),
+            )
+            .limit(1);
+
+          if (existingNewQueue) {
+            await db
+              .delete(schema.localeCarryForwardQueue)
+              .where(eq(schema.localeCarryForwardQueue.id, qr.id));
+          } else {
+            await db
+              .update(schema.localeCarryForwardQueue)
+              .set({ folkPersonLinkId: newPerson.id })
+              .where(eq(schema.localeCarryForwardQueue.id, qr.id));
+          }
+        }
+      }
 
       await db.insert(schema.breakfastInvitationHistory).values({
         invitationId,

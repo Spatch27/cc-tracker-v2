@@ -365,16 +365,31 @@ export function planCarryForwardDiff(params: {
   sourceLocale?: string | null;
 }): {
   activeTargetLocales: string[];
+  addedTargetLocales: string[];
   removedNormalizedLocales: string[];
 } {
   const prev = params.wasInterested
-    ? normalizeCarryForwardLocales(params.previousLocales, params.sourceLocale)
+    ? params.previousLocales != null
+      ? normalizeCarryForwardLocales(params.previousLocales)
+      : normalizeCarryForwardLocales([], params.sourceLocale)
     : [];
   const next = params.isNowInterested
-    ? normalizeCarryForwardLocales(params.nextLocales, params.sourceLocale)
+    ? params.nextLocales != null
+      ? normalizeCarryForwardLocales(params.nextLocales)
+      : normalizeCarryForwardLocales([], params.sourceLocale)
     : [];
 
+  const prevNormSet = new Set(prev.map((l) => normalizeLocale(l)));
   const nextNormSet = new Set(next.map((l) => normalizeLocale(l)));
+
+  const addedTargetLocales: string[] = [];
+  for (const n of next) {
+    const norm = normalizeLocale(n);
+    if (!prevNormSet.has(norm)) {
+      addedTargetLocales.push(n);
+    }
+  }
+
   const removedNormalizedLocales: string[] = [];
   for (const p of prev) {
     const norm = normalizeLocale(p);
@@ -385,8 +400,82 @@ export function planCarryForwardDiff(params: {
 
   return {
     activeTargetLocales: next,
+    addedTargetLocales,
     removedNormalizedLocales,
   };
+}
+
+export function shouldRunCarryForwardSync(params: {
+  previousResponseStatus: string;
+  nextResponseStatus: string;
+  previousLocales: readonly string[] | null;
+  nextLocales: readonly string[] | null;
+  previousReason: string | null;
+  nextReason: string | null;
+  previousSuppressed: boolean;
+  nextSuppressed: boolean;
+}): boolean {
+  const responseChanged =
+    params.previousResponseStatus !== params.nextResponseStatus;
+
+  const prevNorm =
+    params.previousLocales === null
+      ? null
+      : normalizeCarryForwardLocales(params.previousLocales)
+          .map((l) => normalizeLocale(l))
+          .sort();
+  const nextNorm =
+    params.nextLocales === null
+      ? null
+      : normalizeCarryForwardLocales(params.nextLocales)
+          .map((l) => normalizeLocale(l))
+          .sort();
+  const localesChanged = JSON.stringify(prevNorm) !== JSON.stringify(nextNorm);
+
+  const reasonChanged =
+    (params.previousReason?.trim() ?? "") !== (params.nextReason?.trim() ?? "");
+  const suppressedChanged = params.previousSuppressed !== params.nextSuppressed;
+
+  if (
+    !responseChanged &&
+    !localesChanged &&
+    !reasonChanged &&
+    !suppressedChanged
+  ) {
+    return false;
+  }
+
+  return (
+    params.previousResponseStatus === "interested_next_time" ||
+    params.nextResponseStatus === "interested_next_time" ||
+    (suppressedChanged && params.nextSuppressed)
+  );
+}
+
+export function removeLocaleFromCarryForward(
+  currentLocales: readonly string[] | null | undefined,
+  localeToRemove: string,
+  fallbackSourceLocale?: string | null,
+): { nextLocales: string[]; isEmpty: boolean } {
+  const baseLocales =
+    currentLocales !== null && currentLocales !== undefined
+      ? normalizeCarryForwardLocales(currentLocales)
+      : normalizeCarryForwardLocales([], fallbackSourceLocale);
+  const removeKey = normalizeLocale(localeToRemove);
+  const nextLocales = baseLocales.filter(
+    (l) => normalizeLocale(l) !== removeKey,
+  );
+  return {
+    nextLocales,
+    isEmpty: nextLocales.length === 0,
+  };
+}
+
+export function shouldDemoteForOverbooking(
+  capacity: BreakfastCapacityMetrics,
+  isConfirmedSeat: boolean,
+): boolean {
+  return isConfirmedSeat && capacity.confirmedGuestCount > capacity.guestCapacity;
 }
 
 export function partitionConsumableQueueRows<
@@ -544,4 +633,68 @@ export function deriveInvitationPatchForSentMessage(params: {
   }
 
   return { responseStatus: nextResponse, chaseStatus: nextChase };
+}
+
+export function computeInviteeLastActivityAt(params: {
+  outreachOccurredAt: readonly (Date | string | null | undefined)[];
+  historyCreatedAt: readonly (Date | string | null | undefined)[];
+}): string | null {
+  const timestamps: number[] = [];
+  for (const raw of [
+    ...params.outreachOccurredAt,
+    ...params.historyCreatedAt,
+  ]) {
+    if (!raw) continue;
+    const d = raw instanceof Date ? raw : new Date(raw);
+    const ms = d.getTime();
+    if (!Number.isNaN(ms)) {
+      timestamps.push(ms);
+    }
+  }
+  if (timestamps.length === 0) return null;
+  return new Date(Math.max(...timestamps)).toISOString();
+}
+
+export function selectBulkInviteDraftCandidates<
+  T extends {
+    responseStatus: string;
+    person: { email: string | null; contactSuppressed: boolean } | null;
+    inviteDraft?: { status: string } | null;
+  },
+>(invitations: readonly T[]): T[] {
+  return invitations.filter((inv) => {
+    if (inv.responseStatus !== "provisional") return false;
+    if (!inv.person || inv.person.contactSuppressed) return false;
+    if (!inv.person.email?.trim()) return false;
+    if (
+      inv.inviteDraft &&
+      ["draft", "awaiting_approval", "approved", "sent"].includes(
+        inv.inviteDraft.status,
+      )
+    ) {
+      return false;
+    }
+    return true;
+  });
+}
+
+export function isPaymentOverdue(
+  dueDate: Date | string | null | undefined,
+  paid: boolean,
+  now: Date = new Date(),
+): boolean {
+  if (paid || !dueDate) return false;
+  const d = dueDate instanceof Date ? dueDate : new Date(dueDate);
+  if (Number.isNaN(d.getTime())) return false;
+  const dueUtcDay = Date.UTC(
+    d.getUTCFullYear(),
+    d.getUTCMonth(),
+    d.getUTCDate(),
+  );
+  const nowUtcDay = Date.UTC(
+    now.getUTCFullYear(),
+    now.getUTCMonth(),
+    now.getUTCDate(),
+  );
+  return dueUtcDay < nowUtcDay;
 }

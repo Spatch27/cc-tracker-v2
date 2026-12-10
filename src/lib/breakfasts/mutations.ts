@@ -9,10 +9,13 @@ import {
   evaluateInvitationAcceptance,
   evaluateManualWaitlistConfirm,
   evaluateManualWaitlistOffer,
+  isConfirmedGuestSeat,
   normalizeCarryForwardLocales,
   normalizeLocale,
   planCarryForwardDiff,
   selectAutomaticCarryForwardCandidates,
+  shouldDemoteForOverbooking,
+  shouldRunCarryForwardSync,
   type AttendanceOutcome,
   type BreakfastCapacityMetrics,
   type ResponseStatus,
@@ -218,8 +221,8 @@ export async function syncCarryForwardForInvitation(
     removedQueuedLocales = cleaned.removedQueuedLocales;
   }
 
-  // 2. Carry forward or queue for active interested_next_time cities
-  if (isNowInterested) {
+  // 2. Carry forward or queue only newly added interested_next_time cities
+  if (isNowInterested && diff.addedTargetLocales.length > 0) {
 
     const candidateEvents = await db
       .select()
@@ -278,7 +281,7 @@ export async function syncCarryForwardForInvitation(
           attendanceOutcome,
           contactSuppressed,
           carryForwardReason,
-          carryForwardLocales: diff.activeTargetLocales,
+          carryForwardLocales: diff.addedTargetLocales,
         },
       ],
     });
@@ -488,10 +491,13 @@ export async function applyBreakfastInvitationUpdate(
   let nextCarryForwardLocales: string[] | null =
     existing.carryForwardLocales ?? null;
   if (input.carryForwardLocales !== undefined) {
-    const normalized = normalizeCarryForwardLocales(input.carryForwardLocales);
-    nextCarryForwardLocales = normalized.length > 0 ? normalized : null;
+    nextCarryForwardLocales =
+      input.carryForwardLocales === null
+        ? null
+        : normalizeCarryForwardLocales(input.carryForwardLocales);
   }
   if (
+    existing.responseStatus !== "interested_next_time" &&
     nextResponse === "interested_next_time" &&
     (!nextCarryForwardLocales || nextCarryForwardLocales.length === 0)
   ) {
@@ -518,11 +524,44 @@ export async function applyBreakfastInvitationUpdate(
     patch.earlyDepartureNote = input.earlyDepartureNote?.trim() || null;
   }
 
-  const [updated] = await db
+  let [updated] = await db
     .update(schema.breakfastInvitations)
     .set(patch)
     .where(eq(schema.breakfastInvitations.id, input.invitationId))
     .returning();
+
+  let postSaveCapacityCheck: Awaited<
+    ReturnType<typeof loadBreakfastCapacityForEvent>
+  > | null = null;
+  if (
+    (nextResponse === "accepted" ||
+      input.waitlistAction === "confirm_replacement") &&
+    isConfirmedGuestSeat(updated)
+  ) {
+    postSaveCapacityCheck = await loadBreakfastCapacityForEvent(
+      db,
+      input.eventId,
+    );
+    if (shouldDemoteForOverbooking(postSaveCapacityCheck.capacity, true)) {
+      const [demoted] = await db
+        .update(schema.breakfastInvitations)
+        .set({
+          responseStatus: "accepted",
+          attendanceOutcome: "pending",
+          waitlistStatus: "waitlisted",
+          updatedAt: new Date(),
+        })
+        .where(eq(schema.breakfastInvitations.id, input.invitationId))
+        .returning();
+      if (demoted) {
+        updated = demoted;
+      }
+      wasAutoWaitlisted = true;
+      nextResponse = "accepted";
+      nextAttendance = "pending";
+      nextWaitlist = "waitlisted";
+    }
+  }
 
   const statusChanged =
     existing.responseStatus !== nextResponse ||
@@ -572,18 +611,21 @@ export async function applyBreakfastInvitationUpdate(
 
   const wasInterested = existing.responseStatus === "interested_next_time";
   const isNowInterested = nextResponse === "interested_next_time";
-  const shouldSyncCarryForward =
-    wasInterested ||
-    input.contactSuppressed === true ||
-    (isNowInterested &&
-      (existing.responseStatus !== "interested_next_time" ||
-        input.carryForwardLocales !== undefined ||
-        input.carryForwardReason !== undefined));
-
   const effectiveSuppressed =
     input.contactSuppressed !== undefined
       ? input.contactSuppressed
       : person.contactSuppressed;
+
+  const shouldSyncCarryForward = shouldRunCarryForwardSync({
+    previousResponseStatus: existing.responseStatus,
+    nextResponseStatus: nextResponse,
+    previousLocales: existing.carryForwardLocales ?? null,
+    nextLocales: nextCarryForwardLocales,
+    previousReason: existing.carryForwardReason ?? null,
+    nextReason: nextCarryForwardReason,
+    previousSuppressed: person.contactSuppressed,
+    nextSuppressed: effectiveSuppressed,
+  });
 
   const carrySummary = shouldSyncCarryForward
     ? await syncCarryForwardForInvitation(db, {
@@ -634,10 +676,17 @@ export async function applyBreakfastInvitationUpdate(
     outcome: "succeeded",
   });
 
+  const latestInvitations = postSaveCapacityCheck
+    ? postSaveCapacityCheck.invitations
+    : invitations;
+  const latestHosts = postSaveCapacityCheck
+    ? postSaveCapacityCheck.attendingHosts
+    : attendingHosts;
+
   const updatedCapacity = calculateBreakfastCapacity({
     totalCapacity: event.totalCapacity,
-    attendingHostCount: attendingHosts.filter((h) => h.attending).length,
-    invitations: invitations.map((inv) =>
+    attendingHostCount: latestHosts.filter((h) => h.attending).length,
+    invitations: latestInvitations.map((inv) =>
       inv.id === updated.id ? updated : inv,
     ),
   });
