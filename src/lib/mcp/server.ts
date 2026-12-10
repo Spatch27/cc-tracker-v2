@@ -1,4 +1,4 @@
-import { and, eq, inArray } from "drizzle-orm";
+import { and, desc, eq, inArray, or } from "drizzle-orm";
 import { z } from "zod";
 import { getDb, isDatabaseConfigured, schema } from "@/db";
 import {
@@ -11,7 +11,11 @@ import {
 } from "@/lib/agent-auth";
 import type { AgentScope } from "@/lib/agent-scopes";
 import { buildBreakfastPrereadContext } from "@/lib/breakfasts/preread";
-import { listBreakfastsSummary } from "@/lib/breakfasts/queries";
+import {
+  listBreakfastsSummary,
+  loadFullBreakfastWorkspace,
+} from "@/lib/breakfasts/queries";
+import { deriveChaseCount } from "@/lib/breakfasts/rules";
 import {
   listGoldAccountsSummary,
   loadGoldAccountWorkspace,
@@ -53,7 +57,20 @@ export const MCP_TOOLS: readonly McpToolDefinition[] = [
   {
     name: "get_breakfast_preread_context",
     description:
-      "Retrieve structured guest, company, host, capacity, timing notes, and formatted markdown context for Ben's Claude breakfast preread workflow.",
+      "Retrieve structured guest, company, host, capacity, timing notes, and formatted markdown context for Ben's Claude breakfast preread workflow (confirmed and waitlisted guests only).",
+    requiredScope: "read:context",
+    inputSchema: {
+      type: "object",
+      properties: {
+        eventId: { type: "string", description: "UUID of the breakfast event." },
+      },
+      required: ["eventId"],
+    },
+  },
+  {
+    name: "list_breakfast_invitees",
+    description:
+      "List every invitee on a CMO Breakfast event (all statuses: provisional, no_response, accepted, maybe, interested_next_time, declined) with Folk link IDs, chase count, carry-forward reason/locales, and last activity date.",
     requiredScope: "read:context",
     inputSchema: {
       type: "object",
@@ -113,6 +130,45 @@ export const MCP_TOOLS: readonly McpToolDefinition[] = [
         idempotencyKey: { type: "string" },
       },
       required: ["targetSystem", "entityType", "entityId", "summary", "proposedChangesJson"],
+    },
+  },
+  {
+    name: "propose_invitee_status_change",
+    description:
+      "Queue a proposed breakfast invitee response change (e.g. accepted, maybe, interested_next_time, declined) with evidence into the Review Queue. Never modifies the invitation directly until Tim or Ben approves it.",
+    requiredScope: "propose:research",
+    inputSchema: {
+      type: "object",
+      properties: {
+        eventId: { type: "string", description: "UUID of the breakfast event." },
+        invitationId: { type: "string", description: "UUID of the invitation row." },
+        responseStatus: {
+          type: "string",
+          enum: [
+            "provisional",
+            "no_response",
+            "accepted",
+            "maybe",
+            "interested_next_time",
+            "declined",
+          ],
+        },
+        carryForwardReason: {
+          type: "string",
+          description: "Optional free-text reason when status is interested_next_time.",
+        },
+        carryForwardLocales: {
+          type: "array",
+          items: { type: "string" },
+          description: "Optional list of cities (e.g. [\"Bristol\", \"London\"]) for carry-forward.",
+        },
+        evidenceDate: { type: "string" },
+        sourceNote: { type: "string" },
+        sourceUrl: { type: "string" },
+        factType: { type: "string", enum: ["verified", "interpretation"] },
+        idempotencyKey: { type: "string" },
+      },
+      required: ["eventId", "invitationId", "responseStatus"],
     },
   },
   {
@@ -245,6 +301,26 @@ const proposalArgsSchema = z.object({
   idempotencyKey: z.string().nullable().optional(),
 });
 
+const proposeInviteeStatusArgsSchema = z.object({
+  eventId: z.string().uuid(),
+  invitationId: z.string().uuid(),
+  responseStatus: z.enum([
+    "provisional",
+    "no_response",
+    "accepted",
+    "maybe",
+    "interested_next_time",
+    "declined",
+  ]),
+  carryForwardReason: z.string().max(500).nullable().optional(),
+  carryForwardLocales: z.array(z.string().min(1).max(80)).max(12).nullable().optional(),
+  evidenceDate: z.string().nullable().optional(),
+  sourceNote: z.string().max(500).nullable().optional(),
+  sourceUrl: z.string().max(500).nullable().optional(),
+  factType: z.enum(["verified", "interpretation"]).default("verified"),
+  idempotencyKey: z.string().max(200).nullable().optional(),
+});
+
 const draftArgsSchema = z.object({
   goldAccountId: z.string().uuid().nullable().optional(),
   breakfastEventId: z.string().uuid().nullable().optional(),
@@ -314,6 +390,83 @@ export function createDefaultMcpHandlers(agent: AgentIdentityRecord): McpToolHan
       return buildBreakfastPrereadContext(db, eventId);
     },
 
+    async list_breakfast_invitees(args) {
+      if (!isDatabaseConfigured()) throw new Error("Database is not configured");
+      const eventId = z.string().uuid().parse(args.eventId);
+      const db = getDb();
+      const ws = await loadFullBreakfastWorkspace(db, eventId);
+      const personIds = Array.from(
+        new Set(ws.invitations.map((i) => i.folkPersonLinkId)),
+      );
+
+      const activityRows =
+        personIds.length > 0
+          ? await db
+              .select({
+                folkPersonLinkId: schema.outreachActivities.folkPersonLinkId,
+                breakfastEventId: schema.outreachActivities.breakfastEventId,
+                occurredAt: schema.outreachActivities.occurredAt,
+              })
+              .from(schema.outreachActivities)
+              .where(
+                or(
+                  eq(schema.outreachActivities.breakfastEventId, eventId),
+                  inArray(schema.outreachActivities.folkPersonLinkId, personIds),
+                ),
+              )
+              .orderBy(desc(schema.outreachActivities.occurredAt))
+          : [];
+
+      const latestActByPerson = new Map<string, Date>();
+      for (const a of activityRows) {
+        if (!a.folkPersonLinkId) continue;
+        if (!latestActByPerson.has(a.folkPersonLinkId)) {
+          latestActByPerson.set(a.folkPersonLinkId, a.occurredAt);
+        }
+      }
+
+      const invitees = ws.invitations.map((inv) => {
+        const latestOutreach = latestActByPerson.get(inv.folkPersonLinkId) ?? null;
+        const latestHistory = inv.history[0]?.createdAt ?? null;
+        const candidates = [latestOutreach, latestHistory, inv.updatedAt].filter(
+          (d): d is Date => d instanceof Date && !Number.isNaN(d.getTime()),
+        );
+        const lastActivityAt =
+          candidates.length > 0
+            ? new Date(Math.max(...candidates.map((d) => d.getTime()))).toISOString()
+            : null;
+
+        return {
+          invitationId: inv.id,
+          folkPersonLinkId: inv.folkPersonLinkId,
+          folkPersonId: inv.person?.folkPersonId ?? null,
+          name: inv.person?.fullName ?? "Unknown",
+          email: inv.person?.email ?? null,
+          company: inv.person?.companyName ?? null,
+          jobTitle: inv.person?.jobTitle ?? null,
+          responseStatus: inv.responseStatus,
+          attendanceOutcome: inv.attendanceOutcome,
+          waitlistStatus: inv.waitlistStatus,
+          chaseStatus: inv.chaseStatus,
+          chaseCount: deriveChaseCount(inv.chaseStatus),
+          carryForwardReason: inv.carryForwardReason ?? null,
+          carryForwardLocales: inv.carryForwardLocales ?? null,
+          contactSuppressed: inv.person?.contactSuppressed ?? false,
+          lastActivityAt,
+        };
+      });
+
+      return {
+        eventId: ws.event.id,
+        eventTitle: ws.event.title,
+        locale: ws.event.locale,
+        eventDate: ws.event.eventDate.toISOString(),
+        capacity: ws.capacity,
+        inviteeCount: invitees.length,
+        invitees,
+      };
+    },
+
     async list_gold_accounts(args) {
       if (!isDatabaseConfigured()) throw new Error("Database is not configured");
       const db = getDb();
@@ -367,6 +520,93 @@ export function createDefaultMcpHandlers(agent: AgentIdentityRecord): McpToolHan
         newValue: proposal.proposedChangesJson,
         outcome: "succeeded",
       });
+      return { proposal };
+    },
+
+    async propose_invitee_status_change(args) {
+      if (!isDatabaseConfigured()) throw new Error("Database is not configured");
+      const input = proposeInviteeStatusArgsSchema.parse(args);
+      const db = getDb();
+
+      const [[event], [invitation]] = await Promise.all([
+        db
+          .select()
+          .from(schema.breakfastEvents)
+          .where(eq(schema.breakfastEvents.id, input.eventId))
+          .limit(1),
+        db
+          .select()
+          .from(schema.breakfastInvitations)
+          .where(
+            and(
+              eq(schema.breakfastInvitations.id, input.invitationId),
+              eq(schema.breakfastInvitations.eventId, input.eventId),
+            ),
+          )
+          .limit(1),
+      ]);
+
+      if (!event) throw new Error(`Breakfast event ${input.eventId} not found`);
+      if (!invitation) {
+        throw new Error(
+          `Invitation ${input.invitationId} not found on event ${input.eventId}`,
+        );
+      }
+
+      const [person] = await db
+        .select()
+        .from(schema.folkPeopleLink)
+        .where(eq(schema.folkPeopleLink.id, invitation.folkPersonLinkId))
+        .limit(1);
+
+      const personName = person?.fullName ?? "Unknown invitee";
+      const proposedChangesJson: Record<string, unknown> = {
+        _operation: "update_breakfast_invitation_status",
+        _eventId: event.id,
+        _invitationId: invitation.id,
+        responseStatus: input.responseStatus,
+        ...(input.carryForwardReason !== undefined
+          ? { carryForwardReason: input.carryForwardReason }
+          : {}),
+        ...(input.carryForwardLocales !== undefined
+          ? { carryForwardLocales: input.carryForwardLocales }
+          : {}),
+      };
+
+      const service = new ProposalGovernanceService(createDrizzleProposalStore());
+      const proposal = await service.createProposal({
+        targetSystem: "tracker",
+        entityType: "breakfast_event",
+        entityId: invitation.id,
+        folkRecordId: person?.folkPersonId ?? null,
+        proposedByAgentId: agent.id,
+        summary: `Update ${personName} on ${event.title}: ${invitation.responseStatus} -> ${input.responseStatus}`,
+        proposedChangesJson,
+        baseSnapshotJson: {
+          eventTitle: event.title,
+          personName,
+          responseStatus: invitation.responseStatus,
+          carryForwardReason: invitation.carryForwardReason ?? null,
+          carryForwardLocales: invitation.carryForwardLocales ?? null,
+        },
+        sourceUrl: input.sourceUrl ?? null,
+        sourceNote: input.sourceNote ?? null,
+        factType: input.factType,
+        evidenceDate: input.evidenceDate ? new Date(input.evidenceDate) : null,
+        idempotencyKey: input.idempotencyKey ?? null,
+      });
+
+      await recordAuditEvent({
+        actorType: "agent",
+        actorAgentId: agent.id,
+        action: "mcp_invitee_status_proposed",
+        entityType: "change_proposal",
+        entityId: proposal.id,
+        newValue: proposal.proposedChangesJson,
+        evidenceDate: proposal.evidenceDate,
+        outcome: "succeeded",
+      });
+
       return { proposal };
     },
 

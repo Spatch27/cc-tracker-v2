@@ -174,7 +174,14 @@ export const breakfastInvitations = pgTable(
       .notNull()
       .references(() => folkPeopleLink.id),
     responseStatus: text("response_status")
-      .$type<"provisional" | "no_response" | "accepted" | "maybe" | "declined">()
+      .$type<
+        | "provisional"
+        | "no_response"
+        | "accepted"
+        | "maybe"
+        | "interested_next_time"
+        | "declined"
+      >()
       .notNull()
       .default("provisional"),
     attendanceOutcome: text("attendance_outcome")
@@ -189,6 +196,8 @@ export const breakfastInvitations = pgTable(
     carriedForwardFromEventId: uuid("carried_forward_from_event_id").references(
       () => breakfastEvents.id,
     ),
+    carryForwardReason: text("carry_forward_reason"),
+    carryForwardLocales: jsonb("carry_forward_locales").$type<string[]>(),
     dietaryNotes: text("dietary_notes"),
     specialRequests: text("special_requests"),
     earlyDepartureNote: text("early_departure_note"),

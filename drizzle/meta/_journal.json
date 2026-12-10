@@ -22,6 +22,13 @@
       "when": 1795792800557,
       "tag": "0002_zippy_roughhouse",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1796885416060,
+      "tag": "0003_chilly_kree",
+      "breakpoints": true
     }
   ]
 }

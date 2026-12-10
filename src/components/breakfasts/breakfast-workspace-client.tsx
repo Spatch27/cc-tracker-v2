@@ -31,7 +31,13 @@ export interface SerializedInvitee {
   id: string;
   eventId: string;
   folkPersonLinkId: string;
-  responseStatus: "provisional" | "no_response" | "accepted" | "maybe" | "declined";
+  responseStatus:
+    | "provisional"
+    | "no_response"
+    | "accepted"
+    | "maybe"
+    | "interested_next_time"
+    | "declined";
   attendanceOutcome: "pending" | "attended" | "cancelled_in_advance" | "no_show";
   waitlistStatus: "none" | "waitlisted" | "offered_place" | "confirmed_replacement";
   chaseStatus: string;
@@ -39,6 +45,8 @@ export interface SerializedInvitee {
   dietaryNotes: string | null;
   specialRequests: string | null;
   earlyDepartureNote: string | null;
+  carryForwardReason?: string | null;
+  carryForwardLocales?: string[] | null;
   person: {
     id: string;
     folkPersonId: string;
@@ -168,6 +176,7 @@ const RESPONSE_LABELS: Record<SerializedInvitee["responseStatus"], string> = {
   no_response: "Invited (no reply)",
   accepted: "Accepted",
   maybe: "Maybe",
+  interested_next_time: "Interested – next time",
   declined: "Declined",
 };
 
@@ -192,6 +201,7 @@ function responseSelectTone(status: SerializedInvitee["responseStatus"]): string
     case "declined":
       return "border-danger/40 text-danger";
     case "maybe":
+    case "interested_next_time":
       return "border-warning/40 text-warning";
     case "no_response":
       return "border-accent/40 text-accent";
@@ -238,9 +248,10 @@ function invitePriorityRank(inv: SerializedInvitee): number {
     return 1;
   }
   if (inv.responseStatus === "maybe") return 2;
-  if (inv.responseStatus === "no_response") return 3;
-  if (inv.responseStatus === "provisional") return 4;
-  return 5;
+  if (inv.responseStatus === "interested_next_time") return 3;
+  if (inv.responseStatus === "no_response") return 4;
+  if (inv.responseStatus === "provisional") return 5;
+  return 6;
 }
 
 export function BreakfastWorkspaceClient({
@@ -291,6 +302,12 @@ export function BreakfastWorkspaceClient({
     Record<
       string,
       { dietaryNotes: string; specialRequests: string; earlyDepartureNote: string }
+    >
+  >({});
+  const [carryEdits, setCarryEdits] = useState<
+    Record<
+      string,
+      { reason: string; locales: string[]; customCity: string }
     >
   >({});
   const [relinkingInvId, setRelinkingInvId] = useState<string | null>(null);
@@ -616,15 +633,28 @@ export function BreakfastWorkspaceClient({
           kind: "warning",
           text: "Event is at guest capacity — acceptance recorded on the waitlist (never overbooks).",
         });
-      } else if (data.carryForwardAction === "carried_to_next_event") {
+      } else if (data.carryForwardAction === "carried_or_queued") {
+        const carriedTitles =
+          (data.carryForward?.carriedEvents as Array<{ title: string }> | undefined)?.map(
+            (e) => e.title,
+          ) ?? [];
+        const queuedCities =
+          (data.carryForward?.queuedLocales as string[] | undefined) ?? [];
+        const msgParts: string[] = [];
+        if (carriedTitles.length > 0) {
+          msgParts.push(`Added to next breakfast(s): ${carriedTitles.join(", ")}`);
+        }
+        if (queuedCities.length > 0) {
+          msgParts.push(
+            `Queued for next ${queuedCities.join(", ")} breakfast(s)`,
+          );
+        }
         setBanner({
           kind: "info",
-          text: "Automatically added to the provisional list for the next same-locale breakfast.",
-        });
-      } else if (data.carryForwardAction === "queued_for_locale") {
-        setBanner({
-          kind: "info",
-          text: `Queued for automatic provisional inclusion when the next ${ws.event.locale} breakfast is created.`,
+          text:
+            msgParts.length > 0
+              ? `${msgParts.join(" · ")}.`
+              : "Carry-forward preferences saved.",
         });
       } else if (data.carryForwardAction === "skipped_suppressed") {
         setBanner({
@@ -719,8 +749,8 @@ export function BreakfastWorkspaceClient({
             ? `Seat opened: ${ws.event.title}`
             : `Invitation: ${ws.event.title}`,
           body: isWaitlistOffer
-            ? `Hi ${inv.person.fullName.split(" ")[0]},\n\nA place has just opened up for our ${ws.event.locale} CMO breakfast (${ws.event.title}). Would you like me to confirm your seat?\n\nBest,`
-            : `Hi ${inv.person.fullName.split(" ")[0]},\n\nWe're hosting a small CMO breakfast in ${ws.event.locale} (${ws.event.title}) and would love to have you join us.\n\nBest,`,
+            ? `Hi ${inv.person.fullName.split(" ")[0]},\n\nA place has just opened up for our ${ws.event.locale} CMO breakfast (${ws.event.title}). Would you like me to confirm your seat?`
+            : `Hi ${inv.person.fullName.split(" ")[0]},\n\nWe're hosting a small CMO breakfast in ${ws.event.locale} (${ws.event.title}) and would love to have you join us.`,
           initialStatus: "awaiting_approval",
         }),
       });
@@ -1108,6 +1138,7 @@ export function BreakfastWorkspaceClient({
                 ["provisional", "Not invited yet"],
                 ["no_response", "Invited — no reply"],
                 ["maybe", "Maybe"],
+                ["interested_next_time", "Interested – next time"],
                 ["waitlist", "Waitlist"],
                 ["declined", "Declined"],
                 ["cancelled_noshow", "Cancelled / No-show"],
@@ -1175,7 +1206,25 @@ export function BreakfastWorkspaceClient({
                     const hasSavedNotes = Boolean(
                       inv.dietaryNotes ||
                         inv.specialRequests ||
-                        inv.earlyDepartureNote,
+                        inv.earlyDepartureNote ||
+                        inv.responseStatus === "interested_next_time",
+                    );
+                    const carry = carryEdits[inv.id] ?? {
+                      reason: inv.carryForwardReason ?? "",
+                      locales:
+                        inv.carryForwardLocales && inv.carryForwardLocales.length > 0
+                          ? inv.carryForwardLocales
+                          : [ws.event.locale],
+                      customCity: "",
+                    };
+                    const standardCities = Array.from(
+                      new Set([
+                        ws.event.locale,
+                        "London",
+                        "Bristol",
+                        "Exeter",
+                        ...carry.locales,
+                      ]),
                     );
 
                     return (
@@ -1222,6 +1271,18 @@ export function BreakfastWorkspaceClient({
                                 </>
                               )}
                             </p>
+                            {inv.responseStatus === "interested_next_time" && (
+                              <p className="text-[11px] text-warning mt-0.5 truncate max-w-[240px]">
+                                Next time:{" "}
+                                {(inv.carryForwardLocales?.length
+                                  ? inv.carryForwardLocales
+                                  : [ws.event.locale]
+                                ).join(", ")}
+                                {inv.carryForwardReason
+                                  ? ` — ${inv.carryForwardReason}`
+                                  : ""}
+                              </p>
+                            )}
                           </td>
 
                           <td className="px-4 py-3 align-top max-w-[270px]">
@@ -1250,11 +1311,24 @@ export function BreakfastWorkspaceClient({
                               aria-label="Invite status"
                               disabled={busy}
                               value={inv.responseStatus}
-                              onChange={(e) =>
-                                patchInvitee(inv.id, {
-                                  responseStatus: e.target.value,
-                                })
-                              }
+                              onChange={(e) => {
+                                const nextVal = e.target.value;
+                                if (nextVal === "interested_next_time") {
+                                  setExpandedInvId(inv.id);
+                                  patchInvitee(inv.id, {
+                                    responseStatus: nextVal,
+                                    carryForwardLocales:
+                                      inv.carryForwardLocales &&
+                                      inv.carryForwardLocales.length > 0
+                                        ? inv.carryForwardLocales
+                                        : [ws.event.locale],
+                                  });
+                                } else {
+                                  patchInvitee(inv.id, {
+                                    responseStatus: nextVal,
+                                  });
+                                }
+                              }}
                               className={`w-full rounded-lg border bg-surface-elevated px-2.5 py-1.5 text-xs font-medium ${responseSelectTone(inv.responseStatus)}`}
                             >
                               {(
@@ -1371,6 +1445,145 @@ export function BreakfastWorkspaceClient({
                         {isExpanded && (
                           <tr className="bg-surface-elevated/40">
                             <td colSpan={6} className="px-4 py-4 space-y-4">
+                              {inv.responseStatus === "interested_next_time" && (
+                                <div className="rounded-lg border border-warning/30 bg-warning/5 p-3.5 space-y-3">
+                                  <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <p className="text-xs font-semibold text-foreground">
+                                      Carry-Forward Preferences (Interested – next time)
+                                    </p>
+                                    <span className="text-[11px] text-muted">
+                                      Carries forward as &ldquo;Not invited yet&rdquo; in each selected city
+                                    </span>
+                                  </div>
+
+                                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                                    <div className="space-y-1">
+                                      <label className="text-[11px] text-muted block">
+                                        Reason / Context (optional)
+                                      </label>
+                                      <input
+                                        type="text"
+                                        value={carry.reason}
+                                        onChange={(e) =>
+                                          setCarryEdits((prev) => ({
+                                            ...prev,
+                                            [inv.id]: {
+                                              ...carry,
+                                              reason: e.target.value,
+                                            },
+                                          }))
+                                        }
+                                        placeholder="e.g. no travel budget, away that week"
+                                        className="w-full rounded-lg border border-border bg-surface px-2.5 py-1.5 text-xs"
+                                      />
+                                    </div>
+
+                                    <div className="space-y-1">
+                                      <label className="text-[11px] text-muted block">
+                                        Target Cities
+                                      </label>
+                                      <div className="flex flex-wrap items-center gap-1.5">
+                                        {standardCities.map((city) => {
+                                          const checked = carry.locales.some(
+                                            (l) =>
+                                              l.trim().toLowerCase() ===
+                                              city.trim().toLowerCase(),
+                                          );
+                                          return (
+                                            <button
+                                              key={city}
+                                              type="button"
+                                              onClick={() => {
+                                                const nextLocales = checked
+                                                  ? carry.locales.filter(
+                                                      (l) =>
+                                                        l.trim().toLowerCase() !==
+                                                        city.trim().toLowerCase(),
+                                                    )
+                                                  : [...carry.locales, city];
+                                                setCarryEdits((prev) => ({
+                                                  ...prev,
+                                                  [inv.id]: {
+                                                    ...carry,
+                                                    locales: nextLocales,
+                                                  },
+                                                }));
+                                              }}
+                                              className={`rounded-full border px-2.5 py-1 text-[11px] transition-colors ${
+                                                checked
+                                                  ? "border-accent bg-accent/20 text-accent font-medium"
+                                                  : "border-border bg-surface text-muted hover:text-foreground"
+                                              }`}
+                                            >
+                                              {city}
+                                            </button>
+                                          );
+                                        })}
+                                        <div className="inline-flex items-center gap-1">
+                                          <input
+                                            type="text"
+                                            value={carry.customCity}
+                                            onChange={(e) =>
+                                              setCarryEdits((prev) => ({
+                                                ...prev,
+                                                [inv.id]: {
+                                                  ...carry,
+                                                  customCity: e.target.value,
+                                                },
+                                              }))
+                                            }
+                                            placeholder="Other city..."
+                                            className="w-24 rounded-lg border border-border bg-surface px-2 py-1 text-[11px]"
+                                          />
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              const extra = carry.customCity.trim();
+                                              if (!extra) return;
+                                              const exists = carry.locales.some(
+                                                (l) =>
+                                                  l.trim().toLowerCase() ===
+                                                  extra.toLowerCase(),
+                                              );
+                                              setCarryEdits((prev) => ({
+                                                ...prev,
+                                                [inv.id]: {
+                                                  ...carry,
+                                                  locales: exists
+                                                    ? carry.locales
+                                                    : [...carry.locales, extra],
+                                                  customCity: "",
+                                                },
+                                              }));
+                                            }}
+                                            className="rounded-lg border border-border px-2 py-1 text-[11px] text-muted hover:text-foreground"
+                                          >
+                                            Add
+                                          </button>
+                                        </div>
+                                      </div>
+                                    </div>
+                                  </div>
+
+                                  <button
+                                    type="button"
+                                    disabled={busy}
+                                    onClick={() =>
+                                      patchInvitee(inv.id, {
+                                        carryForwardReason: carry.reason || null,
+                                        carryForwardLocales:
+                                          carry.locales.length > 0
+                                            ? carry.locales
+                                            : [ws.event.locale],
+                                      })
+                                    }
+                                    className="rounded-lg bg-accent px-3 py-1.5 text-xs font-semibold text-accent-foreground"
+                                  >
+                                    Save Carry-Forward Cities &amp; Reason
+                                  </button>
+                                </div>
+                              )}
+
                               <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                                 <div className="space-y-1">
                                   <label className="text-[11px] text-muted block">

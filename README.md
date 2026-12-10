@@ -77,10 +77,12 @@ Send JSON-RPC 2.0 requests with `Authorization: Bearer <agent-token>`:
 | Tool | Required Scope | Purpose |
 |---|---|---|
 | `list_breakfasts` | `read:context` | List events, capacity, and invitee counts |
+| `list_breakfast_invitees` | `read:context` | List all invitees for a breakfast with status, chase count, carry-forward details & last activity |
 | `get_breakfast_preread_context` | `read:context` | Structured guests, roles, timing notes & markdown for Ben's Claude preread workflow |
 | `list_gold_accounts` | `read:context` | List active/archived Gold accounts & founder caps |
 | `get_gold_account_context` | `read:context` | Full account workspace (decision-makers, intelligence, signals, timeline, actions) |
 | `submit_research_proposal` | `propose:research` | Queue research changes into Review Queue (`pending_review`) |
+| `propose_invitee_status_change` | `propose:research` | Propose an invitee response update (including `interested_next_time` & cities) for Review Queue approval |
 | `get_proposal_status` | `read:context` | Poll review/apply status and payload hash |
 | `submit_message_draft` | `draft:message` | Create individual message draft in `awaiting_approval` |
 | `get_message_approval_status` | `read:context` | Check message approval status (`approvalTokenHash` never exposed) |

@@ -157,8 +157,6 @@ export async function POST(
         `Thank you again for joining our ${ws.event.title} in ${localeLabel} — really appreciated your perspective around the table.`,
         "",
         `Quick ask: we keep these breakfasts curated around peer CMO & marketing leaders. Anyone you'd recommend we invite to our next ${localeLabel} session, and any candid feedback on format or topics?`,
-        "",
-        `Best,`,
       ].join("\n");
 
       const contentHash = computeMessageContentHash({

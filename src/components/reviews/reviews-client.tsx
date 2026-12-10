@@ -279,6 +279,17 @@ export function ReviewsClient({
         setNotice(
           `Created Folk record (${data.createdFolkId}) and synced link to Tracker.`,
         );
+      } else if (data.trackerEffect?.carryForward) {
+        const cf = data.trackerEffect.carryForward as {
+          carriedEvents?: Array<{ title: string }>;
+          queuedLocales?: string[];
+        };
+        const carried = cf.carriedEvents?.map((e) => e.title) ?? [];
+        const queued = cf.queuedLocales ?? [];
+        const parts: string[] = ["Invitee status updated."];
+        if (carried.length > 0) parts.push(`Carried forward to: ${carried.join(", ")}.`);
+        if (queued.length > 0) parts.push(`Queued for next event in: ${queued.join(", ")}.`);
+        setNotice(parts.join(" "));
       } else {
         setNotice(`Proposal updated (${data.proposal?.status ?? decision}).`);
       }
@@ -621,6 +632,9 @@ export function ReviewsClient({
               !p.folkRecordId &&
               (p.entityId.startsWith("new:") ||
                 p.proposedChangesJson._operation === "create_person");
+            const isBreakfastStatusChange =
+              p.targetSystem === "tracker" &&
+              p.proposedChangesJson._operation === "update_breakfast_invitation_status";
 
             return (
               <div
@@ -651,6 +665,11 @@ export function ReviewsClient({
                       {isCreatePerson && (
                         <span className="rounded-md border border-accent/30 bg-accent/10 px-2 py-0.5 text-[11px] text-accent">
                           New Folk Contact
+                        </span>
+                      )}
+                      {isBreakfastStatusChange && (
+                        <span className="rounded-md border border-accent/30 bg-accent/10 px-2 py-0.5 text-[11px] text-accent">
+                          Breakfast Status Change
                         </span>
                       )}
                       <span className="rounded-md border border-border bg-surface-elevated px-2 py-0.5 text-[11px] text-muted">

@@ -3,6 +3,8 @@ import { z } from "zod";
 import { getDb, isDatabaseConfigured, schema } from "@/db";
 import { errorResponse } from "@/lib/api-auth";
 import { requireFounderSession } from "@/lib/auth";
+import { applyBreakfastInvitationUpdate } from "@/lib/breakfasts/mutations";
+import { BreakfastRuleError, type ResponseStatus } from "@/lib/breakfasts/rules";
 import { createFolkClientFromEnv } from "@/lib/folk/client";
 import { recordAuditEvent } from "@/lib/governance/audit";
 import {
@@ -134,6 +136,65 @@ async function syncCreatedFolkPersonToTracker(params: {
       });
     }
   }
+}
+
+async function applyTrackerProposalMutation(params: {
+  proposal: ChangeProposalRecord;
+  founderUserId: string;
+}) {
+  const changes = params.proposal.proposedChangesJson;
+  if (
+    params.proposal.targetSystem !== "tracker" ||
+    changes._operation !== "update_breakfast_invitation_status"
+  ) {
+    return null;
+  }
+
+  const eventId =
+    typeof changes._eventId === "string" && UUID_REGEX.test(changes._eventId)
+      ? changes._eventId
+      : null;
+  const invitationId =
+    typeof changes._invitationId === "string" && UUID_REGEX.test(changes._invitationId)
+      ? changes._invitationId
+      : UUID_REGEX.test(params.proposal.entityId)
+        ? params.proposal.entityId
+        : null;
+
+  if (!eventId || !invitationId) {
+    throw new BreakfastRuleError(
+      "Breakfast status proposal is missing a valid eventId or invitationId",
+      400,
+    );
+  }
+
+  const responseStatus =
+    typeof changes.responseStatus === "string"
+      ? (changes.responseStatus as ResponseStatus)
+      : undefined;
+  const carryForwardReason =
+    "carryForwardReason" in changes
+      ? typeof changes.carryForwardReason === "string"
+        ? changes.carryForwardReason
+        : null
+      : undefined;
+  const carryForwardLocales =
+    "carryForwardLocales" in changes
+      ? Array.isArray(changes.carryForwardLocales)
+        ? changes.carryForwardLocales.filter((v): v is string => typeof v === "string")
+        : null
+      : undefined;
+
+  return applyBreakfastInvitationUpdate(getDb(), {
+    eventId,
+    invitationId,
+    actorUserId: params.founderUserId,
+    actorType: "human",
+    responseStatus,
+    carryForwardReason,
+    carryForwardLocales,
+    note: "Applied from approved Review Queue proposal",
+  });
 }
 
 export async function POST(
@@ -437,6 +498,14 @@ export async function POST(
         });
       }
 
+      const trackerEffect =
+        result.outcome === "applied"
+          ? await applyTrackerProposalMutation({
+              proposal: result.proposal,
+              founderUserId: founder.userId,
+            })
+          : null;
+
       await recordAuditEvent({
         actorType: "human",
         actorUserId: founder.userId,
@@ -451,9 +520,12 @@ export async function POST(
         metadata: result.conflicts ? { conflicts: result.conflicts } : null,
       });
 
-      return Response.json(result, {
-        status: result.outcome === "conflict" ? 409 : 200,
-      });
+      return Response.json(
+        { ...result, ...(trackerEffect ? { trackerEffect } : {}) },
+        {
+          status: result.outcome === "conflict" ? 409 : 200,
+        },
+      );
     }
 
     let approved: ChangeProposalRecord;
@@ -511,6 +583,14 @@ export async function POST(
       });
     }
 
+    const trackerEffect =
+      result.outcome === "applied"
+        ? await applyTrackerProposalMutation({
+            proposal: result.proposal,
+            founderUserId: founder.userId,
+          })
+        : null;
+
     await recordAuditEvent({
       actorType: "human",
       actorUserId: founder.userId,
@@ -527,10 +607,16 @@ export async function POST(
       },
     });
 
-    return Response.json(result, {
-      status: result.outcome === "conflict" ? 409 : 200,
-    });
+    return Response.json(
+      { ...result, ...(trackerEffect ? { trackerEffect } : {}) },
+      {
+        status: result.outcome === "conflict" ? 409 : 200,
+      },
+    );
   } catch (err) {
+    if (err instanceof BreakfastRuleError) {
+      return Response.json({ error: err.message }, { status: err.status });
+    }
     if (
       err instanceof ApprovalRequiredError ||
       err instanceof ApprovalStaleError

@@ -83,6 +83,8 @@ export default async function BreakfastDetailPage({
       dietaryNotes: inv.dietaryNotes,
       specialRequests: inv.specialRequests,
       earlyDepartureNote: inv.earlyDepartureNote,
+      carryForwardReason: inv.carryForwardReason ?? null,
+      carryForwardLocales: inv.carryForwardLocales ?? null,
       person: inv.person,
       postEventFollowUp: inv.postEventFollowUp,
       history: inv.history.map((h) => ({

@@ -38,9 +38,11 @@ describe("Tracker MCP server (Phase 4)", () => {
     ).map((t) => t.name);
 
     expect(listedNames).toContain("get_breakfast_preread_context");
+    expect(listedNames).toContain("list_breakfast_invitees");
     expect(listedNames).toContain("list_gold_accounts");
     expect(listedNames).not.toContain("submit_message_draft");
     expect(listedNames).not.toContain("submit_research_proposal");
+    expect(listedNames).not.toContain("propose_invitee_status_change");
 
     const deniedRes = await handleMcpJsonRpc(
       {
@@ -295,5 +297,194 @@ describe("Tracker MCP server (Phase 4)", () => {
         .text,
     );
     expect(parsedRetry.replayed).toBe(true);
+  });
+
+  it("supports list_breakfast_invitees and queues propose_invitee_status_change into Review Queue before applying on founder approval", async () => {
+    const auditSpy = vi.fn(async () => {});
+    const proposals: ChangeProposalRecord[] = [];
+    const proposalStore: ProposalStore = {
+      async create(input) {
+        const rec: ChangeProposalRecord = {
+          ...input,
+          id: randomUUID(),
+          reviewedByUserId: null,
+          reviewedAt: null,
+          reviewNote: null,
+          appliedAt: null,
+          applyError: null,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        };
+        proposals.push(rec);
+        return rec;
+      },
+      async getById(id) {
+        return proposals.find((p) => p.id === id) ?? null;
+      },
+      async findByIdempotencyKey(key) {
+        return proposals.find((p) => p.idempotencyKey === key) ?? null;
+      },
+      async update(id, patch) {
+        const idx = proposals.findIndex((p) => p.id === id);
+        proposals[idx] = { ...proposals[idx], ...patch, updatedAt: new Date() };
+        return proposals[idx];
+      },
+    };
+    const proposalService = new ProposalGovernanceService(proposalStore);
+
+    let inviteeState = {
+      invitationId: "inv_1",
+      name: "Jane CMO",
+      email: "jane@acme.co.uk",
+      company: "Acme",
+      folkPersonLinkId: "fpl_1",
+      responseStatus: "no_response",
+      attendanceOutcome: "pending",
+      waitlistStatus: "none",
+      chaseCount: 1,
+      carryForwardReason: null as string | null,
+      carryForwardLocales: null as string[] | null,
+      lastActivityAt: "2026-12-09T10:00:00.000Z",
+    };
+
+    const readOnlyAgent = createTestAgent(["read:context"]);
+    const researchAgent = createTestAgent(["read:context", "propose:research"]);
+
+    const listRes = await handleMcpJsonRpc(
+      {
+        jsonrpc: "2.0",
+        id: 20,
+        method: "tools/call",
+        params: {
+          name: "list_breakfast_invitees",
+          arguments: { eventId: "evt_bristol_1" },
+        },
+      },
+      {
+        agent: readOnlyAgent,
+        handlers: {
+          list_breakfast_invitees: async () => ({
+            eventId: "evt_bristol_1",
+            invitees: [inviteeState],
+          }),
+        },
+        recordAudit: auditSpy,
+      },
+    );
+    const listed = JSON.parse(
+      (listRes.body?.result as { content: Array<{ text: string }> }).content[0]
+        .text,
+    );
+    expect(listed.invitees).toHaveLength(1);
+    expect(listed.invitees[0].chaseCount).toBe(1);
+
+    // read:context agent cannot propose status change
+    const deniedProposal = await handleMcpJsonRpc(
+      {
+        jsonrpc: "2.0",
+        id: 21,
+        method: "tools/call",
+        params: {
+          name: "propose_invitee_status_change",
+          arguments: {
+            eventId: "evt_bristol_1",
+            invitationId: "inv_1",
+            responseStatus: "interested_next_time",
+          },
+        },
+      },
+      { agent: readOnlyAgent, recordAudit: auditSpy },
+    );
+    expect((deniedProposal.body?.error as { code: number })?.code).toBe(-32003);
+
+    // propose:research agent queues pending_review proposal without mutating invitee
+    const queuedRes = await handleMcpJsonRpc(
+      {
+        jsonrpc: "2.0",
+        id: 22,
+        method: "tools/call",
+        params: {
+          name: "propose_invitee_status_change",
+          arguments: {
+            eventId: "evt_bristol_1",
+            invitationId: "inv_1",
+            responseStatus: "interested_next_time",
+            carryForwardReason: "no travel budget",
+            carryForwardLocales: ["Bristol", "London"],
+            sourceNote: "Email reply",
+            factType: "verified",
+          },
+        },
+      },
+      {
+        agent: researchAgent,
+        handlers: {
+          propose_invitee_status_change: async (args) => {
+            const p = await proposalService.createProposal({
+              targetSystem: "tracker",
+              entityType: "breakfast_event",
+              entityId: args.invitationId as string,
+              proposedByAgentId: researchAgent.id,
+              summary: "Update Jane CMO on Bristol Breakfast",
+              proposedChangesJson: {
+                _operation: "update_breakfast_invitation_status",
+                _eventId: args.eventId,
+                _invitationId: args.invitationId,
+                responseStatus: args.responseStatus,
+                carryForwardReason: args.carryForwardReason,
+                carryForwardLocales: args.carryForwardLocales,
+              },
+              baseSnapshotJson: { responseStatus: inviteeState.responseStatus },
+              sourceNote: args.sourceNote as string,
+              factType: "verified",
+            });
+            return { proposal: p };
+          },
+        },
+        recordAudit: auditSpy,
+      },
+    );
+
+    const queuedProp = JSON.parse(
+      (queuedRes.body?.result as { content: Array<{ text: string }> }).content[0]
+        .text,
+    ).proposal as ChangeProposalRecord;
+    expect(queuedProp.status).toBe("pending_review");
+    expect(inviteeState.responseStatus).toBe("no_response");
+
+    // Founder approves -> invitee updates
+    await proposalService.approveProposal({
+      proposalId: queuedProp.id,
+      approverUserId: "user_tim",
+      actorType: "human",
+    });
+    const fakeFolkClient = {} as Parameters<
+      ProposalGovernanceService["applyApprovedProposal"]
+    >[0]["folkClient"];
+    const applied = await proposalService.applyApprovedProposal({
+      proposalId: queuedProp.id,
+      folkClient: fakeFolkClient,
+    });
+    expect(applied.outcome).toBe("applied");
+
+    // Simulate tracker mutation hook invoked after approval
+    if (
+      applied.outcome === "applied" &&
+      applied.proposal.proposedChangesJson._operation ===
+        "update_breakfast_invitation_status"
+    ) {
+      inviteeState = {
+        ...inviteeState,
+        responseStatus: applied.proposal.proposedChangesJson
+          .responseStatus as string,
+        carryForwardReason: applied.proposal.proposedChangesJson
+          .carryForwardReason as string,
+        carryForwardLocales: applied.proposal.proposedChangesJson
+          .carryForwardLocales as string[],
+      };
+    }
+    expect(inviteeState.responseStatus).toBe("interested_next_time");
+    expect(inviteeState.carryForwardReason).toBe("no travel budget");
+    expect(inviteeState.carryForwardLocales).toEqual(["Bristol", "London"]);
   });
 });

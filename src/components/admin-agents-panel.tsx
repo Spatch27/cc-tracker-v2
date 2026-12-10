@@ -120,7 +120,8 @@ export function AdminAgentsPanel({
             <span className="text-foreground font-semibold block mb-1">
               read:context
             </span>
-            list_breakfasts, get_breakfast_preread_context, list_gold_accounts,
+            list_breakfasts, list_breakfast_invitees,
+            get_breakfast_preread_context, list_gold_accounts,
             get_gold_account_context, get_proposal_status,
             get_message_approval_status
           </div>
@@ -128,10 +129,10 @@ export function AdminAgentsPanel({
             <span className="text-foreground font-semibold block mb-1">
               write / propose scopes
             </span>
-            submit_research_proposal (propose:research), submit_message_draft
-            (draft:message), report_message_execution (report:execution),
-            log_outreach_activity (log:activity), manage_follow_up_action
-            (manage:actions)
+            submit_research_proposal &amp; propose_invitee_status_change
+            (propose:research), submit_message_draft (draft:message),
+            report_message_execution (report:execution), log_outreach_activity
+            (log:activity), manage_follow_up_action (manage:actions)
           </div>
         </div>
       </div>

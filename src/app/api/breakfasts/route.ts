@@ -96,10 +96,29 @@ export async function POST(request: Request) {
       const personIds = Array.from(
         new Set(matchingQueue.map((q) => q.folkPersonLinkId)),
       );
-      const people = await db
-        .select()
-        .from(schema.folkPeopleLink)
-        .where(inArray(schema.folkPeopleLink.id, personIds));
+      const sourceEventIds = Array.from(
+        new Set(matchingQueue.map((q) => q.sourceEventId)),
+      );
+      const [people, sourceInvites] = await Promise.all([
+        db
+          .select()
+          .from(schema.folkPeopleLink)
+          .where(inArray(schema.folkPeopleLink.id, personIds)),
+        db
+          .select({
+            eventId: schema.breakfastInvitations.eventId,
+            folkPersonLinkId: schema.breakfastInvitations.folkPersonLinkId,
+            carryForwardReason: schema.breakfastInvitations.carryForwardReason,
+          })
+          .from(schema.breakfastInvitations)
+          .where(inArray(schema.breakfastInvitations.eventId, sourceEventIds)),
+      ]);
+      const reasonMap = new Map(
+        sourceInvites.map((si) => [
+          `${si.eventId}:${si.folkPersonLinkId}`,
+          si.carryForwardReason,
+        ]),
+      );
       const allowedSet = new Set(
         people.filter((p) => !p.contactSuppressed).map((p) => p.id),
       );
@@ -129,6 +148,7 @@ export async function POST(request: Request) {
 
         if (inserted[0]) {
           carriedForwardCount += 1;
+          const reason = reasonMap.get(`${q.sourceEventId}:${q.folkPersonLinkId}`);
           await db.insert(schema.breakfastInvitationHistory).values({
             invitationId: inserted[0].id,
             changedByUserId: founder.userId,
@@ -138,7 +158,9 @@ export async function POST(request: Request) {
             newAttendanceOutcome: "pending",
             previousWaitlistStatus: null,
             newWaitlistStatus: "none",
-            note: "Automatically carried forward from same-locale queue",
+            note: reason
+              ? `Carried forward from same-locale queue (${reason})`
+              : "Automatically carried forward from same-locale queue",
           });
         }
       }

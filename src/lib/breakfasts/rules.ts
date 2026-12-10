@@ -3,6 +3,7 @@ export type ResponseStatus =
   | "no_response"
   | "accepted"
   | "maybe"
+  | "interested_next_time"
   | "declined";
 
 export type AttendanceOutcome =
@@ -227,11 +228,45 @@ export function evaluateCancellation(invitation: CapacityInvitationInput): {
   };
 }
 
+export function deriveChaseCount(chaseStatus: string | null | undefined): number {
+  const val = (chaseStatus ?? "").trim().toLowerCase();
+  if (!val || val === "none" || val === "invited") return 0;
+  if (val === "chased_1" || val === "chase_1") return 1;
+  if (val === "chased_2" || val === "chase_2") return 2;
+  if (val === "final_chase" || val === "chased_3" || val === "chase_3") return 3;
+  const match = val.match(/_(\d+)$/);
+  return match ? Number(match[1]) : 1;
+}
+
+export function normalizeCarryForwardLocales(
+  locales: readonly string[] | null | undefined,
+  fallbackLocale?: string | null,
+): string[] {
+  const seen = new Set<string>();
+  const result: string[] = [];
+
+  for (const raw of locales ?? []) {
+    const cleaned = formatLocaleLabel(raw);
+    const key = normalizeLocale(cleaned);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    result.push(cleaned);
+  }
+
+  if (result.length === 0 && fallbackLocale && fallbackLocale.trim()) {
+    result.push(formatLocaleLabel(fallbackLocale));
+  }
+
+  return result;
+}
+
 export interface CarryForwardSourceRecord {
   folkPersonLinkId: string;
   responseStatus: string;
   attendanceOutcome: string;
   contactSuppressed: boolean;
+  carryForwardReason?: string | null;
+  carryForwardLocales?: readonly string[] | null;
   dietaryNotes?: string | null;
   specialRequests?: string | null;
   earlyDepartureNote?: string | null;
@@ -239,6 +274,8 @@ export interface CarryForwardSourceRecord {
 
 export interface CarryForwardDraftInvitation {
   folkPersonLinkId: string;
+  targetLocale: string;
+  carryForwardReason: string | null;
   responseStatus: "provisional";
   attendanceOutcome: "pending";
   waitlistStatus: "none";
@@ -250,40 +287,71 @@ export interface CarryForwardDraftInvitation {
 }
 
 /**
- * Selects automatic same-locale carry-forward candidates:
- * - Includes ONLY people who responded but could not attend (`responseStatus === "declined"`)
- *   who are not suppressed (`!contactSuppressed`) and not already on the target list.
- * - Excludes `no_response`, `provisional`, `attended`, `no_show`, and suppressed contacts.
+ * Selects automatic carry-forward candidates across one or more target cities:
+ * - Includes ONLY people marked `responseStatus === "interested_next_time"`
+ *   who are not suppressed (`!contactSuppressed`) and not `attended`/`no_show`.
+ * - Plain `declined`, `no_response`, `provisional`, `maybe`, and suppressed contacts
+ *   are never carried forward automatically.
+ * - Defaults `carryForwardLocales` to `[sourceLocale]` when omitted/empty.
  * - Strips all event-specific notes (dietary, special requests, early departure).
  */
 export function selectAutomaticCarryForwardCandidates(params: {
   sourceEventId: string;
+  sourceLocale?: string | null;
   sourceInvitations: readonly CarryForwardSourceRecord[];
-  existingTargetPersonIds: readonly string[];
+  existingTargetPersonIds?: readonly string[];
+  existingTargetPersonIdsByLocale?: Record<string, readonly string[]>;
 }): CarryForwardDraftInvitation[] {
-  const seen = new Set(params.existingTargetPersonIds);
+  const globalExisting = new Set(params.existingTargetPersonIds ?? []);
+  const seenByLocale = new Map<string, Set<string>>();
+
+  const getSeenForLocale = (normLoc: string): Set<string> => {
+    let set = seenByLocale.get(normLoc);
+    if (!set) {
+      set = new Set([
+        ...globalExisting,
+        ...(params.existingTargetPersonIdsByLocale?.[normLoc] ?? []),
+      ]);
+      seenByLocale.set(normLoc, set);
+    }
+    return set;
+  };
+
   const drafts: CarryForwardDraftInvitation[] = [];
 
   for (const inv of params.sourceInvitations) {
     if (inv.contactSuppressed) continue;
-    if (inv.responseStatus !== "declined") continue;
+    if (inv.responseStatus !== "interested_next_time") continue;
     if (inv.attendanceOutcome === "no_show" || inv.attendanceOutcome === "attended") {
       continue;
     }
-    if (seen.has(inv.folkPersonLinkId)) continue;
 
-    seen.add(inv.folkPersonLinkId);
-    drafts.push({
-      folkPersonLinkId: inv.folkPersonLinkId,
-      responseStatus: "provisional",
-      attendanceOutcome: "pending",
-      waitlistStatus: "none",
-      chaseStatus: "none",
-      carriedForwardFromEventId: params.sourceEventId,
-      dietaryNotes: null,
-      specialRequests: null,
-      earlyDepartureNote: null,
-    });
+    const targetLocales = normalizeCarryForwardLocales(
+      inv.carryForwardLocales,
+      params.sourceLocale,
+    );
+    const reason = inv.carryForwardReason?.trim() || null;
+
+    for (const targetLocale of targetLocales) {
+      const normLoc = normalizeLocale(targetLocale);
+      const seen = getSeenForLocale(normLoc);
+      if (seen.has(inv.folkPersonLinkId)) continue;
+      seen.add(inv.folkPersonLinkId);
+
+      drafts.push({
+        folkPersonLinkId: inv.folkPersonLinkId,
+        targetLocale,
+        carryForwardReason: reason,
+        responseStatus: "provisional",
+        attendanceOutcome: "pending",
+        waitlistStatus: "none",
+        chaseStatus: "none",
+        carriedForwardFromEventId: params.sourceEventId,
+        dietaryNotes: null,
+        specialRequests: null,
+        earlyDepartureNote: null,
+      });
+    }
   }
 
   return drafts;

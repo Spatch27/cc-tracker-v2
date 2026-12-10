@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   BreakfastRuleError,
   calculateBreakfastCapacity,
+  deriveChaseCount,
   evaluateCancellation,
   evaluateInvitationAcceptance,
   evaluateManualWaitlistConfirm,
@@ -93,28 +94,42 @@ describe("CMO Breakfast domain rules (Phase 2 exit checks)", () => {
     expect(confirmed.waitlistStatus).toBe("confirmed_replacement");
   });
 
-  it("auto-carries forward only responded-declined contacts once, excludes non-responders & suppressed, and strips event-specific notes", () => {
+  it("auto-carries forward only interested_next_time contacts across selected cities, never plain declined or suppressed, and strips event notes", () => {
     const candidates = selectAutomaticCarryForwardCandidates({
-      sourceEventId: "evt_london_1",
-      existingTargetPersonIds: ["per_already_on_list"],
+      sourceEventId: "evt_bristol_1",
+      sourceLocale: "Bristol",
+      existingTargetPersonIdsByLocale: {
+        bristol: ["per_already_on_bristol"],
+      },
       sourceInvitations: [
         {
-          folkPersonLinkId: "per_declined_1",
-          responseStatus: "declined",
+          folkPersonLinkId: "per_interested_multi",
+          responseStatus: "interested_next_time",
           attendanceOutcome: "pending",
           contactSuppressed: false,
+          carryForwardReason: "no travel budget",
+          carryForwardLocales: ["Bristol", "London"],
           dietaryNotes: "Vegan",
           specialRequests: "Corner seat",
           earlyDepartureNote: "Must leave at 9:15am",
         },
         {
-          folkPersonLinkId: "per_declined_1", // duplicate in source
-          responseStatus: "declined",
+          folkPersonLinkId: "per_interested_default_city",
+          responseStatus: "interested_next_time",
           attendanceOutcome: "pending",
           contactSuppressed: false,
+          carryForwardReason: "away on holiday",
+          carryForwardLocales: null,
         },
         {
-          folkPersonLinkId: "per_already_on_list",
+          folkPersonLinkId: "per_already_on_bristol",
+          responseStatus: "interested_next_time",
+          attendanceOutcome: "pending",
+          contactSuppressed: false,
+          carryForwardLocales: ["Bristol", "London"],
+        },
+        {
+          folkPersonLinkId: "per_plain_declined",
           responseStatus: "declined",
           attendanceOutcome: "pending",
           contactSuppressed: false,
@@ -126,10 +141,11 @@ describe("CMO Breakfast domain rules (Phase 2 exit checks)", () => {
           contactSuppressed: false,
         },
         {
-          folkPersonLinkId: "per_suppressed_declined",
-          responseStatus: "declined",
+          folkPersonLinkId: "per_suppressed_interested",
+          responseStatus: "interested_next_time",
           attendanceOutcome: "pending",
           contactSuppressed: true,
+          carryForwardLocales: ["Bristol", "London"],
         },
         {
           folkPersonLinkId: "per_no_show",
@@ -146,17 +162,42 @@ describe("CMO Breakfast domain rules (Phase 2 exit checks)", () => {
       ],
     });
 
-    expect(candidates).toHaveLength(1);
+    // per_interested_multi -> Bristol + London (2)
+    // per_interested_default_city -> Bristol (1)
+    // per_already_on_bristol -> skipped on Bristol, carried to London (1)
+    // per_plain_declined -> 0
+    expect(candidates).toHaveLength(4);
     expect(candidates[0]).toEqual({
-      folkPersonLinkId: "per_declined_1",
+      folkPersonLinkId: "per_interested_multi",
+      targetLocale: "Bristol",
+      carryForwardReason: "no travel budget",
       responseStatus: "provisional",
       attendanceOutcome: "pending",
       waitlistStatus: "none",
       chaseStatus: "none",
-      carriedForwardFromEventId: "evt_london_1",
+      carriedForwardFromEventId: "evt_bristol_1",
       dietaryNotes: null,
       specialRequests: null,
       earlyDepartureNote: null,
     });
+    expect(candidates[1]?.targetLocale).toBe("London");
+    expect(candidates[1]?.carryForwardReason).toBe("no travel budget");
+    expect(candidates[2]).toMatchObject({
+      folkPersonLinkId: "per_interested_default_city",
+      targetLocale: "Bristol",
+      carryForwardReason: "away on holiday",
+    });
+    expect(candidates[3]).toMatchObject({
+      folkPersonLinkId: "per_already_on_bristol",
+      targetLocale: "London",
+    });
+  });
+
+  it("derives integer chase counts from chaseStatus strings", () => {
+    expect(deriveChaseCount("none")).toBe(0);
+    expect(deriveChaseCount("invited")).toBe(0);
+    expect(deriveChaseCount("chased_1")).toBe(1);
+    expect(deriveChaseCount("chased_2")).toBe(2);
+    expect(deriveChaseCount("final_chase")).toBe(3);
   });
 });
