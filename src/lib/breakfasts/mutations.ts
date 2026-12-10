@@ -4,6 +4,7 @@ import { schema } from "@/db";
 import { loadBreakfastCapacityForEvent } from "@/lib/breakfasts/queries";
 import {
   BreakfastRuleError,
+  calculateBreakfastCapacity,
   evaluateCancellation,
   evaluateInvitationAcceptance,
   evaluateManualWaitlistConfirm,
@@ -13,6 +14,7 @@ import {
   planCarryForwardDiff,
   selectAutomaticCarryForwardCandidates,
   type AttendanceOutcome,
+  type BreakfastCapacityMetrics,
   type ResponseStatus,
 } from "@/lib/breakfasts/rules";
 import { recordAuditEvent } from "@/lib/governance/audit";
@@ -46,6 +48,8 @@ export interface CarryForwardSyncSummary {
 
 export interface ApplyInvitationUpdateResult {
   invitation: typeof schema.breakfastInvitations.$inferSelect;
+  capacity: BreakfastCapacityMetrics;
+  historyEntry: typeof schema.breakfastInvitationHistory.$inferSelect | null;
   wasAutoWaitlisted: boolean;
   carryForwardAction: CarryForwardSyncSummary["action"];
   carryForward: Omit<CarryForwardSyncSummary, "action">;
@@ -376,10 +380,8 @@ export async function applyBreakfastInvitationUpdate(
   db: AppDatabase,
   input: ApplyInvitationUpdateInput,
 ): Promise<ApplyInvitationUpdateResult> {
-  const { event, capacity, invitations } = await loadBreakfastCapacityForEvent(
-    db,
-    input.eventId,
-  );
+  const { event, attendingHosts, capacity, invitations } =
+    await loadBreakfastCapacityForEvent(db, input.eventId);
 
   const existing = invitations.find((i) => i.id === input.invitationId);
   if (!existing) {
@@ -531,24 +533,30 @@ export async function applyBreakfastInvitationUpdate(
     JSON.stringify(existing.carryForwardLocales ?? null) !==
       JSON.stringify(nextCarryForwardLocales);
 
+  let historyEntry: typeof schema.breakfastInvitationHistory.$inferSelect | null =
+    null;
   if (statusChanged || carryDetailsChanged || input.note) {
-    await db.insert(schema.breakfastInvitationHistory).values({
-      invitationId: input.invitationId,
-      changedByUserId: input.actorUserId,
-      previousResponseStatus: existing.responseStatus,
-      newResponseStatus: nextResponse,
-      previousAttendanceOutcome: existing.attendanceOutcome,
-      newAttendanceOutcome: nextAttendance,
-      previousWaitlistStatus: existing.waitlistStatus,
-      newWaitlistStatus: nextWaitlist,
-      note:
-        input.note ??
-        (wasAutoWaitlisted
-          ? "Event at guest capacity; placed on waitlist without overbooking"
-          : carryDetailsChanged && nextResponse === "interested_next_time"
-            ? `Interested – next time (${(nextCarryForwardLocales ?? []).join(", ")}${nextCarryForwardReason ? `: ${nextCarryForwardReason}` : ""})`
-            : null),
-    });
+    const [insertedHistory] = await db
+      .insert(schema.breakfastInvitationHistory)
+      .values({
+        invitationId: input.invitationId,
+        changedByUserId: input.actorUserId,
+        previousResponseStatus: existing.responseStatus,
+        newResponseStatus: nextResponse,
+        previousAttendanceOutcome: existing.attendanceOutcome,
+        newAttendanceOutcome: nextAttendance,
+        previousWaitlistStatus: existing.waitlistStatus,
+        newWaitlistStatus: nextWaitlist,
+        note:
+          input.note ??
+          (wasAutoWaitlisted
+            ? "Event at guest capacity; placed on waitlist without overbooking"
+            : carryDetailsChanged && nextResponse === "interested_next_time"
+              ? `Interested – next time (${(nextCarryForwardLocales ?? []).join(", ")}${nextCarryForwardReason ? `: ${nextCarryForwardReason}` : ""})`
+              : null),
+      })
+      .returning();
+    historyEntry = insertedHistory ?? null;
   }
 
   if (input.contactSuppressed === true) {
@@ -626,8 +634,18 @@ export async function applyBreakfastInvitationUpdate(
     outcome: "succeeded",
   });
 
+  const updatedCapacity = calculateBreakfastCapacity({
+    totalCapacity: event.totalCapacity,
+    attendingHostCount: attendingHosts.filter((h) => h.attending).length,
+    invitations: invitations.map((inv) =>
+      inv.id === updated.id ? updated : inv,
+    ),
+  });
+
   return {
     invitation: updated,
+    capacity: updatedCapacity,
+    historyEntry,
     wasAutoWaitlisted,
     carryForwardAction: carrySummary.action,
     carryForward: {

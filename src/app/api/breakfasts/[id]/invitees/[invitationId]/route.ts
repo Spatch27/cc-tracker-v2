@@ -71,107 +71,111 @@ export async function PATCH(
     const body = patchInviteeSchema.parse(await request.json());
     const db = getDb();
 
-    const { event, capacity, invitations } = await loadBreakfastCapacityForEvent(
-      db,
-      eventId,
-    );
-    const existing = invitations.find((i) => i.id === invitationId);
-    if (!existing) {
-      return Response.json(
-        { error: "Invitation not found for this event" },
-        { status: 404 },
+    if (body.syncFromFolk || body.relinkFolkPerson) {
+      const { invitations } = await loadBreakfastCapacityForEvent(
+        db,
+        eventId,
       );
-    }
-
-    const [person] = await db
-      .select()
-      .from(schema.folkPeopleLink)
-      .where(eq(schema.folkPeopleLink.id, existing.folkPersonLinkId))
-      .limit(1);
-
-    if (!person) {
-      return Response.json({ error: "Linked person not found" }, { status: 404 });
-    }
-
-    if (body.syncFromFolk) {
-      const folkClient = createFolkClientFromEnv();
-      if (!folkClient) {
+      const existing = invitations.find((i) => i.id === invitationId);
+      if (!existing) {
         return Response.json(
-          { error: "FOLK_API_KEY is not configured" },
-          { status: 503 },
+          { error: "Invitation not found for this event" },
+          { status: 404 },
         );
       }
 
-      const live = await folkClient.getPerson(person.folkPersonId);
-      const liveFullName =
-        live.fullName?.trim() ||
-        [live.firstName, live.lastName].filter(Boolean).join(" ").trim() ||
-        person.fullName;
-      const liveEmail = live.emails?.[0]?.trim() || null;
-      const liveJobTitle = live.jobTitle?.trim() || null;
-      const liveLinkedin =
-        live.urls?.find((u) => u.toLowerCase().includes("linkedin.com")) ?? null;
-      const liveCompany = live.companies?.[0];
+      const [person] = await db
+        .select()
+        .from(schema.folkPeopleLink)
+        .where(eq(schema.folkPeopleLink.id, existing.folkPersonLinkId))
+        .limit(1);
 
-      let folkCompanyLinkId = person.folkCompanyLinkId;
-      if (liveCompany?.id && liveCompany?.name) {
-        const [companyRow] = await db
-          .insert(schema.folkCompaniesLink)
-          .values({
-            folkCompanyId: liveCompany.id,
-            name: liveCompany.name,
-            lastSyncedAt: new Date(),
-            syncStatus: "linked",
-          })
-          .onConflictDoUpdate({
-            target: schema.folkCompaniesLink.folkCompanyId,
-            set: {
-              name: liveCompany.name,
-              lastSyncedAt: new Date(),
-              updatedAt: new Date(),
-            },
-          })
-          .returning({ id: schema.folkCompaniesLink.id });
-        folkCompanyLinkId = companyRow?.id ?? folkCompanyLinkId;
+      if (!person) {
+        return Response.json(
+          { error: "Linked person not found" },
+          { status: 404 },
+        );
       }
 
-      await db
-        .update(schema.folkPeopleLink)
-        .set({
-          fullName: liveFullName,
-          email: liveEmail,
-          jobTitle: liveJobTitle,
-          linkedinUrl: liveLinkedin,
-          folkCompanyLinkId,
-          lastSyncedAt: new Date(),
-          syncStatus: "linked",
-          updatedAt: new Date(),
-        })
-        .where(eq(schema.folkPeopleLink.id, person.id));
+      if (body.syncFromFolk) {
+        const folkClient = createFolkClientFromEnv();
+        if (!folkClient) {
+          return Response.json(
+            { error: "FOLK_API_KEY is not configured" },
+            { status: 503 },
+          );
+        }
 
-      await recordAuditEvent({
-        actorType: "human",
-        actorUserId: founder.userId,
-        action: "breakfast_invitee_synced_from_folk",
-        entityType: "folk_person_link",
-        entityId: person.id,
-        newValue: {
-          folkPersonId: person.folkPersonId,
-          fullName: liveFullName,
-          email: liveEmail,
-          jobTitle: liveJobTitle,
-        },
-        outcome: "succeeded",
-      });
+        const live = await folkClient.getPerson(person.folkPersonId);
+        const liveFullName =
+          live.fullName?.trim() ||
+          [live.firstName, live.lastName].filter(Boolean).join(" ").trim() ||
+          person.fullName;
+        const liveEmail = live.emails?.[0]?.trim() || null;
+        const liveJobTitle = live.jobTitle?.trim() || null;
+        const liveLinkedin =
+          live.urls?.find((u) => u.toLowerCase().includes("linkedin.com")) ??
+          null;
+        const liveCompany = live.companies?.[0];
 
-      return Response.json({
-        invitation: existing,
-        syncedFromFolk: true,
-      });
-    }
+        let folkCompanyLinkId = person.folkCompanyLinkId;
+        if (liveCompany?.id && liveCompany?.name) {
+          const [companyRow] = await db
+            .insert(schema.folkCompaniesLink)
+            .values({
+              folkCompanyId: liveCompany.id,
+              name: liveCompany.name,
+              lastSyncedAt: new Date(),
+              syncStatus: "linked",
+            })
+            .onConflictDoUpdate({
+              target: schema.folkCompaniesLink.folkCompanyId,
+              set: {
+                name: liveCompany.name,
+                lastSyncedAt: new Date(),
+                updatedAt: new Date(),
+              },
+            })
+            .returning({ id: schema.folkCompaniesLink.id });
+          folkCompanyLinkId = companyRow?.id ?? folkCompanyLinkId;
+        }
 
-    if (body.relinkFolkPerson) {
-      const picked = body.relinkFolkPerson;
+        await db
+          .update(schema.folkPeopleLink)
+          .set({
+            fullName: liveFullName,
+            email: liveEmail,
+            jobTitle: liveJobTitle,
+            linkedinUrl: liveLinkedin,
+            folkCompanyLinkId,
+            lastSyncedAt: new Date(),
+            syncStatus: "linked",
+            updatedAt: new Date(),
+          })
+          .where(eq(schema.folkPeopleLink.id, person.id));
+
+        await recordAuditEvent({
+          actorType: "human",
+          actorUserId: founder.userId,
+          action: "breakfast_invitee_synced_from_folk",
+          entityType: "folk_person_link",
+          entityId: person.id,
+          newValue: {
+            folkPersonId: person.folkPersonId,
+            fullName: liveFullName,
+            email: liveEmail,
+            jobTitle: liveJobTitle,
+          },
+          outcome: "succeeded",
+        });
+
+        return Response.json({
+          invitation: existing,
+          syncedFromFolk: true,
+        });
+      }
+
+      const picked = body.relinkFolkPerson!;
       let folkCompanyLinkId: string | null = null;
       if (picked.folkCompanyId && picked.companyName) {
         const [companyRow] = await db

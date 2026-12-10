@@ -4,6 +4,7 @@ import { schema } from "@/db";
 import { ensureAllowlistedFounders } from "@/lib/founders";
 import {
   calculateBreakfastCapacity,
+  formatLocaleLabel,
   isPostEventActivity,
   isPostEventMessage,
   normalizeLocale,
@@ -170,6 +171,25 @@ export async function loadFullBreakfastWorkspace(
       followUpStatus = "drafted";
     }
 
+    const invHistory = historyByInvitation.get(inv.id) ?? [];
+    const inviteDraftMsg = eventMessages.find(
+      (m) =>
+        m.folkPersonLinkId === inv.folkPersonLinkId &&
+        m.status !== "rejected" &&
+        !isPostEventMessage(m, event.eventDate),
+    );
+    const allPersonActs = eventActivities.filter(
+      (a) => a.folkPersonLinkId === inv.folkPersonLinkId,
+    );
+    const activityDates: number[] = [
+      ...allPersonActs.map((a) => a.occurredAt.getTime()),
+      ...invHistory.map((h) => h.createdAt.getTime()),
+    ];
+    const lastActivityAt =
+      activityDates.length > 0
+        ? new Date(Math.max(...activityDates)).toISOString()
+        : null;
+
     return {
       ...inv,
       person: person
@@ -185,7 +205,15 @@ export async function loadFullBreakfastWorkspace(
             companyName: company?.name ?? null,
           }
         : null,
-      history: historyByInvitation.get(inv.id) ?? [],
+      history: invHistory,
+      inviteDraft: inviteDraftMsg
+        ? {
+            id: inviteDraftMsg.id,
+            status: inviteDraftMsg.status,
+            createdAt: inviteDraftMsg.createdAt.toISOString(),
+          }
+        : null,
+      lastActivityAt,
       postEventFollowUp: {
         status: followUpStatus,
         referralCount,
@@ -338,6 +366,9 @@ export async function listBreakfastsSummary(db: AppDatabase) {
       ? await db
           .select({
             id: schema.folkPeopleLink.id,
+            fullName: schema.folkPeopleLink.fullName,
+            email: schema.folkPeopleLink.email,
+            folkCompanyLinkId: schema.folkPeopleLink.folkCompanyLinkId,
             contactSuppressed: schema.folkPeopleLink.contactSuppressed,
           })
           .from(schema.folkPeopleLink)
@@ -351,11 +382,56 @@ export async function listBreakfastsSummary(db: AppDatabase) {
     suppressedQueuedPersonIds,
   );
 
+  const queuedCompanyIds = Array.from(
+    new Set(
+      queuedPeople
+        .map((p) => p.folkCompanyLinkId)
+        .filter(Boolean) as string[],
+    ),
+  );
+  const queuedCompanies =
+    queuedCompanyIds.length > 0
+      ? await db
+          .select({
+            id: schema.folkCompaniesLink.id,
+            name: schema.folkCompaniesLink.name,
+          })
+          .from(schema.folkCompaniesLink)
+          .where(inArray(schema.folkCompaniesLink.id, queuedCompanyIds))
+      : [];
+  const queuedCompanyMap = new Map(queuedCompanies.map((c) => [c.id, c.name]));
+  const queuedPersonMap = new Map(queuedPeople.map((p) => [p.id, p]));
+  const eventTitleMap = new Map(events.map((e) => [e.id, e.title]));
+
   const queueCountsByLocale: Record<string, number> = {};
   for (const q of activeQueuedRows) {
     const loc = normalizeLocale(q.locale);
     queueCountsByLocale[loc] = (queueCountsByLocale[loc] ?? 0) + 1;
   }
+
+  const queuedItems = activeQueuedRows
+    .map((q) => {
+      const p = queuedPersonMap.get(q.folkPersonLinkId);
+      const companyName = p?.folkCompanyLinkId
+        ? (queuedCompanyMap.get(p.folkCompanyLinkId) ?? null)
+        : null;
+      return {
+        id: q.id,
+        locale: formatLocaleLabel(q.locale),
+        folkPersonLinkId: q.folkPersonLinkId,
+        fullName: p?.fullName ?? "Unknown Contact",
+        companyName,
+        email: p?.email ?? null,
+        sourceEventId: q.sourceEventId,
+        sourceEventTitle: eventTitleMap.get(q.sourceEventId) ?? "Earlier breakfast",
+        createdAt: q.createdAt,
+      };
+    })
+    .sort(
+      (a, b) =>
+        a.locale.localeCompare(b.locale) ||
+        a.fullName.localeCompare(b.fullName),
+    );
 
   const enrichedEvents = events.map((ev) => {
     const evHosts = hostsByEvent.get(ev.id) ?? [];
@@ -377,5 +453,6 @@ export async function listBreakfastsSummary(db: AppDatabase) {
     founders,
     events: enrichedEvents.reverse(),
     queueCountsByLocale,
+    queuedItems,
   };
 }

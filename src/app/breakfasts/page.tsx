@@ -3,6 +3,7 @@ import { AppShell } from "@/components/app-shell";
 import {
   BreakfastsListClient,
   type BreakfastSummaryItem,
+  type SerializedQueuedItem,
 } from "@/components/breakfasts/breakfasts-list-client";
 import { getDb, isDatabaseConfigured } from "@/db";
 import { getFounderAccessState } from "@/lib/auth";
@@ -21,6 +22,7 @@ export default async function BreakfastsPage() {
   let founders: FounderOption[] = [];
   let events: BreakfastSummaryItem[] = [];
   let queueCountsByLocale: Record<string, number> = {};
+  let queuedItems: SerializedQueuedItem[] = [];
 
   if (isDatabaseConfigured()) {
     try {
@@ -28,6 +30,10 @@ export default async function BreakfastsPage() {
       const summary = await listBreakfastsSummary(db);
       founders = summary.founders;
       queueCountsByLocale = summary.queueCountsByLocale;
+      queuedItems = summary.queuedItems.map((q) => ({
+        ...q,
+        createdAt: q.createdAt.toISOString(),
+      }));
       events = summary.events.map((ev) => ({
         id: ev.id,
         locale: ev.locale,
@@ -54,6 +60,7 @@ export default async function BreakfastsPage() {
         initialEvents={events}
         founders={founders}
         queueCountsByLocale={queueCountsByLocale}
+        initialQueuedItems={queuedItems}
         dbReady={dbReady}
       />
     </AppShell>

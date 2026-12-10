@@ -33,21 +33,39 @@ export interface BreakfastSummaryItem {
   capacity: BreakfastCapacityMetrics;
 }
 
+export interface SerializedQueuedItem {
+  id: string;
+  locale: string;
+  folkPersonLinkId: string;
+  fullName: string;
+  companyName: string | null;
+  email: string | null;
+  sourceEventId: string;
+  sourceEventTitle: string;
+  createdAt: string;
+}
+
 const PRESET_LOCALES = ["London", "Bristol", "Exeter"];
 
 export function BreakfastsListClient({
   initialEvents,
   founders,
   queueCountsByLocale,
+  initialQueuedItems = [],
   dbReady,
 }: {
   initialEvents: BreakfastSummaryItem[];
   founders: FounderOption[];
   queueCountsByLocale: Record<string, number>;
+  initialQueuedItems?: SerializedQueuedItem[];
   dbReady: boolean;
 }) {
   const router = useRouter();
   const [events, setEvents] = useState<BreakfastSummaryItem[]>(initialEvents);
+  const [queuedItems, setQueuedItems] = useState<SerializedQueuedItem[]>(
+    initialQueuedItems,
+  );
+  const [removingQueueId, setRemovingQueueId] = useState<string | null>(null);
   const [localeFilter, setLocaleFilter] = useState<string>("all");
   const [showCreate, setShowCreate] = useState(false);
 
@@ -75,7 +93,16 @@ export function BreakfastsListClient({
           (e) => e.locale.toLowerCase() === localeFilter.toLowerCase(),
         );
 
-  const totalQueued = Object.values(queueCountsByLocale).reduce(
+  const activeQueueCounts: Record<string, number> =
+    queuedItems.length > 0
+      ? queuedItems.reduce<Record<string, number>>((acc, item) => {
+          acc[item.locale] = (acc[item.locale] ?? 0) + 1;
+          return acc;
+        }, {})
+      : initialQueuedItems.length === 0
+        ? queueCountsByLocale
+        : {};
+  const totalQueued = Object.values(activeQueueCounts).reduce(
     (sum, n) => sum + n,
     0,
   );
@@ -205,6 +232,16 @@ export function BreakfastsListClient({
             eventDate: new Date(ev.eventDate).toISOString(),
           })),
         );
+        if (Array.isArray(listData.queuedItems)) {
+          setQueuedItems(
+            listData.queuedItems.map(
+              (q: SerializedQueuedItem & { createdAt: string }) => ({
+                ...q,
+                createdAt: new Date(q.createdAt).toISOString(),
+              }),
+            ),
+          );
+        }
       }
 
       setShowCreate(false);
@@ -215,6 +252,32 @@ export function BreakfastsListClient({
       setError("Network error creating breakfast event");
     } finally {
       setCreating(false);
+    }
+  }
+
+  async function removeQueuedItem(item: SerializedQueuedItem) {
+    setError(null);
+    setNotice(null);
+    setRemovingQueueId(item.id);
+    try {
+      const res = await fetch(
+        `/api/breakfasts/carry-forward-queue/${item.id}`,
+        { method: "DELETE" },
+      );
+      const data = await res.json();
+      if (!res.ok) {
+        setError(data.error ?? "Failed to remove queued contact");
+        return;
+      }
+      setQueuedItems((prev) => prev.filter((q) => q.id !== item.id));
+      setNotice(
+        `Removed ${item.fullName} from the ${item.locale} carry-forward queue.`,
+      );
+      router.refresh();
+    } catch {
+      setError("Network error removing queued contact");
+    } finally {
+      setRemovingQueueId(null);
     }
   }
 
@@ -272,19 +335,63 @@ export function BreakfastsListClient({
       )}
 
       {totalQueued > 0 && (
-        <div className="rounded-xl border border-accent/40 bg-accent/10 p-4 text-xs text-foreground space-y-1">
-          <p className="font-semibold text-accent">
-            Same-locale carry-forward queue active ({totalQueued} contact
-            {totalQueued === 1 ? "" : "s"} waiting)
-          </p>
-          <p className="text-muted">
-            {Object.entries(queueCountsByLocale)
-              .map(([loc, count]) => `${loc}: ${count}`)
-              .join(" · ")}{" "}
-            — automatically added as provisional invitees when you create the
-            next breakfast in that locale.
-          </p>
-        </div>
+        <details className="rounded-xl border border-accent/40 bg-accent/10 p-4 text-xs text-foreground">
+          <summary className="cursor-pointer list-none flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <p className="font-semibold text-accent">
+                Carry-forward queue ({totalQueued} contact
+                {totalQueued === 1 ? "" : "s"} waiting)
+              </p>
+              <p className="text-muted mt-0.5">
+                {Object.entries(activeQueueCounts)
+                  .map(([loc, count]) => `${loc}: ${count}`)
+                  .join(" · ")}{" "}
+                — automatically added as provisional invitees when you create the
+                next breakfast in that city.
+              </p>
+            </div>
+            <span className="text-[11px] font-medium text-accent hover:underline">
+              Inspect / manage
+            </span>
+          </summary>
+
+          {queuedItems.length > 0 && (
+            <div className="mt-3 pt-3 border-t border-accent/25 space-y-2">
+              {queuedItems.map((item) => (
+                <div
+                  key={item.id}
+                  className="flex items-center justify-between gap-3 rounded-lg border border-border bg-surface px-3 py-2"
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="rounded bg-accent/15 px-1.5 py-0.5 text-[10px] font-medium text-accent">
+                        {item.locale}
+                      </span>
+                      <span className="font-medium text-foreground">
+                        {item.fullName}
+                      </span>
+                      {item.companyName && (
+                        <span className="text-muted">· {item.companyName}</span>
+                      )}
+                    </div>
+                    <p className="text-[11px] text-muted mt-0.5 truncate">
+                      From {item.sourceEventTitle}
+                      {item.email ? ` · ${item.email}` : ""}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={removingQueueId === item.id}
+                    onClick={() => removeQueuedItem(item)}
+                    className="shrink-0 rounded-md border border-danger/30 bg-danger/10 px-2.5 py-1 text-[11px] text-danger hover:bg-danger/20 disabled:opacity-40"
+                  >
+                    {removingQueueId === item.id ? "Removing..." : "Remove"}
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </details>
       )}
 
       <div className="flex flex-wrap gap-2">

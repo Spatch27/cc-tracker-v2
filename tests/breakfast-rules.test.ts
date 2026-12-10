@@ -4,6 +4,7 @@ import {
   buildInviteDraftMessage,
   calculateBreakfastCapacity,
   deriveChaseCount,
+  deriveInvitationPatchForSentMessage,
   evaluateCancellation,
   evaluateInvitationAcceptance,
   evaluateManualWaitlistConfirm,
@@ -385,5 +386,55 @@ describe("CMO Breakfast domain rules (Phase 2 exit checks)", () => {
     expect(waitlistWithoutVenue.body).toContain("2 July");
     expect(waitlistWithoutVenue.body).toContain("08:30.");
     expect(waitlistWithoutVenue.body).not.toContain("Best,");
+  });
+
+  it("derives invitee status and chase updates only for pre-event invites", () => {
+    const eventDate = "2026-06-18T07:30:00.000Z";
+
+    expect(
+      deriveInvitationPatchForSentMessage({
+        messageSubject: "Invitation: London CMO Breakfast — June",
+        messageCreatedAt: "2026-06-01T09:00:00.000Z",
+        eventDate,
+        currentResponseStatus: "provisional",
+        currentChaseStatus: "none",
+      }),
+    ).toEqual({
+      responseStatus: "no_response",
+      chaseStatus: "invited",
+    });
+
+    expect(
+      deriveInvitationPatchForSentMessage({
+        messageSubject: "Seat opened: London CMO Breakfast — June",
+        messageCreatedAt: "2026-06-01T09:00:00.000Z",
+        eventDate,
+        currentResponseStatus: "provisional",
+        currentChaseStatus: "chased_1",
+      }),
+    ).toEqual({
+      responseStatus: "no_response",
+      chaseStatus: "chased_1",
+    });
+
+    expect(
+      deriveInvitationPatchForSentMessage({
+        messageSubject: "Invitation: London CMO Breakfast — June",
+        messageCreatedAt: "2026-06-01T09:00:00.000Z",
+        eventDate,
+        currentResponseStatus: "accepted",
+        currentChaseStatus: "invited",
+      }),
+    ).toBeNull();
+
+    expect(
+      deriveInvitationPatchForSentMessage({
+        messageSubject: "Great to see you at our London CMO Breakfast",
+        messageCreatedAt: "2026-06-19T09:00:00.000Z",
+        eventDate,
+        currentResponseStatus: "provisional",
+        currentChaseStatus: "none",
+      }),
+    ).toBeNull();
   });
 });

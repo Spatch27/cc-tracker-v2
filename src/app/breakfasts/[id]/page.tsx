@@ -86,6 +86,8 @@ export default async function BreakfastDetailPage({
       carryForwardReason: inv.carryForwardReason ?? null,
       carryForwardLocales: inv.carryForwardLocales ?? null,
       person: inv.person,
+      inviteDraft: inv.inviteDraft,
+      lastActivityAt: inv.lastActivityAt,
       postEventFollowUp: inv.postEventFollowUp,
       history: inv.history.map((h) => ({
         id: h.id,

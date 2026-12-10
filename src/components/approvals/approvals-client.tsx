@@ -291,9 +291,15 @@ export function ApprovalsClient({
       setExecOpenId(null);
       setTab("executed");
       setNotice(
-        data.replayed
-          ? `Idempotent replay: execution already recorded (${data.message.status}).`
-          : `Execution recorded as '${data.message.status}'.`,
+        `${
+          data.replayed
+            ? `Idempotent replay: execution already recorded (${data.message.status}).`
+            : `Execution recorded as '${data.message.status}'.`
+        }${
+          data.invitationUpdated
+            ? " Invitee status updated to Invited (no reply)."
+            : ""
+        }`,
       );
       router.refresh();
     } catch {
@@ -324,7 +330,13 @@ export function ApprovalsClient({
       updateMessageInList(data.message);
       setExecOpenId(null);
       setTab("executed");
-      setNotice(`Marked message to ${msg.recipientName} as sent.`);
+      setNotice(
+        `Marked message to ${msg.recipientName} as sent.${
+          data.invitationUpdated
+            ? " Invitee status updated to Invited (no reply)."
+            : ""
+        }`,
+      );
       router.refresh();
     } catch {
       setError("Network error marking message as sent");

@@ -512,3 +512,36 @@ export function buildInviteDraftMessage(params: {
 
   return { subject, body };
 }
+
+export function deriveInvitationPatchForSentMessage(params: {
+  messageSubject?: string | null;
+  messageCreatedAt: Date | string;
+  eventDate: Date | string;
+  currentResponseStatus: string;
+  currentChaseStatus: string;
+}): { responseStatus: ResponseStatus; chaseStatus: string } | null {
+  if (
+    isPostEventMessage(
+      { subject: params.messageSubject, createdAt: params.messageCreatedAt },
+      params.eventDate,
+    )
+  ) {
+    return null;
+  }
+
+  const nextResponse =
+    params.currentResponseStatus === "provisional"
+      ? "no_response"
+      : (params.currentResponseStatus as ResponseStatus);
+  const nextChase =
+    params.currentChaseStatus === "none" ? "invited" : params.currentChaseStatus;
+
+  if (
+    nextResponse === params.currentResponseStatus &&
+    nextChase === params.currentChaseStatus
+  ) {
+    return null;
+  }
+
+  return { responseStatus: nextResponse, chaseStatus: nextChase };
+}

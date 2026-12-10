@@ -52,6 +52,12 @@ export interface SerializedInvitee {
   earlyDepartureNote: string | null;
   carryForwardReason?: string | null;
   carryForwardLocales?: string[] | null;
+  inviteDraft?: {
+    id: string;
+    status: string;
+    createdAt: string;
+  } | null;
+  lastActivityAt?: string | null;
   person: {
     id: string;
     folkPersonId: string;
@@ -197,6 +203,7 @@ const CHASE_LABELS: Record<string, string> = {
   invited: "Invite sent",
   chased_1: "Chased (1st)",
   chased_2: "Chased (2nd)",
+  final_chase: "Final chase",
 };
 
 function responseSelectTone(status: SerializedInvitee["responseStatus"]): string {
@@ -278,6 +285,7 @@ export function BreakfastWorkspaceClient({
     text: string;
   } | null>(null);
   const [busy, setBusy] = useState(false);
+  const [busyInvIds, setBusyInvIds] = useState<Record<string, boolean>>({});
 
   // Edit event details modal
   const [showEditModal, setShowEditModal] = useState(false);
@@ -634,7 +642,14 @@ export function BreakfastWorkspaceClient({
     invitationId: string,
     payload: Record<string, unknown>,
   ) {
-    setBusy(true);
+    const needsFullReload = Boolean(
+      payload.syncFromFolk || payload.relinkFolkPerson,
+    );
+    if (needsFullReload) {
+      setBusy(true);
+    } else {
+      setBusyInvIds((prev) => ({ ...prev, [invitationId]: true }));
+    }
     setBanner(null);
     try {
       const res = await fetch(
@@ -718,11 +733,70 @@ export function BreakfastWorkspaceClient({
         });
       }
 
-      await refreshWorkspace();
+      if (needsFullReload || !data.invitation) {
+        await refreshWorkspace();
+      } else {
+        const updatedInv = data.invitation as SerializedInvitee;
+        const updatedCapacity = data.capacity as
+          | BreakfastCapacityMetrics
+          | undefined;
+        const historyRaw = data.historyEntry as
+          | (SerializedInvitee["history"][number] & { createdAt: string | Date })
+          | null
+          | undefined;
+        const historyItem = historyRaw
+          ? {
+              ...historyRaw,
+              createdAt:
+                typeof historyRaw.createdAt === "string"
+                  ? historyRaw.createdAt
+                  : new Date(historyRaw.createdAt).toISOString(),
+            }
+          : null;
+
+        setWs((prev) => ({
+          ...prev,
+          ...(updatedCapacity ? { capacity: updatedCapacity } : {}),
+          invitations: prev.invitations.map((inv) => {
+            if (inv.id !== invitationId) return inv;
+            return {
+              ...inv,
+              responseStatus: updatedInv.responseStatus,
+              attendanceOutcome: updatedInv.attendanceOutcome,
+              waitlistStatus: updatedInv.waitlistStatus,
+              chaseStatus: updatedInv.chaseStatus,
+              dietaryNotes: updatedInv.dietaryNotes,
+              specialRequests: updatedInv.specialRequests,
+              earlyDepartureNote: updatedInv.earlyDepartureNote,
+              carryForwardReason: updatedInv.carryForwardReason ?? null,
+              carryForwardLocales: updatedInv.carryForwardLocales ?? null,
+              person:
+                inv.person && typeof payload.contactSuppressed === "boolean"
+                  ? {
+                      ...inv.person,
+                      contactSuppressed: payload.contactSuppressed,
+                    }
+                  : inv.person,
+              history: historyItem ? [historyItem, ...inv.history] : inv.history,
+              lastActivityAt: historyItem
+                ? historyItem.createdAt
+                : inv.lastActivityAt,
+            };
+          }),
+        }));
+      }
     } catch {
       setBanner({ kind: "error", text: "Network error updating invitee" });
     } finally {
-      setBusy(false);
+      if (needsFullReload) {
+        setBusy(false);
+      } else {
+        setBusyInvIds((prev) => {
+          const next = { ...prev };
+          delete next[invitationId];
+          return next;
+        });
+      }
     }
   }
 
@@ -787,7 +861,17 @@ export function BreakfastWorkspaceClient({
       return;
     }
 
-    setBusy(true);
+    if (
+      inv.inviteDraft &&
+      ["draft", "awaiting_approval", "approved"].includes(inv.inviteDraft.status) &&
+      !window.confirm(
+        `An invite draft is already queued in Message Approvals for ${inv.person.fullName}. Create another draft anyway?`,
+      )
+    ) {
+      return;
+    }
+
+    setBusyInvIds((prev) => ({ ...prev, [inv.id]: true }));
     try {
       const isWaitlistOffer = inv.waitlistStatus === "offered_place";
       const draft = buildInviteDraftMessage({
@@ -813,17 +897,38 @@ export function BreakfastWorkspaceClient({
           initialStatus: "awaiting_approval",
         }),
       });
+      const d = await res.json();
       if (!res.ok) {
-        const d = await res.json();
         setBanner({ kind: "error", text: d.error ?? "Failed to create draft" });
         return;
+      }
+      if (d.message?.id) {
+        setWs((prev) => ({
+          ...prev,
+          invitations: prev.invitations.map((row) =>
+            row.id === inv.id
+              ? {
+                  ...row,
+                  inviteDraft: {
+                    id: d.message.id,
+                    status: d.message.status ?? "awaiting_approval",
+                    createdAt: d.message.createdAt ?? new Date().toISOString(),
+                  },
+                }
+              : row,
+          ),
+        }));
       }
       setBanner({
         kind: "info",
         text: `Draft message queued in Message Approvals for ${inv.person.fullName} (approval required before sending).`,
       });
     } finally {
-      setBusy(false);
+      setBusyInvIds((prev) => {
+        const next = { ...prev };
+        delete next[inv.id];
+        return next;
+      });
     }
   }
 
@@ -1284,6 +1389,7 @@ export function BreakfastWorkspaceClient({
                   </thead>
                   <tbody className="divide-y divide-border">
                     {filteredInvitees.map((inv) => {
+                      const rowBusy = busy || Boolean(busyInvIds[inv.id]);
                       const isExpanded = expandedInvId === inv.id;
                       const isMenuOpen = openMenuInvId === inv.id;
                       const isHistoryOpen = Boolean(historyOpenById[inv.id]);
@@ -1358,11 +1464,25 @@ export function BreakfastWorkspaceClient({
                                     DNC
                                   </span>
                                 )}
+                                {inv.inviteDraft &&
+                                  ["draft", "awaiting_approval", "approved"].includes(
+                                    inv.inviteDraft.status,
+                                  ) && (
+                                    <Link
+                                      href="/approvals"
+                                      title="View draft in Message Approvals"
+                                      className="rounded border border-accent/30 bg-accent/10 px-1.5 py-0.5 text-[10px] font-medium text-accent hover:bg-accent/20"
+                                    >
+                                      {inv.inviteDraft.status === "approved"
+                                        ? "Draft approved"
+                                        : "Draft queued"}
+                                    </Link>
+                                  )}
                                 {inv.waitlistStatus === "waitlisted" &&
                                   ws.capacity.availableGuestPlaces > 0 && (
                                     <button
                                       type="button"
-                                      disabled={busy}
+                                      disabled={rowBusy}
                                       onClick={() =>
                                         patchInvitee(inv.id, {
                                           waitlistAction: "offer_place",
@@ -1377,7 +1497,7 @@ export function BreakfastWorkspaceClient({
                                   ws.capacity.availableGuestPlaces > 0 && (
                                     <button
                                       type="button"
-                                      disabled={busy}
+                                      disabled={rowBusy}
                                       onClick={() =>
                                         patchInvitee(inv.id, {
                                           waitlistAction: "confirm_replacement",
@@ -1441,7 +1561,7 @@ export function BreakfastWorkspaceClient({
                             <td className="px-3 py-3 align-top">
                               <select
                                 aria-label="Invite status"
-                                disabled={busy}
+                                disabled={rowBusy}
                                 value={inv.responseStatus}
                                 onChange={(e) => {
                                   const nextVal = e.target.value;
@@ -1481,7 +1601,7 @@ export function BreakfastWorkspaceClient({
                               <td className="px-3 py-3 align-top">
                                 <select
                                   aria-label="Attendance outcome"
-                                  disabled={busy}
+                                  disabled={rowBusy}
                                   value={inv.attendanceOutcome}
                                   onChange={(e) =>
                                     patchInvitee(inv.id, {
@@ -1509,7 +1629,7 @@ export function BreakfastWorkspaceClient({
                             <td className="px-3 py-3 align-top">
                               <select
                                 aria-label="Chase status"
-                                disabled={busy}
+                                disabled={rowBusy}
                                 value={inv.chaseStatus}
                                 onChange={(e) =>
                                   patchInvitee(inv.id, {
@@ -1526,6 +1646,18 @@ export function BreakfastWorkspaceClient({
                                   ),
                                 )}
                               </select>
+                              {inv.lastActivityAt && (
+                                <p className="mt-1 text-[10px] text-muted">
+                                  Updated{" "}
+                                  {new Date(inv.lastActivityAt).toLocaleDateString(
+                                    "en-GB",
+                                    {
+                                      day: "numeric",
+                                      month: "short",
+                                    },
+                                  )}
+                                </p>
+                              )}
                             </td>
 
                             <td className="px-4 py-3 align-top text-right whitespace-nowrap">
@@ -1533,7 +1665,7 @@ export function BreakfastWorkspaceClient({
                                 {!showAttendanceColumn && (
                                   <button
                                     type="button"
-                                    disabled={busy}
+                                    disabled={rowBusy}
                                     title="Draft invite"
                                     aria-label="Draft invite"
                                     onClick={() => draftApprovalMessage(inv)}
@@ -1563,7 +1695,7 @@ export function BreakfastWorkspaceClient({
                                     <div className="absolute right-0 top-8 z-30 w-48 rounded-xl border border-border bg-surface-elevated p-1.5 shadow-xl text-left text-xs space-y-0.5">
                                       <button
                                         type="button"
-                                        disabled={busy}
+                                        disabled={rowBusy}
                                         onClick={() => {
                                           setOpenMenuInvId(null);
                                           draftApprovalMessage(inv);
@@ -1575,7 +1707,7 @@ export function BreakfastWorkspaceClient({
                                       </button>
                                       <button
                                         type="button"
-                                        disabled={busy}
+                                        disabled={rowBusy}
                                         onClick={() => {
                                           setOpenMenuInvId(null);
                                           setExpandedInvId(inv.id);
@@ -1613,7 +1745,7 @@ export function BreakfastWorkspaceClient({
                                       </button>
                                       <button
                                         type="button"
-                                        disabled={busy}
+                                        disabled={rowBusy}
                                         onClick={() => {
                                           setOpenMenuInvId(null);
                                           void patchInvitee(inv.id, {
@@ -1627,7 +1759,7 @@ export function BreakfastWorkspaceClient({
                                       </button>
                                       <button
                                         type="button"
-                                        disabled={busy}
+                                        disabled={rowBusy}
                                         onClick={() => {
                                           setOpenMenuInvId(null);
                                           void openRelinkPicker(inv);
@@ -1640,7 +1772,7 @@ export function BreakfastWorkspaceClient({
                                       <div className="my-1 border-t border-border" />
                                       <button
                                         type="button"
-                                        disabled={busy}
+                                        disabled={rowBusy}
                                         onClick={() => {
                                           setOpenMenuInvId(null);
                                           void patchInvitee(inv.id, {
@@ -1656,7 +1788,7 @@ export function BreakfastWorkspaceClient({
                                       </button>
                                       <button
                                         type="button"
-                                        disabled={busy}
+                                        disabled={rowBusy}
                                         onClick={() => {
                                           setOpenMenuInvId(null);
                                           void removeInvitee(inv);
@@ -1686,7 +1818,7 @@ export function BreakfastWorkspaceClient({
                                     </span>
                                     <select
                                       aria-label="Attendance outcome"
-                                      disabled={busy}
+                                      disabled={rowBusy}
                                       value={inv.attendanceOutcome}
                                       onChange={(e) =>
                                         patchInvitee(inv.id, {
@@ -1775,7 +1907,7 @@ export function BreakfastWorkspaceClient({
                                               <button
                                                 key={city}
                                                 type="button"
-                                                disabled={busy}
+                                                disabled={rowBusy}
                                                 onClick={() => {
                                                   const nextLocales = checked
                                                     ? carry.locales.filter(
@@ -1832,7 +1964,7 @@ export function BreakfastWorkspaceClient({
                                             />
                                             <button
                                               type="button"
-                                              disabled={busy}
+                                              disabled={rowBusy}
                                               onClick={() => {
                                                 const extra =
                                                   carry.customCity.trim();
@@ -1880,7 +2012,7 @@ export function BreakfastWorkspaceClient({
                                     </label>
                                     <button
                                       type="button"
-                                      disabled={busy}
+                                      disabled={rowBusy}
                                       onClick={() => patchInvitee(inv.id, notes)}
                                       className="rounded-lg border border-border bg-surface px-2.5 py-1 text-[11px] font-medium text-foreground hover:border-accent/50"
                                     >
