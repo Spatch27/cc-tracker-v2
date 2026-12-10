@@ -26,7 +26,11 @@ import {
   X,
 } from "lucide-react";
 import type { FounderOption } from "@/lib/founders";
-import type { BreakfastCapacityMetrics } from "@/lib/breakfasts/rules";
+import {
+  buildInviteDraftMessage,
+  isConfirmedGuestSeat,
+  type BreakfastCapacityMetrics,
+} from "@/lib/breakfasts/rules";
 
 export interface SerializedInvitee {
   id: string;
@@ -515,9 +519,25 @@ export function BreakfastWorkspaceClient({
         return;
       }
       setExpandedInvId(null);
+      const removedTitles =
+        (data.carryForward?.removedEvents as Array<{ title: string }> | undefined)?.map(
+          (e) => e.title,
+        ) ?? [];
+      const removedQueued =
+        (data.carryForward?.removedQueuedLocales as string[] | undefined) ?? [];
+      const cleanupNotes: string[] = [];
+      if (removedTitles.length > 0) {
+        cleanupNotes.push(`removed provisional copy from ${removedTitles.join(", ")}`);
+      }
+      if (removedQueued.length > 0) {
+        cleanupNotes.push(`removed from queue: ${removedQueued.join(", ")}`);
+      }
       setBanner({
         kind: "info",
-        text: `Removed ${label} from this breakfast list (Folk CRM untouched).`,
+        text:
+          cleanupNotes.length > 0
+            ? `Removed ${label} from this breakfast list (${cleanupNotes.join("; ")}; Folk CRM untouched).`
+            : `Removed ${label} from this breakfast list (Folk CRM untouched).`,
       });
       await refreshWorkspace();
     } catch {
@@ -637,9 +657,25 @@ export function BreakfastWorkspaceClient({
           text: "Event is at guest capacity — acceptance recorded on the waitlist (never overbooks).",
         });
       } else if (data.carryForwardAction === "skipped_suppressed") {
+        const removedTitles =
+          (data.carryForward?.removedEvents as Array<{ title: string }> | undefined)?.map(
+            (e) => e.title,
+          ) ?? [];
+        const removedQueued =
+          (data.carryForward?.removedQueuedLocales as string[] | undefined) ?? [];
+        const cleanupNotes: string[] = [];
+        if (removedTitles.length > 0) {
+          cleanupNotes.push(`removed provisional copy from: ${removedTitles.join(", ")}`);
+        }
+        if (removedQueued.length > 0) {
+          cleanupNotes.push(`removed from queue: ${removedQueued.join(", ")}`);
+        }
         setBanner({
           kind: "warning",
-          text: "Contact is marked Do Not Contact — excluded from automatic carry-forward.",
+          text:
+            cleanupNotes.length > 0
+              ? `Contact is marked Do Not Contact — excluded from automatic carry-forward (${cleanupNotes.join("; ")}).`
+              : "Contact is marked Do Not Contact — excluded from automatic carry-forward.",
         });
       } else if (
         data.carryForwardAction === "carried_or_queued" ||
@@ -754,6 +790,14 @@ export function BreakfastWorkspaceClient({
     setBusy(true);
     try {
       const isWaitlistOffer = inv.waitlistStatus === "offered_place";
+      const draft = buildInviteDraftMessage({
+        firstName: inv.person.fullName.split(" ")[0] || inv.person.fullName,
+        locale: ws.event.locale,
+        eventTitle: ws.event.title,
+        eventDate: ws.event.eventDate,
+        venueName: ws.event.venueName,
+        isWaitlistOffer,
+      });
       const res = await fetch("/api/messages", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -764,12 +808,8 @@ export function BreakfastWorkspaceClient({
           recipientName: inv.person.fullName,
           recipientAddress: inv.person.email,
           channel: "email",
-          subject: isWaitlistOffer
-            ? `Seat opened: ${ws.event.title}`
-            : `Invitation: ${ws.event.title}`,
-          body: isWaitlistOffer
-            ? `Hi ${inv.person.fullName.split(" ")[0]},\n\nA place has just opened up for our ${ws.event.locale} CMO breakfast (${ws.event.title}). Would you like me to confirm your seat?`
-            : `Hi ${inv.person.fullName.split(" ")[0]},\n\nWe're hosting a small CMO breakfast in ${ws.event.locale} (${ws.event.title}) and would love to have you join us.`,
+          subject: draft.subject,
+          body: draft.body,
           initialStatus: "awaiting_approval",
         }),
       });
@@ -781,6 +821,38 @@ export function BreakfastWorkspaceClient({
       setBanner({
         kind: "info",
         text: `Draft message queued in Message Approvals for ${inv.person.fullName} (approval required before sending).`,
+      });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function markAllConfirmedAttended() {
+    setBusy(true);
+    setBanner(null);
+    try {
+      const res = await fetch(`/api/breakfasts/${ws.event.id}/invitees`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "mark_all_confirmed_attended" }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setBanner({
+          kind: "error",
+          text: data.error ?? "Failed to mark confirmed guests attended",
+        });
+        return;
+      }
+      setBanner({
+        kind: "info",
+        text: `Marked ${data.updatedCount ?? 0} confirmed guest(s) as Attended.`,
+      });
+      await refreshWorkspace();
+    } catch {
+      setBanner({
+        kind: "error",
+        text: "Network error marking confirmed guests attended",
       });
     } finally {
       setBusy(false);
@@ -1089,7 +1161,17 @@ export function BreakfastWorkspaceClient({
       </div>
 
       {/* TAB 1: Invitees & Waitlist */}
-      {activeTab === "invitees" && (
+      {activeTab === "invitees" && (() => {
+        const showAttendanceColumn =
+          new Date(ws.event.eventDate) < new Date() ||
+          ws.event.status === "completed";
+        const confirmedPendingAttendanceCount = ws.invitations.filter(
+          (inv) =>
+            isConfirmedGuestSeat(inv) && inv.attendanceOutcome === "pending",
+        ).length;
+        const tableColSpan = showAttendanceColumn ? 5 : 4;
+
+        return (
         <div className="space-y-4">
           <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
             <div className="relative flex-1 max-w-sm">
@@ -1104,6 +1186,17 @@ export function BreakfastWorkspaceClient({
             </div>
 
             <div className="flex flex-wrap gap-2">
+              {showAttendanceColumn && confirmedPendingAttendanceCount > 0 && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={markAllConfirmedAttended}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-success/40 bg-success/10 px-3.5 py-2 text-xs font-medium text-success hover:bg-success/15 disabled:opacity-40"
+                >
+                  <Check className="h-3.5 w-3.5" />
+                  Mark confirmed attended ({confirmedPendingAttendanceCount})
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => {
@@ -1159,13 +1252,7 @@ export function BreakfastWorkspaceClient({
             })}
           </div>
 
-          {(() => {
-            const showAttendanceColumn =
-              new Date(ws.event.eventDate) < new Date() ||
-              ws.event.status === "completed";
-            const tableColSpan = showAttendanceColumn ? 5 : 4;
-
-            return filteredInvitees.length === 0 ? (
+          {filteredInvitees.length === 0 ? (
               <div className="rounded-xl border border-border bg-surface p-6 text-sm text-muted">
                 No invitees match this view. Click{" "}
                 <strong className="text-foreground">Add from Folk CRM</strong> to
@@ -2088,10 +2175,10 @@ export function BreakfastWorkspaceClient({
                   </tbody>
                 </table>
               </div>
-            );
-          })()}
+            )}
         </div>
-      )}
+        );
+      })()}
 
       {/* TAB 2: Booking & Payments */}
       {activeTab === "logistics" && (

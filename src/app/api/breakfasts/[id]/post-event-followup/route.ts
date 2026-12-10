@@ -4,7 +4,11 @@ import { getDb, isDatabaseConfigured, schema } from "@/db";
 import { errorResponse } from "@/lib/api-auth";
 import { requireFounderSession } from "@/lib/auth";
 import { loadFullBreakfastWorkspace } from "@/lib/breakfasts/queries";
-import { formatLocaleLabel } from "@/lib/breakfasts/rules";
+import {
+  formatLocaleLabel,
+  isPostEventActivity,
+  isPostEventMessage,
+} from "@/lib/breakfasts/rules";
 import { recordAuditEvent } from "@/lib/governance/audit";
 import { computeMessageContentHash } from "@/lib/governance/hashing";
 
@@ -97,6 +101,8 @@ export async function POST(
       .select({
         folkPersonLinkId: schema.messageApprovals.folkPersonLinkId,
         status: schema.messageApprovals.status,
+        subject: schema.messageApprovals.subject,
+        createdAt: schema.messageApprovals.createdAt,
       })
       .from(schema.messageApprovals)
       .where(eq(schema.messageApprovals.breakfastEventId, eventId));
@@ -105,18 +111,28 @@ export async function POST(
       .select({
         folkPersonLinkId: schema.outreachActivities.folkPersonLinkId,
         direction: schema.outreachActivities.direction,
+        subject: schema.outreachActivities.subject,
+        occurredAt: schema.outreachActivities.occurredAt,
       })
       .from(schema.outreachActivities)
       .where(eq(schema.outreachActivities.breakfastEventId, eventId));
 
     const alreadyHandledIds = new Set<string>();
     for (const m of existingMessages) {
-      if (m.folkPersonLinkId && m.status !== "rejected") {
+      if (
+        m.folkPersonLinkId &&
+        m.status !== "rejected" &&
+        isPostEventMessage(m, ws.event.eventDate)
+      ) {
         alreadyHandledIds.add(m.folkPersonLinkId);
       }
     }
     for (const a of existingOutbound) {
-      if (a.folkPersonLinkId && a.direction === "outbound") {
+      if (
+        a.folkPersonLinkId &&
+        a.direction === "outbound" &&
+        isPostEventActivity(a, ws.event.eventDate)
+      ) {
         alreadyHandledIds.add(a.folkPersonLinkId);
       }
     }

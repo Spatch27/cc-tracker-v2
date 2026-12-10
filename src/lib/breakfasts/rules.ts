@@ -409,3 +409,106 @@ export function partitionConsumableQueueRows<
   }
   return { consumableRows, skippedSuppressedRows };
 }
+
+export function isPreEventInviteSubject(subject?: string | null): boolean {
+  const s = subject?.trim().toLowerCase() ?? "";
+  if (!s) return false;
+  return s.startsWith("invitation:") || s.startsWith("seat opened:");
+}
+
+export function isExplicitPostEventSubject(subject?: string | null): boolean {
+  const s = subject?.trim().toLowerCase() ?? "";
+  if (!s) return false;
+  return (
+    s.startsWith("great to see you") ||
+    s.startsWith("post-event") ||
+    s.includes("thank you") ||
+    s.includes("thank-you") ||
+    s.includes("thanks for joining")
+  );
+}
+
+export function isPostEventMessage(
+  msg: { subject?: string | null; createdAt: Date | string },
+  eventDate: Date | string,
+): boolean {
+  if (isPreEventInviteSubject(msg.subject)) return false;
+  if (isExplicitPostEventSubject(msg.subject)) return true;
+  return new Date(msg.createdAt).getTime() >= new Date(eventDate).getTime();
+}
+
+export function isPostEventActivity(
+  act: { subject?: string | null; occurredAt: Date | string },
+  eventDate: Date | string,
+): boolean {
+  if (isPreEventInviteSubject(act.subject)) return false;
+  if (isExplicitPostEventSubject(act.subject)) return true;
+  return new Date(act.occurredAt).getTime() >= new Date(eventDate).getTime();
+}
+
+export function partitionBreakfastEvents<
+  T extends { eventDate: Date | string; status: string },
+>(
+  events: readonly T[],
+  now: Date = new Date(),
+): { upcoming: T[]; past: T[] } {
+  const nowMs = now.getTime();
+  const upcoming: T[] = [];
+  const past: T[] = [];
+
+  for (const ev of events) {
+    const evMs = new Date(ev.eventDate).getTime();
+    if (ev.status === "completed" || ev.status === "cancelled" || evMs < nowMs) {
+      past.push(ev);
+    } else {
+      upcoming.push(ev);
+    }
+  }
+
+  upcoming.sort(
+    (a, b) => new Date(a.eventDate).getTime() - new Date(b.eventDate).getTime(),
+  );
+  past.sort(
+    (a, b) => new Date(b.eventDate).getTime() - new Date(a.eventDate).getTime(),
+  );
+
+  return { upcoming, past };
+}
+
+export function buildInviteDraftMessage(params: {
+  firstName: string;
+  locale: string;
+  eventTitle: string;
+  eventDate: Date | string;
+  venueName?: string | null;
+  isWaitlistOffer: boolean;
+}): { subject: string; body: string } {
+  const d = new Date(params.eventDate);
+  const formattedDate = Number.isNaN(d.getTime())
+    ? null
+    : d.toLocaleString("en-GB", {
+        weekday: "short",
+        day: "numeric",
+        month: "long",
+        hour: "2-digit",
+        minute: "2-digit",
+        timeZone: "Europe/London",
+      });
+  const venueTrimmed = params.venueName?.trim() || null;
+
+  const detailsParts = [
+    formattedDate ? `on ${formattedDate}` : null,
+    venueTrimmed ? `at ${venueTrimmed}` : null,
+  ].filter(Boolean);
+  const detailsClause = detailsParts.length > 0 ? ` ${detailsParts.join(" ")}` : "";
+
+  const subject = params.isWaitlistOffer
+    ? `Seat opened: ${params.eventTitle}`
+    : `Invitation: ${params.eventTitle}`;
+
+  const body = params.isWaitlistOffer
+    ? `Hi ${params.firstName},\n\nA place has just opened up for our ${params.locale} CMO breakfast (${params.eventTitle})${detailsClause}. Would you like me to confirm your seat?`
+    : `Hi ${params.firstName},\n\nWe're hosting a small CMO breakfast in ${params.locale} (${params.eventTitle})${detailsClause} and would love to have you join us.`;
+
+  return { subject, body };
+}

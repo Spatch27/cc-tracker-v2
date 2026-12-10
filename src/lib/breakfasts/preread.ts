@@ -41,7 +41,9 @@ export async function buildBreakfastPrereadContext(
             `**${p?.fullName ?? "Unknown"}**`,
             p?.jobTitle ? `— ${p.jobTitle}` : null,
             p?.companyName ? `@ ${p.companyName}` : null,
+            p?.linkedinUrl ? `[LinkedIn](${p.linkedinUrl})` : null,
             p?.folkPersonId ? `(Folk ID: \`${p.folkPersonId}\`)` : null,
+            inv.dietaryNotes ? `[Dietary: ${inv.dietaryNotes}]` : null,
             inv.earlyDepartureNote ? `[Timing: ${inv.earlyDepartureNote}]` : null,
             inv.specialRequests
               ? `[Special request: ${inv.specialRequests}]`
@@ -82,6 +84,8 @@ export async function buildBreakfastPrereadContext(
       fullName: inv.person?.fullName ?? "Unknown",
       jobTitle: inv.person?.jobTitle ?? null,
       companyName: inv.person?.companyName ?? null,
+      linkedinUrl: inv.person?.linkedinUrl ?? null,
+      dietaryNotes: inv.dietaryNotes ?? null,
       earlyDepartureNote: inv.earlyDepartureNote ?? null,
       specialRequests: inv.specialRequests ?? null,
     })),
@@ -89,6 +93,7 @@ export async function buildBreakfastPrereadContext(
       invitationId: inv.id,
       fullName: inv.person?.fullName ?? "Unknown",
       companyName: inv.person?.companyName ?? null,
+      linkedinUrl: inv.person?.linkedinUrl ?? null,
       waitlistStatus: inv.waitlistStatus,
     })),
     markdown: lines.join("\n"),

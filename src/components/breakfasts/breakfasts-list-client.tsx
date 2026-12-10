@@ -13,7 +13,10 @@ import {
   X,
 } from "lucide-react";
 import type { FounderOption } from "@/lib/founders";
-import type { BreakfastCapacityMetrics } from "@/lib/breakfasts/rules";
+import {
+  partitionBreakfastEvents,
+  type BreakfastCapacityMetrics,
+} from "@/lib/breakfasts/rules";
 
 export interface BreakfastSummaryItem {
   id: string;
@@ -76,6 +79,82 @@ export function BreakfastsListClient({
     (sum, n) => sum + n,
     0,
   );
+  const { upcoming: upcomingEvents, past: pastEvents } =
+    partitionBreakfastEvents(filteredEvents);
+
+  function renderEventCard(ev: BreakfastSummaryItem) {
+    return (
+      <Link
+        key={ev.id}
+        href={`/breakfasts/${ev.id}`}
+        className="rounded-xl border border-border bg-surface p-5 hover:border-accent/60 transition-colors space-y-4 block"
+      >
+        <div className="flex items-start justify-between gap-3">
+          <div>
+            <div className="flex items-center gap-2">
+              <span className="inline-flex items-center gap-1 rounded-md bg-accent/15 px-2 py-0.5 text-[11px] font-medium text-accent">
+                <MapPin className="h-3 w-3" />
+                {ev.locale}
+              </span>
+              <span className="rounded-md border border-border bg-surface-elevated px-2 py-0.5 text-[11px] font-mono text-muted">
+                {ev.status}
+              </span>
+            </div>
+            <h2 className="text-base font-semibold mt-2 text-foreground">
+              {ev.title}
+            </h2>
+            <p className="text-xs text-muted mt-0.5">
+              {new Date(ev.eventDate).toLocaleDateString("en-GB", {
+                weekday: "short",
+                day: "numeric",
+                month: "short",
+                year: "numeric",
+              })}
+              {ev.venueName ? ` · ${ev.venueName}` : " · Venue TBC"}
+            </p>
+          </div>
+        </div>
+
+        <div className="flex items-center justify-between rounded-lg border border-border bg-surface-elevated p-3 text-xs">
+          <div>
+            <span className="text-muted block">Seats filled</span>
+            <span className="font-semibold text-foreground text-sm">
+              {ev.capacity.confirmedGuestCount} / {ev.capacity.guestCapacity}
+            </span>
+          </div>
+          <div className="text-right">
+            <span className="text-muted block">Invitees</span>
+            <span className="inline-flex items-center gap-1 font-semibold text-foreground text-sm">
+              <Users className="h-3.5 w-3.5 text-muted" />
+              {ev.inviteeCount}
+            </span>
+          </div>
+        </div>
+
+        {(ev.capacity.waitlistedCount > 0 ||
+          (ev.bookingStatus && ev.bookingStatus !== "unconfirmed") ||
+          ev.depositPaid) && (
+          <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted">
+            {ev.capacity.waitlistedCount > 0 && (
+              <span className="rounded-full border border-warning/30 bg-warning/10 px-2 py-0.5 text-warning">
+                {ev.capacity.waitlistedCount} waitlisted
+              </span>
+            )}
+            {ev.bookingStatus && ev.bookingStatus !== "unconfirmed" && (
+              <span className="rounded-full border border-border bg-surface-elevated px-2 py-0.5">
+                Booking: {ev.bookingStatus.replaceAll("_", " ")}
+              </span>
+            )}
+            {ev.depositPaid && (
+              <span className="rounded-full border border-success/30 bg-success/10 px-2 py-0.5 text-success">
+                Deposit paid
+              </span>
+            )}
+          </div>
+        )}
+      </Link>
+    );
+  }
 
   function toggleHost(id: string) {
     setHostIds((prev) =>
@@ -247,78 +326,31 @@ export function BreakfastsListClient({
           </p>
         </div>
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {filteredEvents.map((ev) => (
-            <Link
-              key={ev.id}
-              href={`/breakfasts/${ev.id}`}
-              className="rounded-xl border border-border bg-surface p-5 hover:border-accent/60 transition-colors space-y-4 block"
+        <div className="space-y-6">
+          {upcomingEvents.length > 0 && (
+            <section className="space-y-3">
+              <h2 className="text-xs font-semibold uppercase tracking-wide text-muted">
+                Upcoming ({upcomingEvents.length})
+              </h2>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {upcomingEvents.map(renderEventCard)}
+              </div>
+            </section>
+          )}
+
+          {pastEvents.length > 0 && (
+            <details
+              open={upcomingEvents.length === 0}
+              className="space-y-3 rounded-xl border border-border/70 bg-surface/40 p-4"
             >
-              <div className="flex items-start justify-between gap-3">
-                <div>
-                  <div className="flex items-center gap-2">
-                    <span className="inline-flex items-center gap-1 rounded-md bg-accent/15 px-2 py-0.5 text-[11px] font-medium text-accent">
-                      <MapPin className="h-3 w-3" />
-                      {ev.locale}
-                    </span>
-                    <span className="rounded-md border border-border bg-surface-elevated px-2 py-0.5 text-[11px] font-mono text-muted">
-                      {ev.status}
-                    </span>
-                  </div>
-                  <h2 className="text-base font-semibold mt-2 text-foreground">
-                    {ev.title}
-                  </h2>
-                  <p className="text-xs text-muted mt-0.5">
-                    {new Date(ev.eventDate).toLocaleDateString("en-GB", {
-                      weekday: "short",
-                      day: "numeric",
-                      month: "short",
-                      year: "numeric",
-                    })}
-                    {ev.venueName ? ` · ${ev.venueName}` : " · Venue TBC"}
-                  </p>
-                </div>
+              <summary className="cursor-pointer text-xs font-semibold uppercase tracking-wide text-muted hover:text-foreground select-none">
+                Past &amp; Completed ({pastEvents.length})
+              </summary>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-3">
+                {pastEvents.map(renderEventCard)}
               </div>
-
-              <div className="flex items-center justify-between rounded-lg border border-border bg-surface-elevated p-3 text-xs">
-                <div>
-                  <span className="text-muted block">Seats filled</span>
-                  <span className="font-semibold text-foreground text-sm">
-                    {ev.capacity.confirmedGuestCount} / {ev.capacity.guestCapacity}
-                  </span>
-                </div>
-                <div className="text-right">
-                  <span className="text-muted block">Invitees</span>
-                  <span className="inline-flex items-center gap-1 font-semibold text-foreground text-sm">
-                    <Users className="h-3.5 w-3.5 text-muted" />
-                    {ev.inviteeCount}
-                  </span>
-                </div>
-              </div>
-
-              {(ev.capacity.waitlistedCount > 0 ||
-                (ev.bookingStatus && ev.bookingStatus !== "unconfirmed") ||
-                ev.depositPaid) && (
-                <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted">
-                  {ev.capacity.waitlistedCount > 0 && (
-                    <span className="rounded-full border border-warning/30 bg-warning/10 px-2 py-0.5 text-warning">
-                      {ev.capacity.waitlistedCount} waitlisted
-                    </span>
-                  )}
-                  {ev.bookingStatus && ev.bookingStatus !== "unconfirmed" && (
-                    <span className="rounded-full border border-border bg-surface-elevated px-2 py-0.5">
-                      Booking: {ev.bookingStatus.replaceAll("_", " ")}
-                    </span>
-                  )}
-                  {ev.depositPaid && (
-                    <span className="rounded-full border border-success/30 bg-success/10 px-2 py-0.5 text-success">
-                      Deposit paid
-                    </span>
-                  )}
-                </div>
-              )}
-            </Link>
-          ))}
+            </details>
+          )}
         </div>
       )}
 

@@ -3,7 +3,10 @@ import { z } from "zod";
 import { getDb, isDatabaseConfigured, schema } from "@/db";
 import { errorResponse } from "@/lib/api-auth";
 import { requireFounderSession } from "@/lib/auth";
-import { applyBreakfastInvitationUpdate } from "@/lib/breakfasts/mutations";
+import {
+  applyBreakfastInvitationUpdate,
+  cleanupProvisionalCarryForwardsForSource,
+} from "@/lib/breakfasts/mutations";
 import { loadBreakfastCapacityForEvent } from "@/lib/breakfasts/queries";
 import { BreakfastRuleError } from "@/lib/breakfasts/rules";
 import { createFolkClientFromEnv } from "@/lib/folk/client";
@@ -344,6 +347,14 @@ export async function DELETE(
       );
     }
 
+    const cleanedCarryForward = await cleanupProvisionalCarryForwardsForSource(
+      db,
+      {
+        sourceEventId: eventId,
+        folkPersonLinkId: existing.folkPersonLinkId,
+      },
+    );
+
     await db
       .delete(schema.breakfastInvitations)
       .where(
@@ -366,10 +377,18 @@ export async function DELETE(
         attendanceOutcome: existing.attendanceOutcome,
         waitlistStatus: existing.waitlistStatus,
       },
+      newValue: {
+        removedCarryForwardEvents: cleanedCarryForward.removedEvents,
+        removedQueuedLocales: cleanedCarryForward.removedQueuedLocales,
+      },
       outcome: "succeeded",
     });
 
-    return Response.json({ ok: true, deletedId: invitationId });
+    return Response.json({
+      ok: true,
+      deletedId: invitationId,
+      carryForward: cleanedCarryForward,
+    });
   } catch (err) {
     return errorResponse(err);
   }

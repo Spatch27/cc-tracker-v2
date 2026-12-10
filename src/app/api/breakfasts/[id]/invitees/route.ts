@@ -1,4 +1,4 @@
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { z } from "zod";
 import { getDb, isDatabaseConfigured, schema } from "@/db";
 import { errorResponse } from "@/lib/api-auth";
@@ -7,6 +7,7 @@ import { syncCarryForwardForInvitation } from "@/lib/breakfasts/mutations";
 import { loadBreakfastCapacityForEvent } from "@/lib/breakfasts/queries";
 import {
   evaluateInvitationAcceptance,
+  isConfirmedGuestSeat,
   normalizeCarryForwardLocales,
 } from "@/lib/breakfasts/rules";
 import { recordAuditEvent } from "@/lib/governance/audit";
@@ -275,6 +276,77 @@ export async function POST(
       },
       { status: 201 },
     );
+  } catch (err) {
+    return errorResponse(err);
+  }
+}
+
+const bulkInviteeActionSchema = z.object({
+  action: z.literal("mark_all_confirmed_attended"),
+});
+
+export async function PATCH(
+  request: Request,
+  context: { params: Promise<{ id: string }> },
+) {
+  try {
+    const founder = await requireFounderSession();
+    if (!isDatabaseConfigured()) {
+      return Response.json(
+        { error: "Database is not configured" },
+        { status: 503 },
+      );
+    }
+
+    const { id: eventId } = await context.params;
+    bulkInviteeActionSchema.parse(await request.json());
+    const db = getDb();
+
+    const { invitations } = await loadBreakfastCapacityForEvent(db, eventId);
+    const toMark = invitations.filter(
+      (inv) => isConfirmedGuestSeat(inv) && inv.attendanceOutcome === "pending",
+    );
+
+    if (toMark.length === 0) {
+      return Response.json({ ok: true, updatedCount: 0 });
+    }
+
+    const targetIds = toMark.map((inv) => inv.id);
+    const now = new Date();
+
+    await db
+      .update(schema.breakfastInvitations)
+      .set({
+        attendanceOutcome: "attended",
+        updatedAt: now,
+      })
+      .where(inArray(schema.breakfastInvitations.id, targetIds));
+
+    await db.insert(schema.breakfastInvitationHistory).values(
+      toMark.map((inv) => ({
+        invitationId: inv.id,
+        changedByUserId: founder.userId,
+        previousResponseStatus: inv.responseStatus,
+        newResponseStatus: inv.responseStatus,
+        previousAttendanceOutcome: inv.attendanceOutcome,
+        newAttendanceOutcome: "attended",
+        previousWaitlistStatus: inv.waitlistStatus,
+        newWaitlistStatus: inv.waitlistStatus,
+        note: "Marked attended (bulk check-in)",
+      })),
+    );
+
+    await recordAuditEvent({
+      actorType: "human",
+      actorUserId: founder.userId,
+      action: "breakfast_bulk_attendance_marked",
+      entityType: "breakfast_event",
+      entityId: eventId,
+      newValue: { updatedCount: toMark.length, invitationIds: targetIds },
+      outcome: "succeeded",
+    });
+
+    return Response.json({ ok: true, updatedCount: toMark.length });
   } catch (err) {
     return errorResponse(err);
   }

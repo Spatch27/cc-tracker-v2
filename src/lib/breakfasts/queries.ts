@@ -4,7 +4,10 @@ import { schema } from "@/db";
 import { ensureAllowlistedFounders } from "@/lib/founders";
 import {
   calculateBreakfastCapacity,
+  isPostEventActivity,
+  isPostEventMessage,
   normalizeLocale,
+  partitionConsumableQueueRows,
   type BreakfastCapacityMetrics,
 } from "./rules";
 
@@ -128,10 +131,14 @@ export async function loadFullBreakfastWorkspace(
         : null;
 
     const personMsgs = eventMessages.filter(
-      (m) => m.folkPersonLinkId === inv.folkPersonLinkId,
+      (m) =>
+        m.folkPersonLinkId === inv.folkPersonLinkId &&
+        isPostEventMessage(m, event.eventDate),
     );
     const personActs = eventActivities.filter(
-      (a) => a.folkPersonLinkId === inv.folkPersonLinkId,
+      (a) =>
+        a.folkPersonLinkId === inv.folkPersonLinkId &&
+        isPostEventActivity(a, event.eventDate),
     );
     const referralCount = referralRows.filter(
       (r) => r.referredByFolkPersonLinkId === inv.folkPersonLinkId,
@@ -194,7 +201,10 @@ export async function loadFullBreakfastWorkspace(
     .from(schema.breakfastEvents)
     .orderBy(desc(schema.breakfastEvents.eventDate));
   const otherSameLocaleEvents = allEvents.filter(
-    (e) => e.id !== event.id && normalizeLocale(e.locale) === targetLocale,
+    (e) =>
+      e.id !== event.id &&
+      normalizeLocale(e.locale) === targetLocale &&
+      e.eventDate < event.eventDate,
   );
   const otherEventIds = otherSameLocaleEvents.map((e) => e.id);
   const currentPersonIdSet = new Set(personIds);
@@ -320,8 +330,29 @@ export async function listBreakfastsSummary(db: AppDatabase) {
     invitesByEvent.set(inv.eventId, arr);
   }
 
+  const queuedPersonIds = Array.from(
+    new Set(queuedRows.map((q) => q.folkPersonLinkId)),
+  );
+  const queuedPeople =
+    queuedPersonIds.length > 0
+      ? await db
+          .select({
+            id: schema.folkPeopleLink.id,
+            contactSuppressed: schema.folkPeopleLink.contactSuppressed,
+          })
+          .from(schema.folkPeopleLink)
+          .where(inArray(schema.folkPeopleLink.id, queuedPersonIds))
+      : [];
+  const suppressedQueuedPersonIds = new Set(
+    queuedPeople.filter((p) => p.contactSuppressed).map((p) => p.id),
+  );
+  const { consumableRows: activeQueuedRows } = partitionConsumableQueueRows(
+    queuedRows,
+    suppressedQueuedPersonIds,
+  );
+
   const queueCountsByLocale: Record<string, number> = {};
-  for (const q of queuedRows) {
+  for (const q of activeQueuedRows) {
     const loc = normalizeLocale(q.locale);
     queueCountsByLocale[loc] = (queueCountsByLocale[loc] ?? 0) + 1;
   }

@@ -51,6 +51,91 @@ export interface ApplyInvitationUpdateResult {
   carryForward: Omit<CarryForwardSyncSummary, "action">;
 }
 
+export async function cleanupProvisionalCarryForwardsForSource(
+  db: AppDatabase,
+  params: {
+    sourceEventId: string;
+    folkPersonLinkId: string;
+    normalizedLocales?: ReadonlySet<string> | null;
+  },
+): Promise<{
+  removedEvents: Array<{ eventId: string; title: string; locale: string }>;
+  removedQueuedLocales: string[];
+}> {
+  const { sourceEventId, folkPersonLinkId, normalizedLocales } = params;
+  const removedEvents: Array<{ eventId: string; title: string; locale: string }> =
+    [];
+  const removedQueuedLocales: string[] = [];
+
+  const carriedInvites = await db
+    .select({
+      id: schema.breakfastInvitations.id,
+      eventId: schema.breakfastInvitations.eventId,
+      responseStatus: schema.breakfastInvitations.responseStatus,
+    })
+    .from(schema.breakfastInvitations)
+    .where(
+      and(
+        eq(schema.breakfastInvitations.carriedForwardFromEventId, sourceEventId),
+        eq(schema.breakfastInvitations.folkPersonLinkId, folkPersonLinkId),
+        ne(schema.breakfastInvitations.eventId, sourceEventId),
+      ),
+    );
+
+  if (carriedInvites.length > 0) {
+    const targetEventIds = Array.from(
+      new Set(carriedInvites.map((ci) => ci.eventId)),
+    );
+    const targetEvents = await db
+      .select({
+        id: schema.breakfastEvents.id,
+        title: schema.breakfastEvents.title,
+        locale: schema.breakfastEvents.locale,
+      })
+      .from(schema.breakfastEvents)
+      .where(inArray(schema.breakfastEvents.id, targetEventIds));
+    const targetEventMap = new Map(targetEvents.map((te) => [te.id, te]));
+
+    for (const ci of carriedInvites) {
+      if (ci.responseStatus !== "provisional") continue;
+      const te = targetEventMap.get(ci.eventId);
+      if (!te) continue;
+      if (!normalizedLocales || normalizedLocales.has(normalizeLocale(te.locale))) {
+        await db
+          .delete(schema.breakfastInvitations)
+          .where(eq(schema.breakfastInvitations.id, ci.id));
+        removedEvents.push({
+          eventId: te.id,
+          title: te.title,
+          locale: te.locale,
+        });
+      }
+    }
+  }
+
+  const unconsumedQueueRows = await db
+    .select()
+    .from(schema.localeCarryForwardQueue)
+    .where(
+      and(
+        eq(schema.localeCarryForwardQueue.sourceEventId, sourceEventId),
+        eq(schema.localeCarryForwardQueue.folkPersonLinkId, folkPersonLinkId),
+        isNull(schema.localeCarryForwardQueue.consumedByEventId),
+      ),
+    );
+
+  for (const qr of unconsumedQueueRows) {
+    if (!normalizedLocales || normalizedLocales.has(normalizeLocale(qr.locale))) {
+      await db
+        .delete(schema.localeCarryForwardQueue)
+        .where(eq(schema.localeCarryForwardQueue.id, qr.id));
+      removedQueuedLocales.push(qr.locale);
+    }
+  }
+
+  return { removedEvents, removedQueuedLocales };
+}
+
 export async function syncCarryForwardForInvitation(
   db: AppDatabase,
   params: {
@@ -82,9 +167,9 @@ export async function syncCarryForwardForInvitation(
   const carriedEvents: Array<{ eventId: string; title: string; locale: string }> =
     [];
   const queuedLocales: string[] = [];
-  const removedEvents: Array<{ eventId: string; title: string; locale: string }> =
+  let removedEvents: Array<{ eventId: string; title: string; locale: string }> =
     [];
-  const removedQueuedLocales: string[] = [];
+  let removedQueuedLocales: string[] = [];
 
   if (!wasInterested && !isNowInterested) {
     return {
@@ -93,6 +178,20 @@ export async function syncCarryForwardForInvitation(
       queuedLocales,
       removedEvents,
       removedQueuedLocales,
+    };
+  }
+
+  if (contactSuppressed) {
+    const cleaned = await cleanupProvisionalCarryForwardsForSource(db, {
+      sourceEventId: event.id,
+      folkPersonLinkId,
+    });
+    return {
+      action: "skipped_suppressed",
+      carriedEvents,
+      queuedLocales,
+      removedEvents: cleaned.removedEvents,
+      removedQueuedLocales: cleaned.removedQueuedLocales,
     };
   }
 
@@ -106,86 +205,17 @@ export async function syncCarryForwardForInvitation(
 
   // 1. Clean up provisional carried copies & unconsumed queue rows for removed cities / undone status
   if (diff.removedNormalizedLocales.length > 0) {
-    const removedSet = new Set(diff.removedNormalizedLocales);
-
-    const carriedInvites = await db
-      .select({
-        id: schema.breakfastInvitations.id,
-        eventId: schema.breakfastInvitations.eventId,
-        responseStatus: schema.breakfastInvitations.responseStatus,
-      })
-      .from(schema.breakfastInvitations)
-      .where(
-        and(
-          eq(schema.breakfastInvitations.carriedForwardFromEventId, event.id),
-          eq(schema.breakfastInvitations.folkPersonLinkId, folkPersonLinkId),
-          ne(schema.breakfastInvitations.eventId, event.id),
-        ),
-      );
-
-    if (carriedInvites.length > 0) {
-      const targetEventIds = Array.from(
-        new Set(carriedInvites.map((ci) => ci.eventId)),
-      );
-      const targetEvents = await db
-        .select({
-          id: schema.breakfastEvents.id,
-          title: schema.breakfastEvents.title,
-          locale: schema.breakfastEvents.locale,
-        })
-        .from(schema.breakfastEvents)
-        .where(inArray(schema.breakfastEvents.id, targetEventIds));
-      const targetEventMap = new Map(targetEvents.map((te) => [te.id, te]));
-
-      for (const ci of carriedInvites) {
-        if (ci.responseStatus !== "provisional") continue;
-        const te = targetEventMap.get(ci.eventId);
-        if (!te) continue;
-        if (removedSet.has(normalizeLocale(te.locale))) {
-          await db
-            .delete(schema.breakfastInvitations)
-            .where(eq(schema.breakfastInvitations.id, ci.id));
-          removedEvents.push({
-            eventId: te.id,
-            title: te.title,
-            locale: te.locale,
-          });
-        }
-      }
-    }
-
-    const unconsumedQueueRows = await db
-      .select()
-      .from(schema.localeCarryForwardQueue)
-      .where(
-        and(
-          eq(schema.localeCarryForwardQueue.sourceEventId, event.id),
-          eq(schema.localeCarryForwardQueue.folkPersonLinkId, folkPersonLinkId),
-          isNull(schema.localeCarryForwardQueue.consumedByEventId),
-        ),
-      );
-
-    for (const qr of unconsumedQueueRows) {
-      if (removedSet.has(normalizeLocale(qr.locale))) {
-        await db
-          .delete(schema.localeCarryForwardQueue)
-          .where(eq(schema.localeCarryForwardQueue.id, qr.id));
-        removedQueuedLocales.push(qr.locale);
-      }
-    }
+    const cleaned = await cleanupProvisionalCarryForwardsForSource(db, {
+      sourceEventId: event.id,
+      folkPersonLinkId,
+      normalizedLocales: new Set(diff.removedNormalizedLocales),
+    });
+    removedEvents = cleaned.removedEvents;
+    removedQueuedLocales = cleaned.removedQueuedLocales;
   }
 
   // 2. Carry forward or queue for active interested_next_time cities
   if (isNowInterested) {
-    if (contactSuppressed) {
-      return {
-        action: "skipped_suppressed",
-        carriedEvents,
-        queuedLocales,
-        removedEvents,
-        removedQueuedLocales,
-      };
-    }
 
     const candidateEvents = await db
       .select()
@@ -521,10 +551,22 @@ export async function applyBreakfastInvitationUpdate(
     });
   }
 
+  if (input.contactSuppressed === true) {
+    await db
+      .delete(schema.localeCarryForwardQueue)
+      .where(
+        and(
+          eq(schema.localeCarryForwardQueue.folkPersonLinkId, person.id),
+          isNull(schema.localeCarryForwardQueue.consumedByEventId),
+        ),
+      );
+  }
+
   const wasInterested = existing.responseStatus === "interested_next_time";
   const isNowInterested = nextResponse === "interested_next_time";
   const shouldSyncCarryForward =
     wasInterested ||
+    input.contactSuppressed === true ||
     (isNowInterested &&
       (existing.responseStatus !== "interested_next_time" ||
         input.carryForwardLocales !== undefined ||

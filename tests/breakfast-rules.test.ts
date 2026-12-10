@@ -1,12 +1,16 @@
 import { describe, expect, it } from "vitest";
 import {
   BreakfastRuleError,
+  buildInviteDraftMessage,
   calculateBreakfastCapacity,
   deriveChaseCount,
   evaluateCancellation,
   evaluateInvitationAcceptance,
   evaluateManualWaitlistConfirm,
   evaluateManualWaitlistOffer,
+  isPostEventActivity,
+  isPostEventMessage,
+  partitionBreakfastEvents,
   partitionConsumableQueueRows,
   planCarryForwardDiff,
   selectAutomaticCarryForwardCandidates,
@@ -233,5 +237,153 @@ describe("CMO Breakfast domain rules (Phase 2 exit checks)", () => {
     const partitioned = partitionConsumableQueueRows(queue, new Set(["per_dnc"]));
     expect(partitioned.consumableRows).toEqual([{ id: "q1", folkPersonLinkId: "per_ok" }]);
     expect(partitioned.skippedSuppressedRows).toEqual([{ id: "q2", folkPersonLinkId: "per_dnc" }]);
+  });
+
+  it("separates pre-event invites from post-event follow-up messages and activities", () => {
+    const eventDate = "2026-06-10T08:30:00.000Z";
+
+    expect(
+      isPostEventMessage(
+        {
+          subject: "Invitation: London CMO Breakfast",
+          createdAt: "2026-06-11T09:00:00.000Z",
+        },
+        eventDate,
+      ),
+    ).toBe(false);
+    expect(
+      isPostEventMessage(
+        {
+          subject: "Seat opened: London CMO Breakfast",
+          createdAt: "2026-06-11T09:00:00.000Z",
+        },
+        eventDate,
+      ),
+    ).toBe(false);
+    expect(
+      isPostEventMessage(
+        {
+          subject: "Great to see you at our London CMO Breakfast",
+          createdAt: "2026-06-09T09:00:00.000Z",
+        },
+        eventDate,
+      ),
+    ).toBe(true);
+    expect(
+      isPostEventMessage(
+        {
+          subject: "Post-event note",
+          createdAt: "2026-06-09T09:00:00.000Z",
+        },
+        eventDate,
+      ),
+    ).toBe(true);
+    expect(
+      isPostEventMessage(
+        {
+          subject: "Checking in ahead of breakfast",
+          createdAt: "2026-06-05T09:00:00.000Z",
+        },
+        eventDate,
+      ),
+    ).toBe(false);
+    expect(
+      isPostEventMessage(
+        {
+          subject: "Following up after Tuesday",
+          createdAt: "2026-06-10T11:00:00.000Z",
+        },
+        eventDate,
+      ),
+    ).toBe(true);
+
+    expect(
+      isPostEventActivity(
+        {
+          subject: "Invitation: London CMO Breakfast",
+          occurredAt: "2026-06-11T09:00:00.000Z",
+        },
+        eventDate,
+      ),
+    ).toBe(false);
+    expect(
+      isPostEventActivity(
+        {
+          subject: "Post-event thank-you & referral email sent",
+          occurredAt: "2026-06-09T09:00:00.000Z",
+        },
+        eventDate,
+      ),
+    ).toBe(true);
+    expect(
+      isPostEventActivity(
+        {
+          subject: "Follow-up email",
+          occurredAt: "2026-06-05T09:00:00.000Z",
+        },
+        eventDate,
+      ),
+    ).toBe(false);
+    expect(
+      isPostEventActivity(
+        {
+          subject: "Follow-up email",
+          occurredAt: "2026-06-10T12:00:00.000Z",
+        },
+        eventDate,
+      ),
+    ).toBe(true);
+  });
+
+  it("partitions upcoming breakfast events ascending and past events descending", () => {
+    const now = new Date("2026-06-15T12:00:00.000Z");
+    const { upcoming, past } = partitionBreakfastEvents(
+      [
+        { id: "far_future", eventDate: "2026-09-10T08:30:00.000Z", status: "planning" },
+        { id: "completed_future", eventDate: "2026-07-10T08:30:00.000Z", status: "completed" },
+        { id: "cancelled_future", eventDate: "2026-08-10T08:30:00.000Z", status: "cancelled" },
+        { id: "soonest", eventDate: "2026-06-20T08:30:00.000Z", status: "inviting" },
+        { id: "recent_past", eventDate: "2026-06-10T08:30:00.000Z", status: "inviting" },
+        { id: "older_past", eventDate: "2026-05-01T08:30:00.000Z", status: "completed" },
+      ],
+      now,
+    );
+
+    expect(upcoming.map((e) => e.id)).toEqual(["soonest", "far_future"]);
+    expect(past.map((e) => e.id)).toEqual([
+      "cancelled_future",
+      "completed_future",
+      "recent_past",
+      "older_past",
+    ]);
+  });
+
+  it("builds invite drafts with date/time and venue when present and omits Best sign-off", () => {
+    const withVenue = buildInviteDraftMessage({
+      firstName: "Sarah",
+      locale: "London",
+      eventTitle: "London CMO Breakfast — June",
+      eventDate: "2026-06-18T07:30:00.000Z",
+      venueName: "The Ned",
+      isWaitlistOffer: false,
+    });
+    expect(withVenue.subject).toBe("Invitation: London CMO Breakfast — June");
+    expect(withVenue.body).toContain("Hi Sarah,");
+    expect(withVenue.body).toContain("18 June");
+    expect(withVenue.body).toContain("at The Ned");
+    expect(withVenue.body).not.toContain("Best,");
+
+    const waitlistWithoutVenue = buildInviteDraftMessage({
+      firstName: "Alex",
+      locale: "Bristol",
+      eventTitle: "Bristol CMO Breakfast",
+      eventDate: "2026-07-02T07:30:00.000Z",
+      venueName: null,
+      isWaitlistOffer: true,
+    });
+    expect(waitlistWithoutVenue.subject).toBe("Seat opened: Bristol CMO Breakfast");
+    expect(waitlistWithoutVenue.body).toContain("2 July");
+    expect(waitlistWithoutVenue.body).toContain("08:30.");
+    expect(waitlistWithoutVenue.body).not.toContain("Best,");
   });
 });
