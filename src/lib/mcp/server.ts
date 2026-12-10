@@ -428,7 +428,7 @@ export function createDefaultMcpHandlers(agent: AgentIdentityRecord): McpToolHan
       const invitees = ws.invitations.map((inv) => {
         const latestOutreach = latestActByPerson.get(inv.folkPersonLinkId) ?? null;
         const latestHistory = inv.history[0]?.createdAt ?? null;
-        const candidates = [latestOutreach, latestHistory, inv.updatedAt].filter(
+        const candidates = [latestOutreach, latestHistory].filter(
           (d): d is Date => d instanceof Date && !Number.isNaN(d.getTime()),
         );
         const lastActivityAt =

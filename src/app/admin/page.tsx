@@ -211,58 +211,71 @@ export default async function AdminPage() {
           )}
         </section>
 
-        {/* Integration Health & DB / Folk Setup */}
-        <div className="rounded-xl border border-border bg-surface p-5 space-y-4">
-          <h2 className="text-sm font-semibold">
-            Integration Health &amp; Diagnostics
-          </h2>
+        {/* Integration Health & DB / Folk Setup (collapsed by default) */}
+        <details className="rounded-xl border border-border bg-surface p-5">
+          <summary className="cursor-pointer list-none flex items-center justify-between gap-2">
+            <span className="text-sm font-semibold">
+              Integration Health &amp; Diagnostics
+            </span>
+            <span className="text-xs text-muted">
+              {[
+                envStatus.databaseConfigured && dbReady,
+                envStatus.clerkConfigured,
+                envStatus.allowlistConfigured,
+                envStatus.folkConfigured,
+              ].filter(Boolean).length}{" "}
+              / 4 configured · Show
+            </span>
+          </summary>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            <StatusPill
-              ok={envStatus.databaseConfigured && dbReady}
-              label="Neon PostgreSQL & Drizzle Schema"
-            />
-            <StatusPill
-              ok={envStatus.clerkConfigured}
-              label="Clerk Google Sign-In"
-            />
-            <StatusPill
-              ok={envStatus.allowlistConfigured}
-              label={`Founder Allowlist (${envStatus.allowlistCount} email${envStatus.allowlistCount === 1 ? "" : "s"})`}
-            />
-            <StatusPill
-              ok={envStatus.folkConfigured}
-              label="Folk CRM API Connection"
-            />
-          </div>
-
-          <SetupActionsPanel
-            dbReady={dbReady}
-            databaseConfigured={envStatus.databaseConfigured}
-            folkConfigured={envStatus.folkConfigured}
-          />
-
-          <div className="rounded-lg border border-border bg-surface-elevated p-3.5 text-xs text-muted space-y-1">
-            <div className="flex items-center gap-1.5 text-foreground font-medium">
-              <Sparkles className="h-3.5 w-3.5 text-accent" />
-              <span>Last Folk Sync</span>
+          <div className="space-y-4 mt-4">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <StatusPill
+                ok={envStatus.databaseConfigured && dbReady}
+                label="Neon PostgreSQL & Drizzle Schema"
+              />
+              <StatusPill
+                ok={envStatus.clerkConfigured}
+                label="Clerk Google Sign-In"
+              />
+              <StatusPill
+                ok={envStatus.allowlistConfigured}
+                label={`Founder Allowlist (${envStatus.allowlistCount} email${envStatus.allowlistCount === 1 ? "" : "s"})`}
+              />
+              <StatusPill
+                ok={envStatus.folkConfigured}
+                label="Folk CRM API Connection"
+              />
             </div>
-            {overview.lastSyncRun ? (
-              <p>
-                {overview.lastSyncRun.source} ({overview.lastSyncRun.scope}) —{" "}
-                <strong className="text-foreground">
-                  {overview.lastSyncRun.status}
-                </strong>
-                , {overview.lastSyncRun.recordsRead} record(s) read.
-                {overview.lastSyncRun.visibilityGapNote
-                  ? ` Visibility note: ${overview.lastSyncRun.visibilityGapNote}`
-                  : ""}
-              </p>
-            ) : (
-              <p>No Folk sync run recorded yet.</p>
-            )}
+
+            <SetupActionsPanel
+              dbReady={dbReady}
+              databaseConfigured={envStatus.databaseConfigured}
+              folkConfigured={envStatus.folkConfigured}
+            />
+
+            <div className="rounded-lg border border-border bg-surface-elevated p-3.5 text-xs text-muted space-y-1">
+              <div className="flex items-center gap-1.5 text-foreground font-medium">
+                <Sparkles className="h-3.5 w-3.5 text-accent" />
+                <span>Last Folk Sync</span>
+              </div>
+              {overview.lastSyncRun ? (
+                <p>
+                  {overview.lastSyncRun.source} ({overview.lastSyncRun.scope}) —{" "}
+                  <strong className="text-foreground">
+                    {overview.lastSyncRun.status}
+                  </strong>
+                  , {overview.lastSyncRun.recordsRead} record(s) read.
+                  {overview.lastSyncRun.visibilityGapNote
+                    ? ` Visibility note: ${overview.lastSyncRun.visibilityGapNote}`
+                    : ""}
+                </p>
+              ) : (
+                <p>No Folk sync run recorded yet.</p>
+              )}
+            </div>
           </div>
-        </div>
+        </details>
 
         <AdminAgentsPanel initialAgents={agents} dbReady={dbReady} />
 

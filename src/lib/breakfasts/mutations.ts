@@ -1,4 +1,4 @@
-import { asc, eq, inArray } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, ne } from "drizzle-orm";
 import type { AppDatabase } from "@/db";
 import { schema } from "@/db";
 import { loadBreakfastCapacityForEvent } from "@/lib/breakfasts/queries";
@@ -10,6 +10,7 @@ import {
   evaluateManualWaitlistOffer,
   normalizeCarryForwardLocales,
   normalizeLocale,
+  planCarryForwardDiff,
   selectAutomaticCarryForwardCandidates,
   type AttendanceOutcome,
   type ResponseStatus,
@@ -35,16 +36,309 @@ export interface ApplyInvitationUpdateInput {
   note?: string | null;
 }
 
+export interface CarryForwardSyncSummary {
+  action: "carried_or_queued" | "removed" | "no_change" | "skipped_suppressed" | null;
+  carriedEvents: Array<{ eventId: string; title: string; locale: string }>;
+  queuedLocales: string[];
+  removedEvents: Array<{ eventId: string; title: string; locale: string }>;
+  removedQueuedLocales: string[];
+}
+
 export interface ApplyInvitationUpdateResult {
   invitation: typeof schema.breakfastInvitations.$inferSelect;
   wasAutoWaitlisted: boolean;
-  carryForwardAction:
-    | "carried_or_queued"
-    | "skipped_suppressed"
-    | null;
-  carryForward: {
-    carriedEvents: Array<{ eventId: string; title: string; locale: string }>;
-    queuedLocales: string[];
+  carryForwardAction: CarryForwardSyncSummary["action"];
+  carryForward: Omit<CarryForwardSyncSummary, "action">;
+}
+
+export async function syncCarryForwardForInvitation(
+  db: AppDatabase,
+  params: {
+    event: typeof schema.breakfastEvents.$inferSelect;
+    folkPersonLinkId: string;
+    actorUserId: string | null;
+    wasInterested: boolean;
+    isNowInterested: boolean;
+    previousLocales: readonly string[] | null;
+    nextLocales: readonly string[] | null;
+    attendanceOutcome: string;
+    contactSuppressed: boolean;
+    carryForwardReason: string | null;
+  },
+): Promise<CarryForwardSyncSummary> {
+  const {
+    event,
+    folkPersonLinkId,
+    actorUserId,
+    wasInterested,
+    isNowInterested,
+    previousLocales,
+    nextLocales,
+    attendanceOutcome,
+    contactSuppressed,
+    carryForwardReason,
+  } = params;
+
+  const carriedEvents: Array<{ eventId: string; title: string; locale: string }> =
+    [];
+  const queuedLocales: string[] = [];
+  const removedEvents: Array<{ eventId: string; title: string; locale: string }> =
+    [];
+  const removedQueuedLocales: string[] = [];
+
+  if (!wasInterested && !isNowInterested) {
+    return {
+      action: null,
+      carriedEvents,
+      queuedLocales,
+      removedEvents,
+      removedQueuedLocales,
+    };
+  }
+
+  const diff = planCarryForwardDiff({
+    wasInterested,
+    isNowInterested,
+    previousLocales,
+    nextLocales,
+    sourceLocale: event.locale,
+  });
+
+  // 1. Clean up provisional carried copies & unconsumed queue rows for removed cities / undone status
+  if (diff.removedNormalizedLocales.length > 0) {
+    const removedSet = new Set(diff.removedNormalizedLocales);
+
+    const carriedInvites = await db
+      .select({
+        id: schema.breakfastInvitations.id,
+        eventId: schema.breakfastInvitations.eventId,
+        responseStatus: schema.breakfastInvitations.responseStatus,
+      })
+      .from(schema.breakfastInvitations)
+      .where(
+        and(
+          eq(schema.breakfastInvitations.carriedForwardFromEventId, event.id),
+          eq(schema.breakfastInvitations.folkPersonLinkId, folkPersonLinkId),
+          ne(schema.breakfastInvitations.eventId, event.id),
+        ),
+      );
+
+    if (carriedInvites.length > 0) {
+      const targetEventIds = Array.from(
+        new Set(carriedInvites.map((ci) => ci.eventId)),
+      );
+      const targetEvents = await db
+        .select({
+          id: schema.breakfastEvents.id,
+          title: schema.breakfastEvents.title,
+          locale: schema.breakfastEvents.locale,
+        })
+        .from(schema.breakfastEvents)
+        .where(inArray(schema.breakfastEvents.id, targetEventIds));
+      const targetEventMap = new Map(targetEvents.map((te) => [te.id, te]));
+
+      for (const ci of carriedInvites) {
+        if (ci.responseStatus !== "provisional") continue;
+        const te = targetEventMap.get(ci.eventId);
+        if (!te) continue;
+        if (removedSet.has(normalizeLocale(te.locale))) {
+          await db
+            .delete(schema.breakfastInvitations)
+            .where(eq(schema.breakfastInvitations.id, ci.id));
+          removedEvents.push({
+            eventId: te.id,
+            title: te.title,
+            locale: te.locale,
+          });
+        }
+      }
+    }
+
+    const unconsumedQueueRows = await db
+      .select()
+      .from(schema.localeCarryForwardQueue)
+      .where(
+        and(
+          eq(schema.localeCarryForwardQueue.sourceEventId, event.id),
+          eq(schema.localeCarryForwardQueue.folkPersonLinkId, folkPersonLinkId),
+          isNull(schema.localeCarryForwardQueue.consumedByEventId),
+        ),
+      );
+
+    for (const qr of unconsumedQueueRows) {
+      if (removedSet.has(normalizeLocale(qr.locale))) {
+        await db
+          .delete(schema.localeCarryForwardQueue)
+          .where(eq(schema.localeCarryForwardQueue.id, qr.id));
+        removedQueuedLocales.push(qr.locale);
+      }
+    }
+  }
+
+  // 2. Carry forward or queue for active interested_next_time cities
+  if (isNowInterested) {
+    if (contactSuppressed) {
+      return {
+        action: "skipped_suppressed",
+        carriedEvents,
+        queuedLocales,
+        removedEvents,
+        removedQueuedLocales,
+      };
+    }
+
+    const candidateEvents = await db
+      .select()
+      .from(schema.breakfastEvents)
+      .where(inArray(schema.breakfastEvents.status, ["planning", "inviting"]))
+      .orderBy(asc(schema.breakfastEvents.eventDate));
+
+    const futureEvents = candidateEvents.filter(
+      (fe) => fe.id !== event.id && fe.eventDate > event.eventDate,
+    );
+    const upcomingCrossLocale = candidateEvents.filter(
+      (fe) => fe.id !== event.id && fe.eventDate >= new Date(),
+    );
+
+    const relevantEventIds = Array.from(
+      new Set([...futureEvents, ...upcomingCrossLocale].map((e) => e.id)),
+    );
+    const [existingTargetInvites, existingQueueRows] = await Promise.all([
+      relevantEventIds.length > 0
+        ? db
+            .select({
+              eventId: schema.breakfastInvitations.eventId,
+              folkPersonLinkId: schema.breakfastInvitations.folkPersonLinkId,
+            })
+            .from(schema.breakfastInvitations)
+            .where(inArray(schema.breakfastInvitations.eventId, relevantEventIds))
+        : Promise.resolve([]),
+      db
+        .select()
+        .from(schema.localeCarryForwardQueue)
+        .where(
+          and(
+            eq(schema.localeCarryForwardQueue.sourceEventId, event.id),
+            eq(schema.localeCarryForwardQueue.folkPersonLinkId, folkPersonLinkId),
+          ),
+        ),
+    ]);
+
+    const eventPersonSet = new Map<string, Set<string>>();
+    for (const ei of existingTargetInvites) {
+      const s = eventPersonSet.get(ei.eventId) ?? new Set<string>();
+      s.add(ei.folkPersonLinkId);
+      eventPersonSet.set(ei.eventId, s);
+    }
+    const existingQueuedLocaleSet = new Set(
+      existingQueueRows.map((q) => normalizeLocale(q.locale)),
+    );
+
+    const candidates = selectAutomaticCarryForwardCandidates({
+      sourceEventId: event.id,
+      sourceLocale: event.locale,
+      sourceInvitations: [
+        {
+          folkPersonLinkId,
+          responseStatus: "interested_next_time",
+          attendanceOutcome,
+          contactSuppressed,
+          carryForwardReason,
+          carryForwardLocales: diff.activeTargetLocales,
+        },
+      ],
+    });
+
+    const sourceNormLocale = normalizeLocale(event.locale);
+
+    for (const cand of candidates) {
+      const targetNormLocale = normalizeLocale(cand.targetLocale);
+      const targetEvent =
+        futureEvents.find(
+          (fe) => normalizeLocale(fe.locale) === targetNormLocale,
+        ) ??
+        (targetNormLocale !== sourceNormLocale
+          ? upcomingCrossLocale.find(
+              (fe) => normalizeLocale(fe.locale) === targetNormLocale,
+            )
+          : undefined);
+
+      if (targetEvent) {
+        const alreadyOnTarget = eventPersonSet
+          .get(targetEvent.id)
+          ?.has(folkPersonLinkId);
+        if (!alreadyOnTarget) {
+          const [insertedCarry] = await db
+            .insert(schema.breakfastInvitations)
+            .values({
+              eventId: targetEvent.id,
+              folkPersonLinkId: cand.folkPersonLinkId,
+              responseStatus: cand.responseStatus,
+              attendanceOutcome: cand.attendanceOutcome,
+              waitlistStatus: cand.waitlistStatus,
+              chaseStatus: cand.chaseStatus,
+              carriedForwardFromEventId: cand.carriedForwardFromEventId,
+              dietaryNotes: cand.dietaryNotes,
+              specialRequests: cand.specialRequests,
+              earlyDepartureNote: cand.earlyDepartureNote,
+            })
+            .onConflictDoNothing()
+            .returning({ id: schema.breakfastInvitations.id });
+
+          if (insertedCarry) {
+            const reasonSuffix = cand.carryForwardReason
+              ? ` — reason: ${cand.carryForwardReason}`
+              : "";
+            await db.insert(schema.breakfastInvitationHistory).values({
+              invitationId: insertedCarry.id,
+              changedByUserId: actorUserId,
+              previousResponseStatus: null,
+              newResponseStatus: "provisional",
+              previousAttendanceOutcome: null,
+              newAttendanceOutcome: "pending",
+              previousWaitlistStatus: null,
+              newWaitlistStatus: "none",
+              note: `Carried forward from ${event.title} (Interested – next time${reasonSuffix})`,
+            });
+            carriedEvents.push({
+              eventId: targetEvent.id,
+              title: targetEvent.title,
+              locale: cand.targetLocale,
+            });
+          }
+        }
+      } else if (!existingQueuedLocaleSet.has(targetNormLocale)) {
+        const [insertedQueue] = await db
+          .insert(schema.localeCarryForwardQueue)
+          .values({
+            locale: targetNormLocale,
+            folkPersonLinkId: cand.folkPersonLinkId,
+            sourceEventId: event.id,
+            reason: "responded_could_not_attend",
+          })
+          .onConflictDoNothing()
+          .returning({ id: schema.localeCarryForwardQueue.id });
+
+        if (insertedQueue) {
+          queuedLocales.push(cand.targetLocale);
+        }
+      }
+    }
+  }
+
+  let action: CarryForwardSyncSummary["action"] = "no_change";
+  if (carriedEvents.length > 0 || queuedLocales.length > 0) {
+    action = "carried_or_queued";
+  } else if (removedEvents.length > 0 || removedQueuedLocales.length > 0) {
+    action = "removed";
+  }
+
+  return {
+    action,
+    carriedEvents,
+    queuedLocales,
+    removedEvents,
+    removedQueuedLocales,
   };
 }
 
@@ -227,155 +521,40 @@ export async function applyBreakfastInvitationUpdate(
     });
   }
 
-  // Automatic carry-forward fires ONLY for `interested_next_time` (never plain `declined`)
-  const shouldRunCarryForward =
-    nextResponse === "interested_next_time" &&
-    (existing.responseStatus !== "interested_next_time" ||
-      input.carryForwardLocales !== undefined ||
-      input.carryForwardReason !== undefined);
+  const wasInterested = existing.responseStatus === "interested_next_time";
+  const isNowInterested = nextResponse === "interested_next_time";
+  const shouldSyncCarryForward =
+    wasInterested ||
+    (isNowInterested &&
+      (existing.responseStatus !== "interested_next_time" ||
+        input.carryForwardLocales !== undefined ||
+        input.carryForwardReason !== undefined));
 
-  let carryForwardAction: "carried_or_queued" | "skipped_suppressed" | null =
-    null;
-  const carriedEvents: Array<{ eventId: string; title: string; locale: string }> =
-    [];
-  const queuedLocales: string[] = [];
+  const effectiveSuppressed =
+    input.contactSuppressed !== undefined
+      ? input.contactSuppressed
+      : person.contactSuppressed;
 
-  if (shouldRunCarryForward) {
-    const effectiveSuppressed =
-      input.contactSuppressed !== undefined
-        ? input.contactSuppressed
-        : person.contactSuppressed;
-
-    if (effectiveSuppressed) {
-      carryForwardAction = "skipped_suppressed";
-    } else {
-      const candidateEvents = await db
-        .select()
-        .from(schema.breakfastEvents)
-        .where(
-          inArray(schema.breakfastEvents.status, ["planning", "inviting"]),
-        )
-        .orderBy(asc(schema.breakfastEvents.eventDate));
-
-      const futureEvents = candidateEvents.filter(
-        (fe) => fe.id !== event.id && fe.eventDate > event.eventDate,
-      );
-      const upcomingCrossLocale = candidateEvents.filter(
-        (fe) => fe.id !== event.id && fe.eventDate >= new Date(),
-      );
-
-      // Build existing person IDs per target locale so already-invited cities are skipped idempotently
-      const relevantEventIds = Array.from(
-        new Set([...futureEvents, ...upcomingCrossLocale].map((e) => e.id)),
-      );
-      const existingTargetInvites =
-        relevantEventIds.length > 0
-          ? await db
-              .select({
-                eventId: schema.breakfastInvitations.eventId,
-                folkPersonLinkId: schema.breakfastInvitations.folkPersonLinkId,
-              })
-              .from(schema.breakfastInvitations)
-              .where(inArray(schema.breakfastInvitations.eventId, relevantEventIds))
-          : [];
-
-      const eventPersonSet = new Map<string, Set<string>>();
-      for (const ei of existingTargetInvites) {
-        const s = eventPersonSet.get(ei.eventId) ?? new Set<string>();
-        s.add(ei.folkPersonLinkId);
-        eventPersonSet.set(ei.eventId, s);
-      }
-
-      const candidates = selectAutomaticCarryForwardCandidates({
-        sourceEventId: input.eventId,
-        sourceLocale: event.locale,
-        sourceInvitations: [
-          {
-            folkPersonLinkId: person.id,
-            responseStatus: nextResponse,
-            attendanceOutcome: nextAttendance,
-            contactSuppressed: effectiveSuppressed,
-            carryForwardReason: nextCarryForwardReason,
-            carryForwardLocales: nextCarryForwardLocales,
-          },
-        ],
-      });
-
-      const sourceNormLocale = normalizeLocale(event.locale);
-
-      for (const cand of candidates) {
-        const targetNormLocale = normalizeLocale(cand.targetLocale);
-        const targetEvent =
-          futureEvents.find(
-            (fe) => normalizeLocale(fe.locale) === targetNormLocale,
-          ) ??
-          (targetNormLocale !== sourceNormLocale
-            ? upcomingCrossLocale.find(
-                (fe) => normalizeLocale(fe.locale) === targetNormLocale,
-              )
-            : undefined);
-
-        if (targetEvent) {
-          const alreadyOnTarget = eventPersonSet
-            .get(targetEvent.id)
-            ?.has(person.id);
-          if (!alreadyOnTarget) {
-            const [insertedCarry] = await db
-              .insert(schema.breakfastInvitations)
-              .values({
-                eventId: targetEvent.id,
-                folkPersonLinkId: cand.folkPersonLinkId,
-                responseStatus: cand.responseStatus,
-                attendanceOutcome: cand.attendanceOutcome,
-                waitlistStatus: cand.waitlistStatus,
-                chaseStatus: cand.chaseStatus,
-                carriedForwardFromEventId: cand.carriedForwardFromEventId,
-                dietaryNotes: cand.dietaryNotes,
-                specialRequests: cand.specialRequests,
-                earlyDepartureNote: cand.earlyDepartureNote,
-              })
-              .onConflictDoNothing()
-              .returning({ id: schema.breakfastInvitations.id });
-
-            if (insertedCarry) {
-              const reasonSuffix = cand.carryForwardReason
-                ? ` — reason: ${cand.carryForwardReason}`
-                : "";
-              await db.insert(schema.breakfastInvitationHistory).values({
-                invitationId: insertedCarry.id,
-                changedByUserId: input.actorUserId,
-                previousResponseStatus: null,
-                newResponseStatus: "provisional",
-                previousAttendanceOutcome: null,
-                newAttendanceOutcome: "pending",
-                previousWaitlistStatus: null,
-                newWaitlistStatus: "none",
-                note: `Carried forward from ${event.title} (Interested – next time${reasonSuffix})`,
-              });
-              carriedEvents.push({
-                eventId: targetEvent.id,
-                title: targetEvent.title,
-                locale: cand.targetLocale,
-              });
-            }
-          }
-        } else {
-          await db
-            .insert(schema.localeCarryForwardQueue)
-            .values({
-              locale: targetNormLocale,
-              folkPersonLinkId: cand.folkPersonLinkId,
-              sourceEventId: input.eventId,
-              reason: "responded_could_not_attend",
-            })
-            .onConflictDoNothing();
-          queuedLocales.push(cand.targetLocale);
-        }
-      }
-
-      carryForwardAction = "carried_or_queued";
-    }
-  }
+  const carrySummary = shouldSyncCarryForward
+    ? await syncCarryForwardForInvitation(db, {
+        event,
+        folkPersonLinkId: person.id,
+        actorUserId: input.actorUserId,
+        wasInterested,
+        isNowInterested,
+        previousLocales: existing.carryForwardLocales ?? null,
+        nextLocales: nextCarryForwardLocales,
+        attendanceOutcome: nextAttendance,
+        contactSuppressed: effectiveSuppressed,
+        carryForwardReason: nextCarryForwardReason,
+      })
+    : {
+        action: null,
+        carriedEvents: [],
+        queuedLocales: [],
+        removedEvents: [],
+        removedQueuedLocales: [],
+      };
 
   await recordAuditEvent({
     actorType: input.actorType,
@@ -396,9 +575,11 @@ export async function applyBreakfastInvitationUpdate(
       waitlistStatus: nextWaitlist,
       carryForwardReason: nextCarryForwardReason,
       carryForwardLocales: nextCarryForwardLocales,
-      carryForwardAction,
-      carriedEvents,
-      queuedLocales,
+      carryForwardAction: carrySummary.action,
+      carriedEvents: carrySummary.carriedEvents,
+      queuedLocales: carrySummary.queuedLocales,
+      removedEvents: carrySummary.removedEvents,
+      removedQueuedLocales: carrySummary.removedQueuedLocales,
     },
     outcome: "succeeded",
   });
@@ -406,7 +587,12 @@ export async function applyBreakfastInvitationUpdate(
   return {
     invitation: updated,
     wasAutoWaitlisted,
-    carryForwardAction,
-    carryForward: { carriedEvents, queuedLocales },
+    carryForwardAction: carrySummary.action,
+    carryForward: {
+      carriedEvents: carrySummary.carriedEvents,
+      queuedLocales: carrySummary.queuedLocales,
+      removedEvents: carrySummary.removedEvents,
+      removedQueuedLocales: carrySummary.removedQueuedLocales,
+    },
   };
 }

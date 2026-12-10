@@ -345,4 +345,58 @@ describe("proposal governance (Phase 1 exit check)", () => {
       jobTitle: "Chief Marketing Officer",
     });
   });
+
+  it("keeps proposal approved when tracker apply fails and succeeds on retry", async () => {
+    const store = createInMemoryProposalStore();
+    const service = new ProposalGovernanceService(store);
+    const folkClient = createFakeFolkClient(basePerson);
+
+    const proposal = await service.createProposal({
+      targetSystem: "tracker",
+      entityType: "breakfast_event",
+      entityId: "inv_123",
+      summary: "Mark as interested next time",
+      proposedChangesJson: {
+        eventId: "evt_1",
+        invitationId: "inv_123",
+        responseStatus: "interested_next_time",
+      },
+      baseSnapshotJson: {
+        responseStatus: "invited",
+      },
+    });
+
+    await service.approveProposal({
+      proposalId: proposal.id,
+      approverUserId: "founder_tim",
+      actorType: "human",
+    });
+
+    await expect(
+      service.applyApprovedProposal({
+        proposalId: proposal.id,
+        folkClient,
+        applyTrackerChange: async () => {
+          throw new Error("Simulated invitee update failure");
+        },
+      }),
+    ).rejects.toThrow("Simulated invitee update failure");
+
+    const afterFailure = await store.getById(proposal.id);
+    expect(afterFailure?.status).toBe("approved");
+    expect(afterFailure?.appliedAt).toBeNull();
+    expect(afterFailure?.applyError).toBe("Simulated invitee update failure");
+
+    const applyTrackerChange = vi.fn(async () => ({ applied: true }));
+    const retried = await service.applyApprovedProposal({
+      proposalId: proposal.id,
+      folkClient,
+      applyTrackerChange,
+    });
+
+    expect(applyTrackerChange).toHaveBeenCalledTimes(1);
+    expect(retried.outcome).toBe("applied");
+    expect(retried.proposal.status).toBe("applied");
+    expect(retried.proposal.applyError).toBeNull();
+  });
 });

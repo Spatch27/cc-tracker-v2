@@ -199,6 +199,10 @@ export async function DELETE(
       .update(schema.outreachActivities)
       .set({ breakfastEventId: null })
       .where(eq(schema.outreachActivities.breakfastEventId, id));
+    // Delete consumed carry-forward queue rows so ON DELETE SET NULL never resurrects them
+    await db
+      .delete(schema.localeCarryForwardQueue)
+      .where(eq(schema.localeCarryForwardQueue.consumedByEventId, id));
 
     await db
       .delete(schema.breakfastEvents)

@@ -13,13 +13,21 @@ import {
 
 export const dynamic = "force-dynamic";
 
-const executeSchema = z.object({
-  approvalToken: z.string().min(1),
-  executionIdempotencyKey: z.string().min(1),
-  outcome: z.enum(["sent", "failed", "outcome_unknown"]),
-  executionNote: z.string().nullable().optional(),
-  logActivity: z.boolean().default(true),
-});
+const executeSchema = z.union([
+  z.object({
+    mode: z.literal("founder_mark_sent"),
+    executionNote: z.string().nullable().optional(),
+    logActivity: z.boolean().default(true),
+  }),
+  z.object({
+    mode: z.literal("agent_token").optional(),
+    approvalToken: z.string().min(1),
+    executionIdempotencyKey: z.string().min(1),
+    outcome: z.enum(["sent", "failed", "outcome_unknown"]),
+    executionNote: z.string().nullable().optional(),
+    logActivity: z.boolean().default(true),
+  }),
+]);
 
 export async function POST(
   request: Request,
@@ -40,16 +48,41 @@ export async function POST(
     const service = new MessageGovernanceService(store);
 
     let linkedActivityId: string | null = null;
+    let result: {
+      message: Awaited<ReturnType<MessageGovernanceService["markSentByFounder"]>>;
+      replayed: boolean;
+    };
 
-    const result = await service.recordExecutionOutcome({
-      messageId: id,
-      approvalToken: body.approvalToken,
-      executionIdempotencyKey: body.executionIdempotencyKey,
-      outcome: body.outcome,
-      executionNote: body.executionNote ?? null,
-    });
+    if (body.mode === "founder_mark_sent") {
+      if (actor.kind !== "human") {
+        throw new ForbiddenGovernanceActionError(
+          "External agents must use approvalToken and executionIdempotencyKey",
+        );
+      }
+      const msg = await service.markSentByFounder({
+        messageId: id,
+        founderUserId: actor.founder.userId ?? "",
+        actorType: "human",
+        executionNote: body.executionNote ?? null,
+      });
+      result = { message: msg, replayed: false };
+    } else {
+      result = await service.recordExecutionOutcome({
+        messageId: id,
+        approvalToken: body.approvalToken,
+        executionIdempotencyKey: body.executionIdempotencyKey,
+        outcome: body.outcome,
+        executionNote: body.executionNote ?? null,
+      });
+    }
 
-    if (!result.replayed && body.outcome === "sent" && body.logActivity) {
+    const finalOutcome =
+      body.mode === "founder_mark_sent" ? "sent" : body.outcome;
+    const idempKey =
+      result.message.executionIdempotencyKey ??
+      `founder_sent_${result.message.id}`;
+
+    if (!result.replayed && finalOutcome === "sent" && body.logActivity) {
       const db = getDb();
       const [activity] = await db
         .insert(schema.outreachActivities)
@@ -64,7 +97,7 @@ export async function POST(
           subject: result.message.subject,
           bodyPreview: result.message.body.slice(0, 500),
           sourceSystem: actor.kind === "agent" ? "agent" : "tracker_manual",
-          idempotencyKey: `msg_exec:${body.executionIdempotencyKey}`,
+          idempotencyKey: `msg_exec:${idempKey}`,
           executionStatus: "sent",
           visibilityRestricted: false,
           occurredAt: result.message.executedAt ?? new Date(),
@@ -87,11 +120,11 @@ export async function POST(
       entityType: "message_approval",
       entityId: result.message.id,
       newValue: {
-        outcome: body.outcome,
+        outcome: finalOutcome,
         replayed: result.replayed,
         linkedActivityId,
       },
-      outcome: body.outcome === "failed" ? "failed" : "succeeded",
+      outcome: finalOutcome === "failed" ? "failed" : "succeeded",
     });
 
     const { approvalTokenHash: _omitted, ...safeMessage } = result.message;

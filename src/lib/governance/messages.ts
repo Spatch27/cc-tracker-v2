@@ -300,4 +300,42 @@ export class MessageGovernanceService {
 
     return { message: updated, replayed: false };
   }
+
+  /**
+   * Direct founder confirmation that an approved message was sent manually
+   * in Gmail / LinkedIn, without needing to paste the single-use agent token.
+   */
+  async markSentByFounder(params: {
+    messageId: string;
+    founderUserId: string;
+    actorType: "human" | "agent";
+    executionNote?: string | null;
+  }): Promise<MessageApprovalRecord> {
+    if (params.actorType !== "human") {
+      throw new ForbiddenGovernanceActionError(
+        "Only a founder can mark an approved message as sent directly",
+      );
+    }
+    const existing = await this.store.getById(params.messageId);
+    if (!existing) {
+      throw new Error(`Message ${params.messageId} not found`);
+    }
+    if (existing.status === "sent") {
+      return existing;
+    }
+    if (existing.status !== "approved") {
+      throw new ApprovalRequiredError(
+        `Cannot mark message sent from status '${existing.status}'; message must be approved first`,
+      );
+    }
+
+    return this.store.update(params.messageId, {
+      status: "sent",
+      executionIdempotencyKey:
+        existing.executionIdempotencyKey ??
+        `founder_sent_${existing.id}_${Date.now()}`,
+      executedAt: new Date(),
+      executionNote: params.executionNote ?? "Marked sent by founder",
+    });
+  }
 }

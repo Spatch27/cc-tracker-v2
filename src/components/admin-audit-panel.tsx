@@ -74,29 +74,32 @@ export function AdminAuditPanel({
   });
 
   return (
-    <section className="rounded-xl border border-border bg-surface p-5 space-y-4">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div>
-          <h2 className="text-sm font-semibold flex items-center gap-2">
-            <History className="h-4 w-4 text-accent" />
-            Activity &amp; Audit History
-          </h2>
-          <p className="text-xs text-muted mt-0.5">
+    <details className="rounded-xl border border-border bg-surface p-5">
+      <summary className="cursor-pointer list-none flex items-center justify-between gap-2">
+        <span className="text-sm font-semibold flex items-center gap-2">
+          <History className="h-4 w-4 text-accent" />
+          Activity &amp; Audit History ({events.length})
+        </span>
+        <span className="text-xs text-muted">Show log</span>
+      </summary>
+
+      <div className="space-y-4 mt-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <p className="text-xs text-muted">
             Append-only log of human founder updates, MCP agent actions,
             approvals, and Folk sync runs.
           </p>
-        </div>
 
-        <button
-          type="button"
-          disabled={!dbReady || loading}
-          onClick={refreshAudit}
-          className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface-elevated px-3 py-1.5 text-xs hover:border-accent/50 disabled:opacity-40 self-start"
-        >
-          <RefreshCw className={`h-3.5 w-3.5 text-accent ${loading ? "animate-spin" : ""}`} />
-          Refresh Log
-        </button>
-      </div>
+          <button
+            type="button"
+            disabled={!dbReady || loading}
+            onClick={refreshAudit}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface-elevated px-3 py-1.5 text-xs hover:border-accent/50 disabled:opacity-40 self-start"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 text-accent ${loading ? "animate-spin" : ""}`} />
+            Refresh Log
+          </button>
+        </div>
 
       <div className="flex flex-col sm:flex-row gap-2 text-xs">
         <div className="relative flex-1">
@@ -232,6 +235,7 @@ export function AdminAuditPanel({
           </table>
         </div>
       )}
-    </section>
+      </div>
+    </details>
   );
 }

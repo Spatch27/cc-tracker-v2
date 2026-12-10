@@ -4,7 +4,11 @@ import { getDb, isDatabaseConfigured, schema } from "@/db";
 import { errorResponse } from "@/lib/api-auth";
 import { requireFounderSession } from "@/lib/auth";
 import { listBreakfastsSummary } from "@/lib/breakfasts/queries";
-import { formatLocaleLabel, normalizeLocale } from "@/lib/breakfasts/rules";
+import {
+  formatLocaleLabel,
+  normalizeLocale,
+  partitionConsumableQueueRows,
+} from "@/lib/breakfasts/rules";
 import { recordAuditEvent } from "@/lib/governance/audit";
 
 export const dynamic = "force-dynamic";
@@ -119,13 +123,16 @@ export async function POST(request: Request) {
           si.carryForwardReason,
         ]),
       );
-      const allowedSet = new Set(
-        people.filter((p) => !p.contactSuppressed).map((p) => p.id),
+      const suppressedPersonIds = new Set(
+        people.filter((p) => p.contactSuppressed).map((p) => p.id),
+      );
+      const { consumableRows } = partitionConsumableQueueRows(
+        matchingQueue,
+        suppressedPersonIds,
       );
 
       const seen = new Set<string>();
-      for (const q of matchingQueue) {
-        if (!allowedSet.has(q.folkPersonLinkId)) continue;
+      for (const q of consumableRows) {
         if (seen.has(q.folkPersonLinkId)) continue;
         seen.add(q.folkPersonLinkId);
 
@@ -165,18 +172,20 @@ export async function POST(request: Request) {
         }
       }
 
-      await db
-        .update(schema.localeCarryForwardQueue)
-        .set({ consumedByEventId: created.id })
-        .where(
-          and(
-            isNull(schema.localeCarryForwardQueue.consumedByEventId),
-            inArray(
-              schema.localeCarryForwardQueue.id,
-              matchingQueue.map((m) => m.id),
+      if (consumableRows.length > 0) {
+        await db
+          .update(schema.localeCarryForwardQueue)
+          .set({ consumedByEventId: created.id })
+          .where(
+            and(
+              isNull(schema.localeCarryForwardQueue.consumedByEventId),
+              inArray(
+                schema.localeCarryForwardQueue.id,
+                consumableRows.map((m) => m.id),
+              ),
             ),
-          ),
-        );
+          );
+      }
     }
 
     await recordAuditEvent({

@@ -138,4 +138,50 @@ describe("message approval governance", () => {
     expect(retry.replayed).toBe(true);
     expect(retry.message.status).toBe("sent");
   });
+
+  it("allows founders to mark approved drafts as sent directly without token execution", async () => {
+    const store = createInMemoryMessageStore();
+    const service = new MessageGovernanceService(store);
+
+    const draft = await service.createDraft({
+      senderUserId: "user_tim",
+      recipientName: "Alex Smith",
+      recipientAddress: "alex@brand.co.uk",
+      channel: "email",
+      subject: "London CMO Breakfast",
+      body: "Would love to host you on 12 May.",
+    });
+
+    await expect(
+      service.markSentByFounder({
+        messageId: draft.id,
+        founderUserId: "user_tim",
+        actorType: "human",
+      }),
+    ).rejects.toBeInstanceOf(ApprovalRequiredError);
+
+    await service.approveMessage({
+      messageId: draft.id,
+      approverUserId: "user_tim",
+      actorType: "human",
+    });
+
+    await expect(
+      service.markSentByFounder({
+        messageId: draft.id,
+        founderUserId: "agent_1",
+        actorType: "agent",
+      }),
+    ).rejects.toBeInstanceOf(ForbiddenGovernanceActionError);
+
+    const marked = await service.markSentByFounder({
+      messageId: draft.id,
+      founderUserId: "user_tim",
+      actorType: "human",
+      executionNote: "Sent from Gmail",
+    });
+    expect(marked.status).toBe("sent");
+    expect(marked.executedAt).not.toBeNull();
+    expect(marked.executionNote).toBe("Sent from Gmail");
+  });
 });

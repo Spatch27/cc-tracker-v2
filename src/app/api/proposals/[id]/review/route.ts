@@ -488,6 +488,11 @@ export async function POST(
         folkClient: folkClient!,
         reviewNote: body.reviewNote ?? null,
         idempotencyKey: body.idempotencyKey,
+        applyTrackerChange: (proposal) =>
+          applyTrackerProposalMutation({
+            proposal,
+            founderUserId: founder.userId!,
+          }),
       });
 
       if (result.outcome === "applied" && result.createdFolkId) {
@@ -497,14 +502,6 @@ export async function POST(
           founderUserId: founder.userId,
         });
       }
-
-      const trackerEffect =
-        result.outcome === "applied"
-          ? await applyTrackerProposalMutation({
-              proposal: result.proposal,
-              founderUserId: founder.userId,
-            })
-          : null;
 
       await recordAuditEvent({
         actorType: "human",
@@ -520,12 +517,9 @@ export async function POST(
         metadata: result.conflicts ? { conflicts: result.conflicts } : null,
       });
 
-      return Response.json(
-        { ...result, ...(trackerEffect ? { trackerEffect } : {}) },
-        {
-          status: result.outcome === "conflict" ? 409 : 200,
-        },
-      );
+      return Response.json(result, {
+        status: result.outcome === "conflict" ? 409 : 200,
+      });
     }
 
     let approved: ChangeProposalRecord;
@@ -569,11 +563,33 @@ export async function POST(
       );
     }
 
-    const result: ApplyProposalResult = await service.applyApprovedProposal({
-      proposalId: approved.id,
-      folkClient: folkClient!,
-      idempotencyKey: body.idempotencyKey,
-    });
+    let result: ApplyProposalResult;
+    try {
+      result = await service.applyApprovedProposal({
+        proposalId: approved.id,
+        folkClient: folkClient!,
+        idempotencyKey: body.idempotencyKey,
+        applyTrackerChange: (proposal) =>
+          applyTrackerProposalMutation({
+            proposal,
+            founderUserId: founder.userId!,
+          }),
+      });
+    } catch (applyErr) {
+      const latestProposal = await store.getById(approved.id);
+      const statusCode =
+        applyErr instanceof BreakfastRuleError ? applyErr.status : 409;
+      return Response.json(
+        {
+          proposal: latestProposal ?? approved,
+          error:
+            applyErr instanceof Error
+              ? applyErr.message
+              : "Failed to apply proposal",
+        },
+        { status: statusCode },
+      );
+    }
 
     if (result.outcome === "applied" && result.createdFolkId) {
       await syncCreatedFolkPersonToTracker({
@@ -582,14 +598,6 @@ export async function POST(
         founderUserId: founder.userId,
       });
     }
-
-    const trackerEffect =
-      result.outcome === "applied"
-        ? await applyTrackerProposalMutation({
-            proposal: result.proposal,
-            founderUserId: founder.userId,
-          })
-        : null;
 
     await recordAuditEvent({
       actorType: "human",
@@ -607,12 +615,9 @@ export async function POST(
       },
     });
 
-    return Response.json(
-      { ...result, ...(trackerEffect ? { trackerEffect } : {}) },
-      {
-        status: result.outcome === "conflict" ? 409 : 200,
-      },
-    );
+    return Response.json(result, {
+      status: result.outcome === "conflict" ? 409 : 200,
+    });
   } catch (err) {
     if (err instanceof BreakfastRuleError) {
       return Response.json({ error: err.message }, { status: err.status });

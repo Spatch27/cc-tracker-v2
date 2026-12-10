@@ -356,3 +356,56 @@ export function selectAutomaticCarryForwardCandidates(params: {
 
   return drafts;
 }
+
+export function planCarryForwardDiff(params: {
+  wasInterested: boolean;
+  isNowInterested: boolean;
+  previousLocales?: readonly string[] | null;
+  nextLocales?: readonly string[] | null;
+  sourceLocale?: string | null;
+}): {
+  activeTargetLocales: string[];
+  removedNormalizedLocales: string[];
+} {
+  const prev = params.wasInterested
+    ? normalizeCarryForwardLocales(params.previousLocales, params.sourceLocale)
+    : [];
+  const next = params.isNowInterested
+    ? normalizeCarryForwardLocales(params.nextLocales, params.sourceLocale)
+    : [];
+
+  const nextNormSet = new Set(next.map((l) => normalizeLocale(l)));
+  const removedNormalizedLocales: string[] = [];
+  for (const p of prev) {
+    const norm = normalizeLocale(p);
+    if (!nextNormSet.has(norm) && !removedNormalizedLocales.includes(norm)) {
+      removedNormalizedLocales.push(norm);
+    }
+  }
+
+  return {
+    activeTargetLocales: next,
+    removedNormalizedLocales,
+  };
+}
+
+export function partitionConsumableQueueRows<
+  T extends { id: string; folkPersonLinkId: string },
+>(
+  matchingQueue: readonly T[],
+  suppressedPersonIds: ReadonlySet<string>,
+): {
+  consumableRows: T[];
+  skippedSuppressedRows: T[];
+} {
+  const consumableRows: T[] = [];
+  const skippedSuppressedRows: T[] = [];
+  for (const row of matchingQueue) {
+    if (suppressedPersonIds.has(row.folkPersonLinkId)) {
+      skippedSuppressedRows.push(row);
+    } else {
+      consumableRows.push(row);
+    }
+  }
+  return { consumableRows, skippedSuppressedRows };
+}

@@ -16,6 +16,7 @@ import {
   Link2,
   MailPlus,
   MapPin,
+  MoreHorizontal,
   Pencil,
   RefreshCw,
   Search,
@@ -296,8 +297,10 @@ export function BreakfastWorkspaceClient({
   // Manual carry-forward modal
   const [showCarryModal, setShowCarryModal] = useState(false);
 
-  // Expanded invitee drawer & relink Folk contact picker
+  // Expanded invitee drawer, row action menu & relink Folk contact picker
   const [expandedInvId, setExpandedInvId] = useState<string | null>(null);
+  const [openMenuInvId, setOpenMenuInvId] = useState<string | null>(null);
+  const [historyOpenById, setHistoryOpenById] = useState<Record<string, boolean>>({});
   const [noteEdits, setNoteEdits] = useState<
     Record<
       string,
@@ -633,33 +636,49 @@ export function BreakfastWorkspaceClient({
           kind: "warning",
           text: "Event is at guest capacity — acceptance recorded on the waitlist (never overbooks).",
         });
-      } else if (data.carryForwardAction === "carried_or_queued") {
+      } else if (data.carryForwardAction === "skipped_suppressed") {
+        setBanner({
+          kind: "warning",
+          text: "Contact is marked Do Not Contact — excluded from automatic carry-forward.",
+        });
+      } else if (
+        data.carryForwardAction === "carried_or_queued" ||
+        data.carryForwardAction === "removed" ||
+        data.carryForwardAction === "no_change"
+      ) {
         const carriedTitles =
           (data.carryForward?.carriedEvents as Array<{ title: string }> | undefined)?.map(
             (e) => e.title,
           ) ?? [];
         const queuedCities =
           (data.carryForward?.queuedLocales as string[] | undefined) ?? [];
+        const removedTitles =
+          (data.carryForward?.removedEvents as Array<{ title: string }> | undefined)?.map(
+            (e) => e.title,
+          ) ?? [];
+        const removedQueued =
+          (data.carryForward?.removedQueuedLocales as string[] | undefined) ?? [];
+
         const msgParts: string[] = [];
         if (carriedTitles.length > 0) {
           msgParts.push(`Added to next breakfast(s): ${carriedTitles.join(", ")}`);
         }
         if (queuedCities.length > 0) {
-          msgParts.push(
-            `Queued for next ${queuedCities.join(", ")} breakfast(s)`,
-          );
+          msgParts.push(`Queued for next ${queuedCities.join(", ")} breakfast(s)`);
         }
+        if (removedTitles.length > 0) {
+          msgParts.push(`Removed provisional copy from: ${removedTitles.join(", ")}`);
+        }
+        if (removedQueued.length > 0) {
+          msgParts.push(`Removed from queue: ${removedQueued.join(", ")}`);
+        }
+
         setBanner({
           kind: "info",
           text:
             msgParts.length > 0
               ? `${msgParts.join(" · ")}.`
-              : "Carry-forward preferences saved.",
-        });
-      } else if (data.carryForwardAction === "skipped_suppressed") {
-        setBanner({
-          kind: "warning",
-          text: "Contact is marked Do Not Contact — excluded from automatic carry-forward.",
+              : "No new carry-forward.",
         });
       }
 
@@ -979,52 +998,28 @@ export function BreakfastWorkspaceClient({
 
       {/* Capacity & Host-aware Strip */}
       <section className="rounded-xl border border-border bg-surface p-4 space-y-3">
-        <div className="grid grid-cols-2 sm:grid-cols-6 gap-3 text-xs">
-          <div className="rounded-lg bg-surface-elevated border border-border p-3">
-            <span className="text-muted block">Room Capacity</span>
-            <input
-              key={ws.event.totalCapacity}
-              type="number"
-              min={2}
-              max={100}
-              defaultValue={ws.event.totalCapacity}
-              onBlur={(e) => {
-                const val = Number(e.target.value);
-                if (val >= 2 && val !== ws.event.totalCapacity) {
-                  patchEvent({ totalCapacity: val });
-                }
-              }}
-              className="mt-1 w-16 rounded border border-border bg-background px-2 py-0.5 text-sm font-semibold text-foreground"
-            />
-          </div>
-          <div className="rounded-lg bg-surface-elevated border border-border p-3">
-            <span className="text-muted block">Attending Hosts</span>
-            <span className="mt-1 block text-lg font-semibold">
-              {ws.capacity.attendingHostCount}
-            </span>
-          </div>
-          <div className="rounded-lg bg-surface-elevated border border-border p-3">
-            <span className="text-muted block">Guest Places</span>
-            <span className="mt-1 block text-lg font-semibold text-accent">
-              {ws.capacity.guestCapacity}
-            </span>
-          </div>
+        <div className="grid grid-cols-3 gap-3 text-xs">
           <div className="rounded-lg bg-surface-elevated border border-border p-3">
             <span className="text-muted block">Confirmed</span>
-            <span className="mt-1 block text-lg font-semibold">
-              {ws.capacity.confirmedGuestCount}
+            <span className="mt-1 block text-lg font-semibold text-foreground">
+              {ws.capacity.confirmedGuestCount} / {ws.capacity.guestCapacity}
             </span>
           </div>
           <div className="rounded-lg bg-surface-elevated border border-border p-3">
-            <span className="text-muted block">Open Guest Seats</span>
+            <span className="text-muted block">Open seats</span>
             <span className="mt-1 block text-lg font-semibold text-success">
               {ws.capacity.availableGuestPlaces}
             </span>
           </div>
           <div className="rounded-lg bg-surface-elevated border border-border p-3">
-            <span className="text-muted block">Waitlist / Offered</span>
-            <span className="mt-1 block text-lg font-semibold">
-              {ws.capacity.waitlistedCount} / {ws.capacity.offeredPlaceCount}
+            <span className="text-muted block">Waitlist</span>
+            <span className="mt-1 block text-lg font-semibold text-foreground">
+              {ws.capacity.waitlistedCount}
+              {ws.capacity.offeredPlaceCount > 0 && (
+                <span className="text-xs font-normal text-warning ml-1.5">
+                  ({ws.capacity.offeredPlaceCount} offered)
+                </span>
+              )}
             </span>
           </div>
         </div>
@@ -1075,7 +1070,7 @@ export function BreakfastWorkspaceClient({
           [
             ["invitees", `Invitees & Waitlist (${ws.invitations.length})`],
             ["logistics", "Booking & Payments"],
-            ["preread", "Preread & Post-Event"],
+            ["preread", "Preread & Follow-up"],
           ] as const
         ).map(([key, label]) => (
           <button
@@ -1164,453 +1159,649 @@ export function BreakfastWorkspaceClient({
             })}
           </div>
 
-          {filteredInvitees.length === 0 ? (
-            <div className="rounded-xl border border-border bg-surface p-6 text-sm text-muted">
-              No invitees match this view. Click{" "}
-              <strong className="text-foreground">Add from Folk CRM</strong> to
-              link prospects directly from Folk.
-            </div>
-          ) : (
-            <div className="overflow-x-auto rounded-xl border border-border bg-surface">
-              <table className="w-full text-left text-xs border-collapse">
-                <thead className="bg-surface-elevated text-muted border-b border-border">
-                  <tr>
-                    <th className="px-4 py-2.5 font-medium min-w-[190px]">
-                      Contact
-                    </th>
-                    <th className="px-4 py-2.5 font-medium min-w-[200px] max-w-[270px]">
-                      Company &amp; Role
-                    </th>
-                    <th className="px-3 py-2.5 font-medium w-[170px]">
-                      Invite Status
-                    </th>
-                    <th className="px-3 py-2.5 font-medium w-[125px]">
-                      Attendance
-                    </th>
-                    <th className="px-3 py-2.5 font-medium w-[130px]">
-                      Chase
-                    </th>
-                    <th className="px-4 py-2.5 font-medium text-right w-[120px]">
-                      Details
-                    </th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-border">
-                  {filteredInvitees.map((inv) => {
-                    const isExpanded = expandedInvId === inv.id;
-                    const notes = noteEdits[inv.id] ?? {
-                      dietaryNotes: inv.dietaryNotes ?? "",
-                      specialRequests: inv.specialRequests ?? "",
-                      earlyDepartureNote: inv.earlyDepartureNote ?? "",
-                    };
-                    const hasSavedNotes = Boolean(
-                      inv.dietaryNotes ||
-                        inv.specialRequests ||
-                        inv.earlyDepartureNote ||
-                        inv.responseStatus === "interested_next_time",
-                    );
-                    const carry = carryEdits[inv.id] ?? {
-                      reason: inv.carryForwardReason ?? "",
-                      locales:
-                        inv.carryForwardLocales && inv.carryForwardLocales.length > 0
-                          ? inv.carryForwardLocales
-                          : [ws.event.locale],
-                      customCity: "",
-                    };
-                    const standardCities = Array.from(
-                      new Set([
-                        ws.event.locale,
-                        "London",
-                        "Bristol",
-                        "Exeter",
-                        ...carry.locales,
-                      ]),
-                    );
+          {(() => {
+            const showAttendanceColumn =
+              new Date(ws.event.eventDate) < new Date() ||
+              ws.event.status === "completed";
+            const tableColSpan = showAttendanceColumn ? 5 : 4;
 
-                    return (
-                      <Fragment key={inv.id}>
-                        <tr className="hover:bg-surface-elevated/30 transition-colors">
-                          <td className="px-4 py-3 align-top">
-                            <div className="flex items-center gap-1.5 flex-wrap">
-                              <span className="font-semibold text-foreground">
-                                {inv.person?.fullName ?? "Unknown Contact"}
-                              </span>
-                              {inv.carriedForwardFromEventId && (
-                                <span className="rounded bg-accent/15 px-1.5 py-0.5 text-[10px] font-medium text-accent">
-                                  Carried forward
-                                </span>
-                              )}
-                              {inv.waitlistStatus !== "none" && (
-                                <span className="rounded bg-warning/15 border border-warning/30 px-1.5 py-0.5 text-[10px] font-mono text-warning">
-                                  {inv.waitlistStatus === "offered_place"
-                                    ? "offered place"
-                                    : inv.waitlistStatus === "confirmed_replacement"
-                                      ? "replacement"
-                                      : "waitlisted"}
-                                </span>
-                              )}
-                              {inv.person?.contactSuppressed && (
-                                <span className="rounded bg-danger/15 px-1.5 py-0.5 text-[10px] font-medium text-danger">
-                                  DNC
-                                </span>
-                              )}
-                            </div>
-                            <p className="text-[11px] text-muted mt-0.5 truncate max-w-[230px]">
-                              {inv.person?.email ? (
-                                inv.person.email
-                              ) : (
-                                <>
-                                  No email in Folk ·{" "}
-                                  <button
-                                    type="button"
-                                    onClick={() => openRelinkPicker(inv)}
-                                    className="text-accent hover:underline"
-                                  >
-                                    Fix Folk link
-                                  </button>
-                                </>
-                              )}
-                            </p>
-                            {inv.responseStatus === "interested_next_time" && (
-                              <p className="text-[11px] text-warning mt-0.5 truncate max-w-[240px]">
-                                Next time:{" "}
-                                {(inv.carryForwardLocales?.length
-                                  ? inv.carryForwardLocales
-                                  : [ws.event.locale]
-                                ).join(", ")}
-                                {inv.carryForwardReason
-                                  ? ` — ${inv.carryForwardReason}`
-                                  : ""}
-                              </p>
-                            )}
-                          </td>
+            return filteredInvitees.length === 0 ? (
+              <div className="rounded-xl border border-border bg-surface p-6 text-sm text-muted">
+                No invitees match this view. Click{" "}
+                <strong className="text-foreground">Add from Folk CRM</strong> to
+                link prospects directly from Folk.
+              </div>
+            ) : (
+              <div className="overflow-x-auto md:overflow-visible rounded-xl border border-border bg-surface">
+                <table className="w-full text-left text-xs border-collapse">
+                  <thead className="bg-surface-elevated text-muted border-b border-border">
+                    <tr>
+                      <th className="px-4 py-2.5 font-medium min-w-[240px]">
+                        Contact
+                      </th>
+                      <th className="px-3 py-2.5 font-medium w-[180px]">
+                        Invite Status
+                      </th>
+                      {showAttendanceColumn && (
+                        <th className="px-3 py-2.5 font-medium w-[130px]">
+                          Attendance
+                        </th>
+                      )}
+                      <th className="px-3 py-2.5 font-medium w-[135px]">
+                        Chase
+                      </th>
+                      <th className="px-4 py-2.5 font-medium text-right w-[90px]">
+                        <span className="sr-only">Actions</span>
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-border">
+                    {filteredInvitees.map((inv) => {
+                      const isExpanded = expandedInvId === inv.id;
+                      const isMenuOpen = openMenuInvId === inv.id;
+                      const isHistoryOpen = Boolean(historyOpenById[inv.id]);
+                      const notes = noteEdits[inv.id] ?? {
+                        dietaryNotes: inv.dietaryNotes ?? "",
+                        specialRequests: inv.specialRequests ?? "",
+                        earlyDepartureNote: inv.earlyDepartureNote ?? "",
+                      };
+                      const hasSavedNotes = Boolean(
+                        inv.dietaryNotes ||
+                          inv.specialRequests ||
+                          inv.earlyDepartureNote,
+                      );
+                      const carry = carryEdits[inv.id] ?? {
+                        reason: inv.carryForwardReason ?? "",
+                        locales:
+                          inv.carryForwardLocales &&
+                          inv.carryForwardLocales.length > 0
+                            ? inv.carryForwardLocales
+                            : [ws.event.locale],
+                        customCity: "",
+                      };
+                      const standardCities = Array.from(
+                        new Set([
+                          ws.event.locale,
+                          "London",
+                          "Bristol",
+                          "Exeter",
+                          ...carry.locales,
+                        ]),
+                      );
 
-                          <td className="px-4 py-3 align-top max-w-[270px]">
-                            {inv.person?.companyName || inv.person?.jobTitle ? (
-                              <div className="space-y-0.5">
-                                <p
-                                  title={inv.person.companyName ?? undefined}
-                                  className="font-medium text-foreground truncate"
+                      return (
+                        <Fragment key={inv.id}>
+                          <tr className="hover:bg-surface-elevated/30 transition-colors">
+                            <td className="px-4 py-3 align-top">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setExpandedInvId(isExpanded ? null : inv.id)
+                                  }
+                                  className="font-semibold text-foreground hover:text-accent text-left inline-flex items-center gap-1.5"
                                 >
-                                  {inv.person.companyName ?? "—"}
-                                </p>
-                                <p
-                                  title={inv.person.jobTitle ?? undefined}
-                                  className="text-[11px] text-muted truncate"
-                                >
-                                  {inv.person.jobTitle ?? ""}
-                                </p>
+                                  <span>
+                                    {inv.person?.fullName ?? "Unknown Contact"}
+                                  </span>
+                                  {hasSavedNotes && (
+                                    <span
+                                      title="Has saved note"
+                                      className="h-1.5 w-1.5 rounded-full bg-accent shrink-0"
+                                    />
+                                  )}
+                                </button>
+                                {inv.carriedForwardFromEventId && (
+                                  <span className="rounded bg-accent/15 px-1.5 py-0.5 text-[10px] font-medium text-accent">
+                                    Carried forward
+                                  </span>
+                                )}
+                                {inv.waitlistStatus !== "none" && (
+                                  <span className="rounded bg-warning/15 border border-warning/30 px-1.5 py-0.5 text-[10px] font-mono text-warning">
+                                    {inv.waitlistStatus === "offered_place"
+                                      ? "offered place"
+                                      : inv.waitlistStatus ===
+                                          "confirmed_replacement"
+                                        ? "replacement"
+                                        : "waitlisted"}
+                                  </span>
+                                )}
+                                {inv.person?.contactSuppressed && (
+                                  <span className="rounded bg-danger/15 px-1.5 py-0.5 text-[10px] font-medium text-danger">
+                                    DNC
+                                  </span>
+                                )}
+                                {inv.waitlistStatus === "waitlisted" &&
+                                  ws.capacity.availableGuestPlaces > 0 && (
+                                    <button
+                                      type="button"
+                                      disabled={busy}
+                                      onClick={() =>
+                                        patchInvitee(inv.id, {
+                                          waitlistAction: "offer_place",
+                                        })
+                                      }
+                                      className="rounded bg-warning px-2 py-0.5 text-[10px] font-semibold text-black"
+                                    >
+                                      Offer Place
+                                    </button>
+                                  )}
+                                {inv.waitlistStatus === "offered_place" &&
+                                  ws.capacity.availableGuestPlaces > 0 && (
+                                    <button
+                                      type="button"
+                                      disabled={busy}
+                                      onClick={() =>
+                                        patchInvitee(inv.id, {
+                                          waitlistAction: "confirm_replacement",
+                                        })
+                                      }
+                                      className="rounded bg-success px-2 py-0.5 text-[10px] font-semibold text-black"
+                                    >
+                                      Confirm
+                                    </button>
+                                  )}
                               </div>
-                            ) : (
-                              <span className="text-muted">—</span>
-                            )}
-                          </td>
 
-                          <td className="px-3 py-3 align-top">
-                            <select
-                              aria-label="Invite status"
-                              disabled={busy}
-                              value={inv.responseStatus}
-                              onChange={(e) => {
-                                const nextVal = e.target.value;
-                                if (nextVal === "interested_next_time") {
-                                  setExpandedInvId(inv.id);
-                                  patchInvitee(inv.id, {
-                                    responseStatus: nextVal,
-                                    carryForwardLocales:
-                                      inv.carryForwardLocales &&
-                                      inv.carryForwardLocales.length > 0
-                                        ? inv.carryForwardLocales
-                                        : [ws.event.locale],
-                                  });
-                                } else {
-                                  patchInvitee(inv.id, {
-                                    responseStatus: nextVal,
-                                  });
-                                }
-                              }}
-                              className={`w-full rounded-lg border bg-surface-elevated px-2.5 py-1.5 text-xs font-medium ${responseSelectTone(inv.responseStatus)}`}
-                            >
-                              {(
-                                Object.entries(RESPONSE_LABELS) as Array<
-                                  [SerializedInvitee["responseStatus"], string]
-                                >
-                              ).map(([val, lbl]) => (
-                                <option key={val} value={val}>
-                                  {lbl}
-                                </option>
-                              ))}
-                            </select>
-                          </td>
+                              {(inv.person?.companyName ||
+                                inv.person?.jobTitle) && (
+                                <p className="text-[11px] text-foreground/80 mt-0.5 truncate max-w-[360px]">
+                                  {[
+                                    inv.person.companyName,
+                                    inv.person.jobTitle,
+                                  ]
+                                    .filter(Boolean)
+                                    .join(" · ")}
+                                </p>
+                              )}
 
-                          <td className="px-3 py-3 align-top">
-                            <select
-                              aria-label="Attendance outcome"
-                              disabled={busy}
-                              value={inv.attendanceOutcome}
-                              onChange={(e) =>
-                                patchInvitee(inv.id, {
-                                  attendanceOutcome: e.target.value,
-                                })
-                              }
-                              className="w-full rounded-lg border border-border bg-surface-elevated px-2.5 py-1.5 text-xs text-foreground"
-                            >
-                              {(
-                                Object.entries(ATTENDANCE_LABELS) as Array<
-                                  [SerializedInvitee["attendanceOutcome"], string]
-                                >
-                              ).map(([val, lbl]) => (
-                                <option key={val} value={val}>
-                                  {lbl}
-                                </option>
-                              ))}
-                            </select>
-                          </td>
-
-                          <td className="px-3 py-3 align-top">
-                            <select
-                              aria-label="Chase status"
-                              disabled={busy}
-                              value={inv.chaseStatus}
-                              onChange={(e) =>
-                                patchInvitee(inv.id, {
-                                  chaseStatus: e.target.value,
-                                })
-                              }
-                              className="w-full rounded-lg border border-border bg-surface-elevated px-2.5 py-1.5 text-xs text-foreground"
-                            >
-                              {Object.entries(CHASE_LABELS).map(([val, lbl]) => (
-                                <option key={val} value={val}>
-                                  {lbl}
-                                </option>
-                              ))}
-                            </select>
-                          </td>
-
-                          <td className="px-4 py-3 align-top text-right whitespace-nowrap">
-                            <div className="inline-flex items-center gap-1.5 justify-end">
-                              {inv.waitlistStatus === "waitlisted" &&
-                                ws.capacity.availableGuestPlaces > 0 && (
-                                  <button
-                                    type="button"
-                                    disabled={busy}
-                                    onClick={() =>
-                                      patchInvitee(inv.id, {
-                                        waitlistAction: "offer_place",
-                                      })
-                                    }
-                                    className="rounded-lg bg-warning px-2.5 py-1 text-[11px] font-semibold text-black"
-                                  >
-                                    Offer Place
-                                  </button>
-                                )}
-
-                              {inv.waitlistStatus === "offered_place" &&
-                                ws.capacity.availableGuestPlaces > 0 && (
-                                  <button
-                                    type="button"
-                                    disabled={busy}
-                                    onClick={() =>
-                                      patchInvitee(inv.id, {
-                                        waitlistAction: "confirm_replacement",
-                                      })
-                                    }
-                                    className="rounded-lg bg-success px-2.5 py-1 text-[11px] font-semibold text-black"
-                                  >
-                                    Confirm
-                                  </button>
-                                )}
-
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setExpandedInvId(isExpanded ? null : inv.id)
-                                }
-                                className="inline-flex items-center gap-1 rounded-lg border border-border bg-surface-elevated px-2.5 py-1.5 text-xs text-muted hover:text-foreground"
-                              >
-                                {hasSavedNotes && (
-                                  <span className="h-1.5 w-1.5 rounded-full bg-accent" />
-                                )}
-                                <span>Notes</span>
-                                {isExpanded ? (
-                                  <ChevronUp className="h-3.5 w-3.5" />
+                              <p className="text-[11px] text-muted mt-0.5 truncate max-w-[320px]">
+                                {inv.person?.email ? (
+                                  inv.person.email
                                 ) : (
-                                  <ChevronDown className="h-3.5 w-3.5" />
+                                  <>
+                                    No email in Folk ·{" "}
+                                    <button
+                                      type="button"
+                                      onClick={() => openRelinkPicker(inv)}
+                                      className="text-accent hover:underline"
+                                    >
+                                      Fix Folk link
+                                    </button>
+                                  </>
                                 )}
-                              </button>
-                            </div>
-                          </td>
-                        </tr>
+                              </p>
 
-                        {isExpanded && (
-                          <tr className="bg-surface-elevated/40">
-                            <td colSpan={6} className="px-4 py-4 space-y-4">
                               {inv.responseStatus === "interested_next_time" && (
-                                <div className="rounded-lg border border-warning/30 bg-warning/5 p-3.5 space-y-3">
-                                  <div className="flex flex-wrap items-center justify-between gap-2">
-                                    <p className="text-xs font-semibold text-foreground">
-                                      Carry-Forward Preferences (Interested – next time)
-                                    </p>
-                                    <span className="text-[11px] text-muted">
-                                      Carries forward as &ldquo;Not invited yet&rdquo; in each selected city
-                                    </span>
-                                  </div>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setExpandedInvId(isExpanded ? null : inv.id)
+                                  }
+                                  className="mt-1 inline-flex items-center rounded-full border border-warning/30 bg-warning/10 px-2 py-0.5 text-[10px] text-warning hover:bg-warning/15 max-w-[360px] truncate"
+                                >
+                                  {(inv.carryForwardLocales?.length
+                                    ? inv.carryForwardLocales
+                                    : [ws.event.locale]
+                                  ).join(" + ")}
+                                  {inv.carryForwardReason
+                                    ? ` · ${inv.carryForwardReason}`
+                                    : ""}
+                                </button>
+                              )}
+                            </td>
 
-                                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                                    <div className="space-y-1">
-                                      <label className="text-[11px] text-muted block">
-                                        Reason / Context (optional)
-                                      </label>
-                                      <input
-                                        type="text"
-                                        value={carry.reason}
-                                        onChange={(e) =>
-                                          setCarryEdits((prev) => ({
-                                            ...prev,
-                                            [inv.id]: {
-                                              ...carry,
-                                              reason: e.target.value,
-                                            },
-                                          }))
-                                        }
-                                        placeholder="e.g. no travel budget, away that week"
-                                        className="w-full rounded-lg border border-border bg-surface px-2.5 py-1.5 text-xs"
-                                      />
+                            <td className="px-3 py-3 align-top">
+                              <select
+                                aria-label="Invite status"
+                                disabled={busy}
+                                value={inv.responseStatus}
+                                onChange={(e) => {
+                                  const nextVal = e.target.value;
+                                  if (nextVal === "interested_next_time") {
+                                    patchInvitee(inv.id, {
+                                      responseStatus: nextVal,
+                                      carryForwardLocales:
+                                        inv.carryForwardLocales &&
+                                        inv.carryForwardLocales.length > 0
+                                          ? inv.carryForwardLocales
+                                          : [ws.event.locale],
+                                    });
+                                  } else {
+                                    patchInvitee(inv.id, {
+                                      responseStatus: nextVal,
+                                    });
+                                  }
+                                }}
+                                className={`w-full rounded-lg border bg-surface-elevated px-2.5 py-1.5 text-xs font-medium ${responseSelectTone(inv.responseStatus)}`}
+                              >
+                                {(
+                                  Object.entries(RESPONSE_LABELS) as Array<
+                                    [
+                                      SerializedInvitee["responseStatus"],
+                                      string,
+                                    ]
+                                  >
+                                ).map(([val, lbl]) => (
+                                  <option key={val} value={val}>
+                                    {lbl}
+                                  </option>
+                                ))}
+                              </select>
+                            </td>
+
+                            {showAttendanceColumn && (
+                              <td className="px-3 py-3 align-top">
+                                <select
+                                  aria-label="Attendance outcome"
+                                  disabled={busy}
+                                  value={inv.attendanceOutcome}
+                                  onChange={(e) =>
+                                    patchInvitee(inv.id, {
+                                      attendanceOutcome: e.target.value,
+                                    })
+                                  }
+                                  className="w-full rounded-lg border border-border bg-surface-elevated px-2.5 py-1.5 text-xs text-foreground"
+                                >
+                                  {(
+                                    Object.entries(ATTENDANCE_LABELS) as Array<
+                                      [
+                                        SerializedInvitee["attendanceOutcome"],
+                                        string,
+                                      ]
+                                    >
+                                  ).map(([val, lbl]) => (
+                                    <option key={val} value={val}>
+                                      {lbl}
+                                    </option>
+                                  ))}
+                                </select>
+                              </td>
+                            )}
+
+                            <td className="px-3 py-3 align-top">
+                              <select
+                                aria-label="Chase status"
+                                disabled={busy}
+                                value={inv.chaseStatus}
+                                onChange={(e) =>
+                                  patchInvitee(inv.id, {
+                                    chaseStatus: e.target.value,
+                                  })
+                                }
+                                className="w-full rounded-lg border border-border bg-surface-elevated px-2.5 py-1.5 text-xs text-foreground"
+                              >
+                                {Object.entries(CHASE_LABELS).map(
+                                  ([val, lbl]) => (
+                                    <option key={val} value={val}>
+                                      {lbl}
+                                    </option>
+                                  ),
+                                )}
+                              </select>
+                            </td>
+
+                            <td className="px-4 py-3 align-top text-right whitespace-nowrap">
+                              <div className="relative inline-flex items-center gap-1 justify-end">
+                                {!showAttendanceColumn && (
+                                  <button
+                                    type="button"
+                                    disabled={busy}
+                                    title="Draft invite"
+                                    aria-label="Draft invite"
+                                    onClick={() => draftApprovalMessage(inv)}
+                                    className="inline-flex items-center justify-center rounded-lg border border-border bg-surface-elevated p-1.5 text-accent hover:border-accent/60"
+                                  >
+                                    <MailPlus className="h-3.5 w-3.5" />
+                                  </button>
+                                )}
+
+                                <button
+                                  type="button"
+                                  aria-label="Row actions"
+                                  onClick={() =>
+                                    setOpenMenuInvId(isMenuOpen ? null : inv.id)
+                                  }
+                                  className="inline-flex items-center justify-center rounded-lg border border-border bg-surface-elevated p-1.5 text-muted hover:text-foreground"
+                                >
+                                  <MoreHorizontal className="h-3.5 w-3.5" />
+                                </button>
+
+                                {isMenuOpen && (
+                                  <>
+                                    <div
+                                      className="fixed inset-0 z-20"
+                                      onClick={() => setOpenMenuInvId(null)}
+                                    />
+                                    <div className="absolute right-0 top-8 z-30 w-48 rounded-xl border border-border bg-surface-elevated p-1.5 shadow-xl text-left text-xs space-y-0.5">
+                                      <button
+                                        type="button"
+                                        disabled={busy}
+                                        onClick={() => {
+                                          setOpenMenuInvId(null);
+                                          draftApprovalMessage(inv);
+                                        }}
+                                        className="w-full flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-foreground hover:bg-surface"
+                                      >
+                                        <MailPlus className="h-3.5 w-3.5 text-accent" />
+                                        Draft invite
+                                      </button>
+                                      <button
+                                        type="button"
+                                        disabled={busy}
+                                        onClick={() => {
+                                          setOpenMenuInvId(null);
+                                          setExpandedInvId(inv.id);
+                                          if (
+                                            inv.responseStatus !==
+                                            "interested_next_time"
+                                          ) {
+                                            void patchInvitee(inv.id, {
+                                              responseStatus:
+                                                "interested_next_time",
+                                              carryForwardLocales:
+                                                inv.carryForwardLocales &&
+                                                inv.carryForwardLocales.length >
+                                                  0
+                                                  ? inv.carryForwardLocales
+                                                  : [ws.event.locale],
+                                            });
+                                          }
+                                        }}
+                                        className="w-full flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-foreground hover:bg-surface"
+                                      >
+                                        <CalendarDays className="h-3.5 w-3.5 text-warning" />
+                                        Carry forward
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setOpenMenuInvId(null);
+                                          setExpandedInvId(inv.id);
+                                        }}
+                                        className="w-full flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-foreground hover:bg-surface"
+                                      >
+                                        <Pencil className="h-3.5 w-3.5 text-muted" />
+                                        {hasSavedNotes ? "Edit note" : "Add note"}
+                                      </button>
+                                      <button
+                                        type="button"
+                                        disabled={busy}
+                                        onClick={() => {
+                                          setOpenMenuInvId(null);
+                                          void patchInvitee(inv.id, {
+                                            syncFromFolk: true,
+                                          });
+                                        }}
+                                        className="w-full flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-foreground hover:bg-surface"
+                                      >
+                                        <RefreshCw className="h-3.5 w-3.5 text-accent" />
+                                        Refresh from Folk
+                                      </button>
+                                      <button
+                                        type="button"
+                                        disabled={busy}
+                                        onClick={() => {
+                                          setOpenMenuInvId(null);
+                                          void openRelinkPicker(inv);
+                                        }}
+                                        className="w-full flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-foreground hover:bg-surface"
+                                      >
+                                        <Link2 className="h-3.5 w-3.5 text-accent" />
+                                        Change Folk link
+                                      </button>
+                                      <div className="my-1 border-t border-border" />
+                                      <button
+                                        type="button"
+                                        disabled={busy}
+                                        onClick={() => {
+                                          setOpenMenuInvId(null);
+                                          void patchInvitee(inv.id, {
+                                            contactSuppressed:
+                                              !inv.person?.contactSuppressed,
+                                          });
+                                        }}
+                                        className="w-full flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-danger hover:bg-danger/10"
+                                      >
+                                        {inv.person?.contactSuppressed
+                                          ? "Remove Do Not Contact"
+                                          : "Mark Do Not Contact"}
+                                      </button>
+                                      <button
+                                        type="button"
+                                        disabled={busy}
+                                        onClick={() => {
+                                          setOpenMenuInvId(null);
+                                          void removeInvitee(inv);
+                                        }}
+                                        className="w-full flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-danger hover:bg-danger/10"
+                                      >
+                                        <Trash2 className="h-3.5 w-3.5" />
+                                        Remove from event
+                                      </button>
+                                    </div>
+                                  </>
+                                )}
+                              </div>
+                            </td>
+                          </tr>
+
+                          {isExpanded && (
+                            <tr className="bg-surface-elevated/40">
+                              <td
+                                colSpan={tableColSpan}
+                                className="px-4 py-4 space-y-4"
+                              >
+                                {!showAttendanceColumn && (
+                                  <div className="flex items-center gap-2 text-xs">
+                                    <span className="text-muted">
+                                      Attendance:
+                                    </span>
+                                    <select
+                                      aria-label="Attendance outcome"
+                                      disabled={busy}
+                                      value={inv.attendanceOutcome}
+                                      onChange={(e) =>
+                                        patchInvitee(inv.id, {
+                                          attendanceOutcome: e.target.value,
+                                        })
+                                      }
+                                      className="rounded-lg border border-border bg-surface px-2.5 py-1 text-xs text-foreground"
+                                    >
+                                      {(
+                                        Object.entries(
+                                          ATTENDANCE_LABELS,
+                                        ) as Array<
+                                          [
+                                            SerializedInvitee["attendanceOutcome"],
+                                            string,
+                                          ]
+                                        >
+                                      ).map(([val, lbl]) => (
+                                        <option key={val} value={val}>
+                                          {lbl}
+                                        </option>
+                                      ))}
+                                    </select>
+                                  </div>
+                                )}
+
+                                {/* Part (a): Carry-forward (only if status = interested_next_time) */}
+                                {inv.responseStatus ===
+                                  "interested_next_time" && (
+                                  <div className="rounded-lg border border-warning/30 bg-warning/5 p-3.5 space-y-3">
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                      <p className="text-xs font-semibold text-foreground">
+                                        Carry-forward
+                                      </p>
+                                      <span className="text-[11px] text-muted">
+                                        Auto-saves changes
+                                      </span>
                                     </div>
 
-                                    <div className="space-y-1">
-                                      <label className="text-[11px] text-muted block">
-                                        Target Cities
-                                      </label>
-                                      <div className="flex flex-wrap items-center gap-1.5">
-                                        {standardCities.map((city) => {
-                                          const checked = carry.locales.some(
-                                            (l) =>
-                                              l.trim().toLowerCase() ===
-                                              city.trim().toLowerCase(),
-                                          );
-                                          return (
+                                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                                      <div className="space-y-1">
+                                        <label className="text-[11px] text-muted block">
+                                          Reason (optional)
+                                        </label>
+                                        <input
+                                          type="text"
+                                          value={carry.reason}
+                                          onChange={(e) =>
+                                            setCarryEdits((prev) => ({
+                                              ...prev,
+                                              [inv.id]: {
+                                                ...carry,
+                                                reason: e.target.value,
+                                              },
+                                            }))
+                                          }
+                                          onBlur={() => {
+                                            const trimmed = carry.reason.trim();
+                                            const saved = (
+                                              inv.carryForwardReason ?? ""
+                                            ).trim();
+                                            if (trimmed !== saved) {
+                                              void patchInvitee(inv.id, {
+                                                carryForwardReason:
+                                                  trimmed || null,
+                                              });
+                                            }
+                                          }}
+                                          placeholder="e.g. no travel budget, away that week"
+                                          className="w-full rounded-lg border border-border bg-surface px-2.5 py-1.5 text-xs"
+                                        />
+                                      </div>
+
+                                      <div className="space-y-1">
+                                        <label className="text-[11px] text-muted block">
+                                          Target Cities
+                                        </label>
+                                        <div className="flex flex-wrap items-center gap-1.5">
+                                          {standardCities.map((city) => {
+                                            const checked = carry.locales.some(
+                                              (l) =>
+                                                l.trim().toLowerCase() ===
+                                                city.trim().toLowerCase(),
+                                            );
+                                            return (
+                                              <button
+                                                key={city}
+                                                type="button"
+                                                disabled={busy}
+                                                onClick={() => {
+                                                  const nextLocales = checked
+                                                    ? carry.locales.filter(
+                                                        (l) =>
+                                                          l
+                                                            .trim()
+                                                            .toLowerCase() !==
+                                                          city
+                                                            .trim()
+                                                            .toLowerCase(),
+                                                      )
+                                                    : [...carry.locales, city];
+                                                  const safeLocales =
+                                                    nextLocales.length > 0
+                                                      ? nextLocales
+                                                      : [ws.event.locale];
+                                                  setCarryEdits((prev) => ({
+                                                    ...prev,
+                                                    [inv.id]: {
+                                                      ...carry,
+                                                      locales: safeLocales,
+                                                    },
+                                                  }));
+                                                  void patchInvitee(inv.id, {
+                                                    carryForwardLocales:
+                                                      safeLocales,
+                                                  });
+                                                }}
+                                                className={`rounded-full border px-2.5 py-1 text-[11px] transition-colors ${
+                                                  checked
+                                                    ? "border-accent bg-accent/20 text-accent font-medium"
+                                                    : "border-border bg-surface text-muted hover:text-foreground"
+                                                }`}
+                                              >
+                                                {city}
+                                              </button>
+                                            );
+                                          })}
+                                          <div className="inline-flex items-center gap-1">
+                                            <input
+                                              type="text"
+                                              value={carry.customCity}
+                                              onChange={(e) =>
+                                                setCarryEdits((prev) => ({
+                                                  ...prev,
+                                                  [inv.id]: {
+                                                    ...carry,
+                                                    customCity: e.target.value,
+                                                  },
+                                                }))
+                                              }
+                                              placeholder="Other city..."
+                                              className="w-24 rounded-lg border border-border bg-surface px-2 py-1 text-[11px]"
+                                            />
                                             <button
-                                              key={city}
                                               type="button"
+                                              disabled={busy}
                                               onClick={() => {
-                                                const nextLocales = checked
-                                                  ? carry.locales.filter(
-                                                      (l) =>
-                                                        l.trim().toLowerCase() !==
-                                                        city.trim().toLowerCase(),
-                                                    )
-                                                  : [...carry.locales, city];
+                                                const extra =
+                                                  carry.customCity.trim();
+                                                if (!extra) return;
+                                                const exists =
+                                                  carry.locales.some(
+                                                    (l) =>
+                                                      l.trim().toLowerCase() ===
+                                                      extra.toLowerCase(),
+                                                  );
+                                                const nextLocales = exists
+                                                  ? carry.locales
+                                                  : [...carry.locales, extra];
                                                 setCarryEdits((prev) => ({
                                                   ...prev,
                                                   [inv.id]: {
                                                     ...carry,
                                                     locales: nextLocales,
+                                                    customCity: "",
                                                   },
                                                 }));
+                                                if (!exists) {
+                                                  void patchInvitee(inv.id, {
+                                                    carryForwardLocales:
+                                                      nextLocales,
+                                                  });
+                                                }
                                               }}
-                                              className={`rounded-full border px-2.5 py-1 text-[11px] transition-colors ${
-                                                checked
-                                                  ? "border-accent bg-accent/20 text-accent font-medium"
-                                                  : "border-border bg-surface text-muted hover:text-foreground"
-                                              }`}
+                                              className="rounded-lg border border-border px-2 py-1 text-[11px] text-muted hover:text-foreground"
                                             >
-                                              {city}
+                                              Add
                                             </button>
-                                          );
-                                        })}
-                                        <div className="inline-flex items-center gap-1">
-                                          <input
-                                            type="text"
-                                            value={carry.customCity}
-                                            onChange={(e) =>
-                                              setCarryEdits((prev) => ({
-                                                ...prev,
-                                                [inv.id]: {
-                                                  ...carry,
-                                                  customCity: e.target.value,
-                                                },
-                                              }))
-                                            }
-                                            placeholder="Other city..."
-                                            className="w-24 rounded-lg border border-border bg-surface px-2 py-1 text-[11px]"
-                                          />
-                                          <button
-                                            type="button"
-                                            onClick={() => {
-                                              const extra = carry.customCity.trim();
-                                              if (!extra) return;
-                                              const exists = carry.locales.some(
-                                                (l) =>
-                                                  l.trim().toLowerCase() ===
-                                                  extra.toLowerCase(),
-                                              );
-                                              setCarryEdits((prev) => ({
-                                                ...prev,
-                                                [inv.id]: {
-                                                  ...carry,
-                                                  locales: exists
-                                                    ? carry.locales
-                                                    : [...carry.locales, extra],
-                                                  customCity: "",
-                                                },
-                                              }));
-                                            }}
-                                            className="rounded-lg border border-border px-2 py-1 text-[11px] text-muted hover:text-foreground"
-                                          >
-                                            Add
-                                          </button>
+                                          </div>
                                         </div>
                                       </div>
                                     </div>
                                   </div>
+                                )}
 
-                                  <button
-                                    type="button"
-                                    disabled={busy}
-                                    onClick={() =>
-                                      patchInvitee(inv.id, {
-                                        carryForwardReason: carry.reason || null,
-                                        carryForwardLocales:
-                                          carry.locales.length > 0
-                                            ? carry.locales
-                                            : [ws.event.locale],
-                                      })
-                                    }
-                                    className="rounded-lg bg-accent px-3 py-1.5 text-xs font-semibold text-accent-foreground"
-                                  >
-                                    Save Carry-Forward Cities &amp; Reason
-                                  </button>
-                                </div>
-                              )}
-
-                              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                                <div className="space-y-1">
-                                  <label className="text-[11px] text-muted block">
-                                    Dietary Requirements (event-only)
-                                  </label>
-                                  <input
-                                    type="text"
-                                    value={notes.dietaryNotes}
-                                    onChange={(e) =>
-                                      setNoteEdits((prev) => ({
-                                        ...prev,
-                                        [inv.id]: {
-                                          ...notes,
-                                          dietaryNotes: e.target.value,
-                                        },
-                                      }))
-                                    }
-                                    placeholder="e.g. Vegetarian"
-                                    className="w-full rounded-lg border border-border bg-surface px-2.5 py-1.5 text-xs"
-                                  />
-                                </div>
-                                <div className="space-y-1">
-                                  <label className="text-[11px] text-muted block">
-                                    Special Requests (event-only)
-                                  </label>
-                                  <input
-                                    type="text"
+                                {/* Part (b): Single Note box + optional Event-day details collapsed */}
+                                <div className="space-y-2.5">
+                                  <div className="flex items-center justify-between">
+                                    <label className="text-[11px] font-medium text-foreground">
+                                      Note
+                                    </label>
+                                    <button
+                                      type="button"
+                                      disabled={busy}
+                                      onClick={() => patchInvitee(inv.id, notes)}
+                                      className="rounded-lg border border-border bg-surface px-2.5 py-1 text-[11px] font-medium text-foreground hover:border-accent/50"
+                                    >
+                                      Save Note
+                                    </button>
+                                  </div>
+                                  <textarea
+                                    rows={2}
                                     value={notes.specialRequests}
                                     onChange={(e) =>
                                       setNoteEdits((prev) => ({
@@ -1621,255 +1812,284 @@ export function BreakfastWorkspaceClient({
                                         },
                                       }))
                                     }
-                                    placeholder="e.g. Quiet seat"
+                                    onBlur={() => {
+                                      if (
+                                        notes.specialRequests !==
+                                        (inv.specialRequests ?? "")
+                                      ) {
+                                        void patchInvitee(inv.id, notes);
+                                      }
+                                    }}
+                                    placeholder="Add a note for this invitee (event-only)..."
                                     className="w-full rounded-lg border border-border bg-surface px-2.5 py-1.5 text-xs"
                                   />
-                                </div>
-                                <div className="space-y-1">
-                                  <label className="text-[11px] text-muted block">
-                                    Timing / Early Departure (event-only)
-                                  </label>
-                                  <input
-                                    type="text"
-                                    value={notes.earlyDepartureNote}
-                                    onChange={(e) =>
-                                      setNoteEdits((prev) => ({
-                                        ...prev,
-                                        [inv.id]: {
-                                          ...notes,
-                                          earlyDepartureNote: e.target.value,
-                                        },
-                                      }))
-                                    }
-                                    placeholder="e.g. Leaves 9:15am"
-                                    className="w-full rounded-lg border border-border bg-surface px-2.5 py-1.5 text-xs"
-                                  />
-                                </div>
-                              </div>
 
-                              <div className="flex flex-wrap items-center justify-between gap-2">
-                                <div className="flex flex-wrap gap-2">
-                                  <button
-                                    type="button"
-                                    disabled={busy}
-                                    onClick={() => patchInvitee(inv.id, notes)}
-                                    className="rounded-lg bg-accent px-3 py-1.5 text-xs font-semibold text-accent-foreground"
-                                  >
-                                    Save Event Notes
-                                  </button>
-                                  <button
-                                    type="button"
-                                    disabled={busy}
-                                    onClick={() => draftApprovalMessage(inv)}
-                                    className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface px-3 py-1.5 text-xs hover:border-accent/50"
-                                  >
-                                    <MailPlus className="h-3.5 w-3.5 text-accent" />
-                                    Queue Message Draft for Approval
-                                  </button>
-                                  <button
-                                    type="button"
-                                    disabled={busy}
-                                    onClick={() =>
-                                      patchInvitee(inv.id, { syncFromFolk: true })
-                                    }
-                                    className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface px-3 py-1.5 text-xs hover:border-accent/50"
-                                  >
-                                    <RefreshCw className="h-3.5 w-3.5 text-accent" />
-                                    Refresh from Folk
-                                  </button>
-                                  <button
-                                    type="button"
-                                    disabled={busy}
-                                    onClick={() => openRelinkPicker(inv)}
-                                    className="inline-flex items-center gap-1.5 rounded-lg border border-accent/40 bg-accent/10 px-3 py-1.5 text-xs font-medium text-accent hover:bg-accent/20"
-                                  >
-                                    <Link2 className="h-3.5 w-3.5" />
-                                    Change Linked Folk Record
-                                  </button>
-                                </div>
-
-                                <div className="flex flex-wrap gap-2">
-                                  <button
-                                    type="button"
-                                    disabled={busy}
-                                    onClick={() =>
-                                      patchInvitee(inv.id, {
-                                        contactSuppressed:
-                                          !inv.person?.contactSuppressed,
-                                      })
-                                    }
-                                    className="rounded-lg border border-danger/40 px-3 py-1.5 text-xs text-danger hover:bg-danger/10"
-                                  >
-                                    {inv.person?.contactSuppressed
-                                      ? "Remove Do Not Contact Flag"
-                                      : "Mark Do Not Contact"}
-                                  </button>
-                                  <button
-                                    type="button"
-                                    disabled={busy}
-                                    onClick={() => removeInvitee(inv)}
-                                    className="inline-flex items-center gap-1.5 rounded-lg border border-danger/40 bg-danger/10 px-3 py-1.5 text-xs text-danger hover:bg-danger/20"
-                                  >
-                                    <Trash2 className="h-3.5 w-3.5" />
-                                    Remove from Event
-                                  </button>
-                                </div>
-                              </div>
-
-                              {relinkingInvId === inv.id && (
-                                <div className="rounded-lg border border-accent/40 bg-surface p-3.5 space-y-3">
-                                  <div className="flex items-center justify-between gap-2">
-                                    <p className="text-xs font-semibold text-foreground">
-                                      Pick the Right Folk CRM Record for{" "}
-                                      {inv.person?.fullName}
-                                    </p>
-                                    <button
-                                      type="button"
-                                      onClick={() => setRelinkingInvId(null)}
-                                      className="text-muted hover:text-foreground"
-                                    >
-                                      <X className="h-3.5 w-3.5" />
-                                    </button>
-                                  </div>
-
-                                  <div className="flex gap-2">
-                                    <input
-                                      type="text"
-                                      value={relinkQuery}
-                                      onChange={(e) =>
-                                        setRelinkQuery(e.target.value)
-                                      }
-                                      onKeyDown={(e) => {
-                                        if (e.key === "Enter") {
-                                          e.preventDefault();
-                                          void searchRelinkFolk(relinkQuery);
-                                        }
-                                      }}
-                                      placeholder="Search Folk by name, email, or company..."
-                                      className="flex-1 rounded-lg border border-border bg-surface-elevated px-3 py-1.5 text-xs text-foreground"
-                                    />
-                                    <button
-                                      type="button"
-                                      disabled={relinkLoading}
-                                      onClick={() =>
-                                        searchRelinkFolk(relinkQuery)
-                                      }
-                                      className="inline-flex items-center gap-1 rounded-lg bg-accent px-3 py-1.5 text-xs font-semibold text-accent-foreground disabled:opacity-40"
-                                    >
-                                      <Search className="h-3 w-3" />
-                                      {relinkLoading ? "Searching..." : "Search"}
-                                    </button>
-                                  </div>
-
-                                  {relinkLoading ? (
-                                    <p className="text-xs text-muted">
-                                      Searching Folk CRM...
-                                    </p>
-                                  ) : relinkResults.length === 0 ? (
-                                    <p className="text-xs text-muted">
-                                      No Folk contacts matched &ldquo;
-                                      {relinkQuery}&rdquo;. Try searching by
-                                      surname or company name.
-                                    </p>
-                                  ) : (
-                                    <div className="max-h-56 overflow-y-auto divide-y divide-border rounded-lg border border-border">
-                                      {relinkResults.map((person) => (
-                                        <div
-                                          key={person.folkPersonId}
-                                          className="flex items-center justify-between gap-3 px-3 py-2 text-xs bg-surface-elevated/40"
-                                        >
-                                          <div className="min-w-0">
-                                            <p className="font-medium text-foreground truncate">
-                                              {person.fullName}
-                                              {person.companyName
-                                                ? ` — ${person.companyName}`
-                                                : ""}
-                                            </p>
-                                            <p className="text-[11px] text-muted truncate">
-                                              {[person.jobTitle, person.email]
-                                                .filter(Boolean)
-                                                .join(" · ") ||
-                                                person.folkPersonId}
-                                            </p>
-                                          </div>
-                                          <button
-                                            type="button"
-                                            disabled={busy}
-                                            onClick={() =>
-                                              applyRelinkFolk(inv, person)
-                                            }
-                                            className="shrink-0 rounded-md border border-accent/40 bg-accent/15 px-2.5 py-1 text-[11px] font-medium text-accent hover:bg-accent/25"
-                                          >
-                                            Use This Folk Record
-                                          </button>
-                                        </div>
-                                      ))}
+                                  <details className="text-xs">
+                                    <summary className="cursor-pointer text-[11px] text-muted hover:text-foreground select-none">
+                                      Event-day details
+                                      {inv.dietaryNotes ||
+                                      inv.earlyDepartureNote
+                                        ? " (set)"
+                                        : " (optional)"}
+                                    </summary>
+                                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3 mt-2">
+                                      <div className="space-y-1">
+                                        <label className="text-[11px] text-muted block">
+                                          Dietary Requirements
+                                        </label>
+                                        <input
+                                          type="text"
+                                          value={notes.dietaryNotes}
+                                          onChange={(e) =>
+                                            setNoteEdits((prev) => ({
+                                              ...prev,
+                                              [inv.id]: {
+                                                ...notes,
+                                                dietaryNotes: e.target.value,
+                                              },
+                                            }))
+                                          }
+                                          placeholder="e.g. Vegetarian"
+                                          className="w-full rounded-lg border border-border bg-surface px-2.5 py-1.5 text-xs"
+                                        />
+                                      </div>
+                                      <div className="space-y-1">
+                                        <label className="text-[11px] text-muted block">
+                                          Timing / Early Departure
+                                        </label>
+                                        <input
+                                          type="text"
+                                          value={notes.earlyDepartureNote}
+                                          onChange={(e) =>
+                                            setNoteEdits((prev) => ({
+                                              ...prev,
+                                              [inv.id]: {
+                                                ...notes,
+                                                earlyDepartureNote:
+                                                  e.target.value,
+                                              },
+                                            }))
+                                          }
+                                          placeholder="e.g. Leaves 9:15am"
+                                          className="w-full rounded-lg border border-border bg-surface px-2.5 py-1.5 text-xs"
+                                        />
+                                      </div>
                                     </div>
-                                  )}
+                                  </details>
                                 </div>
-                              )}
 
-                              {inv.history.length > 0 && (
-                                <div className="space-y-1.5 text-[11px] text-muted">
-                                  <div className="flex items-center gap-1 text-foreground font-medium">
-                                    <History className="h-3 w-3" />
-                                    Status History
+                                {relinkingInvId === inv.id && (
+                                  <div className="rounded-lg border border-accent/40 bg-surface p-3.5 space-y-3">
+                                    <div className="flex items-center justify-between gap-2">
+                                      <p className="text-xs font-semibold text-foreground">
+                                        Pick the Right Folk CRM Record for{" "}
+                                        {inv.person?.fullName}
+                                      </p>
+                                      <button
+                                        type="button"
+                                        onClick={() => setRelinkingInvId(null)}
+                                        className="text-muted hover:text-foreground"
+                                      >
+                                        <X className="h-3.5 w-3.5" />
+                                      </button>
+                                    </div>
+
+                                    <div className="flex gap-2">
+                                      <input
+                                        type="text"
+                                        value={relinkQuery}
+                                        onChange={(e) =>
+                                          setRelinkQuery(e.target.value)
+                                        }
+                                        onKeyDown={(e) => {
+                                          if (e.key === "Enter") {
+                                            e.preventDefault();
+                                            void searchRelinkFolk(relinkQuery);
+                                          }
+                                        }}
+                                        placeholder="Search Folk by name, email, or company..."
+                                        className="flex-1 rounded-lg border border-border bg-surface-elevated px-3 py-1.5 text-xs text-foreground"
+                                      />
+                                      <button
+                                        type="button"
+                                        disabled={relinkLoading}
+                                        onClick={() =>
+                                          searchRelinkFolk(relinkQuery)
+                                        }
+                                        className="inline-flex items-center gap-1 rounded-lg bg-accent px-3 py-1.5 text-xs font-semibold text-accent-foreground disabled:opacity-40"
+                                      >
+                                        <Search className="h-3 w-3" />
+                                        {relinkLoading
+                                          ? "Searching..."
+                                          : "Search"}
+                                      </button>
+                                    </div>
+
+                                    {relinkLoading ? (
+                                      <p className="text-xs text-muted">
+                                        Searching Folk CRM...
+                                      </p>
+                                    ) : relinkResults.length === 0 ? (
+                                      <p className="text-xs text-muted">
+                                        No Folk contacts matched &ldquo;
+                                        {relinkQuery}&rdquo;. Try searching by
+                                        surname or company name.
+                                      </p>
+                                    ) : (
+                                      <div className="max-h-56 overflow-y-auto divide-y divide-border rounded-lg border border-border">
+                                        {relinkResults.map((person) => (
+                                          <div
+                                            key={person.folkPersonId}
+                                            className="flex items-center justify-between gap-3 px-3 py-2 text-xs bg-surface-elevated/40"
+                                          >
+                                            <div className="min-w-0">
+                                              <p className="font-medium text-foreground truncate">
+                                                {person.fullName}
+                                                {person.companyName
+                                                  ? ` — ${person.companyName}`
+                                                  : ""}
+                                              </p>
+                                              <p className="text-[11px] text-muted truncate">
+                                                {[
+                                                  person.jobTitle,
+                                                  person.email,
+                                                ]
+                                                  .filter(Boolean)
+                                                  .join(" · ") ||
+                                                  person.folkPersonId}
+                                              </p>
+                                            </div>
+                                            <button
+                                              type="button"
+                                              disabled={busy}
+                                              onClick={() =>
+                                                applyRelinkFolk(inv, person)
+                                              }
+                                              className="shrink-0 rounded-md border border-accent/40 bg-accent/15 px-2.5 py-1 text-[11px] font-medium text-accent hover:bg-accent/25"
+                                            >
+                                              Use This Folk Record
+                                            </button>
+                                          </div>
+                                        ))}
+                                      </div>
+                                    )}
                                   </div>
-                                  <ul className="space-y-1">
-                                    {inv.history.map((h) => (
-                                      <li key={h.id}>
-                                        {new Date(h.createdAt).toLocaleString(
-                                          "en-GB",
-                                        )}{" "}
-                                        — status:{" "}
-                                        {h.previousResponseStatus
-                                          ? (RESPONSE_LABELS[
-                                              h.previousResponseStatus as SerializedInvitee["responseStatus"]
-                                            ] ?? h.previousResponseStatus)
-                                          : "—"}{" "}
-                                        →{" "}
-                                        <strong className="text-foreground">
-                                          {RESPONSE_LABELS[
-                                            h.newResponseStatus as SerializedInvitee["responseStatus"]
-                                          ] ?? h.newResponseStatus}
-                                        </strong>
-                                        , attendance:{" "}
-                                        {h.previousAttendanceOutcome
-                                          ? (ATTENDANCE_LABELS[
-                                              h.previousAttendanceOutcome as SerializedInvitee["attendanceOutcome"]
-                                            ] ?? h.previousAttendanceOutcome)
-                                          : "—"}{" "}
-                                        →{" "}
-                                        <strong className="text-foreground">
-                                          {ATTENDANCE_LABELS[
-                                            h.newAttendanceOutcome as SerializedInvitee["attendanceOutcome"]
-                                          ] ?? h.newAttendanceOutcome}
-                                        </strong>
-                                        {h.newWaitlistStatus !== "none"
-                                          ? `, waitlist: ${h.newWaitlistStatus}`
-                                          : ""}
-                                        {h.note ? ` (${h.note})` : ""}
-                                      </li>
-                                    ))}
-                                  </ul>
-                                </div>
-                              )}
+                                )}
 
-                              {inv.person?.folkPersonId && (
-                                <p className="text-[11px] text-muted font-mono">
-                                  Folk ID: {inv.person.folkPersonId}
-                                </p>
-                              )}
-                            </td>
-                          </tr>
-                        )}
-                      </Fragment>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          )}
+                                {inv.history.length > 0 && (
+                                  <div className="border-t border-border pt-2.5 text-[11px] text-muted space-y-1.5">
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setHistoryOpenById((prev) => ({
+                                          ...prev,
+                                          [inv.id]: !isHistoryOpen,
+                                        }))
+                                      }
+                                      className="inline-flex items-center gap-1 text-foreground font-medium hover:text-accent"
+                                    >
+                                      <History className="h-3 w-3" />
+                                      {isHistoryOpen
+                                        ? `Hide history (${inv.history.length})`
+                                        : `Show history (${inv.history.length})`}
+                                    </button>
+
+                                    {isHistoryOpen && (
+                                      <ul className="space-y-1 pl-1">
+                                        {inv.history.map((h) => {
+                                          const parts: string[] = [];
+                                          if (
+                                            h.newResponseStatus &&
+                                            h.newResponseStatus !==
+                                              h.previousResponseStatus
+                                          ) {
+                                            const fromLbl = h.previousResponseStatus
+                                              ? (RESPONSE_LABELS[
+                                                  h.previousResponseStatus as SerializedInvitee["responseStatus"]
+                                                ] ?? h.previousResponseStatus)
+                                              : null;
+                                            const toLbl =
+                                              RESPONSE_LABELS[
+                                                h.newResponseStatus as SerializedInvitee["responseStatus"]
+                                              ] ?? h.newResponseStatus;
+                                            parts.push(
+                                              fromLbl
+                                                ? `Invite: ${fromLbl} → ${toLbl}`
+                                                : `Invite: ${toLbl}`,
+                                            );
+                                          }
+                                          if (
+                                            h.newAttendanceOutcome &&
+                                            h.newAttendanceOutcome !==
+                                              h.previousAttendanceOutcome &&
+                                            (h.previousAttendanceOutcome !== null ||
+                                              h.newAttendanceOutcome !==
+                                                "pending")
+                                          ) {
+                                            const fromLbl =
+                                              h.previousAttendanceOutcome
+                                                ? (ATTENDANCE_LABELS[
+                                                    h.previousAttendanceOutcome as SerializedInvitee["attendanceOutcome"]
+                                                  ] ??
+                                                  h.previousAttendanceOutcome)
+                                                : null;
+                                            const toLbl =
+                                              ATTENDANCE_LABELS[
+                                                h.newAttendanceOutcome as SerializedInvitee["attendanceOutcome"]
+                                              ] ?? h.newAttendanceOutcome;
+                                            parts.push(
+                                              fromLbl
+                                                ? `Attendance: ${fromLbl} → ${toLbl}`
+                                                : `Attendance: ${toLbl}`,
+                                            );
+                                          }
+                                          if (
+                                            h.newWaitlistStatus &&
+                                            h.newWaitlistStatus !==
+                                              h.previousWaitlistStatus &&
+                                            (h.previousWaitlistStatus !== null ||
+                                              h.newWaitlistStatus !== "none")
+                                          ) {
+                                            parts.push(
+                                              h.previousWaitlistStatus
+                                                ? `Waitlist: ${h.previousWaitlistStatus} → ${h.newWaitlistStatus}`
+                                                : `Waitlist: ${h.newWaitlistStatus}`,
+                                            );
+                                          }
+                                          if (h.note) {
+                                            parts.push(h.note);
+                                          }
+                                          if (parts.length === 0) {
+                                            parts.push("Updated invitee");
+                                          }
+                                          return (
+                                            <li key={h.id}>
+                                              <span className="text-muted">
+                                                {new Date(
+                                                  h.createdAt,
+                                                ).toLocaleDateString(
+                                                  "en-GB",
+                                                )}
+                                              </span>{" "}
+                                              — {parts.join(" · ")}
+                                            </li>
+                                          );
+                                        })}
+                                      </ul>
+                                    )}
+                                  </div>
+                                )}
+                              </td>
+                            </tr>
+                          )}
+                        </Fragment>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            );
+          })()}
         </div>
       )}
 
@@ -2334,182 +2554,197 @@ export function BreakfastWorkspaceClient({
             );
           })()}
 
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            <div className="rounded-xl border border-border bg-surface p-5 space-y-4">
-              <div>
-                <h2 className="text-sm font-semibold">
-                  Event-Level Feedback
-                </h2>
-                <p className="text-[11px] text-muted mt-0.5">
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
+            <details className="rounded-xl border border-border bg-surface p-5">
+              <summary className="cursor-pointer list-none flex items-center justify-between text-sm font-semibold">
+                <span>Event-Level Feedback ({ws.feedback.length})</span>
+                <span className="text-xs font-normal text-muted">
+                  Show / add
+                </span>
+              </summary>
+
+              <div className="space-y-4 mt-4">
+                <p className="text-[11px] text-muted">
                   Feedback on format, venue, and attendee mix stays here (never
                   mixed into personal Folk records).
                 </p>
-              </div>
 
-              <form onSubmit={submitFeedback} className="space-y-2.5 text-xs">
-                <select
-                  value={fbCategory}
-                  onChange={(e) =>
-                    setFbCategory(
-                      e.target.value as
-                        | "event"
-                        | "format"
-                        | "venue"
-                        | "attendee_mix"
-                        | "content",
-                    )
-                  }
-                  className="w-full rounded-lg border border-border bg-surface-elevated px-3 py-2 text-xs"
-                >
-                  <option value="event">Overall Event</option>
-                  <option value="format">Format</option>
-                  <option value="venue">Venue</option>
-                  <option value="attendee_mix">Attendee Mix</option>
-                  <option value="content">Content / Discussion</option>
-                </select>
-                <textarea
-                  rows={2}
-                  required
-                  value={fbSummary}
-                  onChange={(e) => setFbSummary(e.target.value)}
-                  placeholder="Record feedback..."
-                  className="w-full rounded-lg border border-border bg-surface-elevated px-3 py-2 text-xs"
-                />
-                <button
-                  type="submit"
-                  disabled={busy}
-                  className="rounded-lg bg-accent px-3.5 py-1.5 text-xs font-semibold text-accent-foreground"
-                >
-                  Add Feedback
-                </button>
-              </form>
-
-              <ul className="space-y-2 text-xs">
-                {ws.feedback.map((fb) => (
-                  <li
-                    key={fb.id}
-                    className="rounded-lg border border-border bg-surface-elevated p-2.5"
+                <form onSubmit={submitFeedback} className="space-y-2.5 text-xs">
+                  <select
+                    value={fbCategory}
+                    onChange={(e) =>
+                      setFbCategory(
+                        e.target.value as
+                          | "event"
+                          | "format"
+                          | "venue"
+                          | "attendee_mix"
+                          | "content",
+                      )
+                    }
+                    className="w-full rounded-lg border border-border bg-surface-elevated px-3 py-2 text-xs"
                   >
-                    <span className="font-mono text-accent">[{fb.category}]</span>{" "}
-                    {fb.summary}
-                  </li>
-                ))}
-              </ul>
-            </div>
+                    <option value="event">Overall Event</option>
+                    <option value="format">Format</option>
+                    <option value="venue">Venue</option>
+                    <option value="attendee_mix">Attendee Mix</option>
+                    <option value="content">Content / Discussion</option>
+                  </select>
+                  <textarea
+                    rows={2}
+                    required
+                    value={fbSummary}
+                    onChange={(e) => setFbSummary(e.target.value)}
+                    placeholder="Record feedback..."
+                    className="w-full rounded-lg border border-border bg-surface-elevated px-3 py-2 text-xs"
+                  />
+                  <button
+                    type="submit"
+                    disabled={busy}
+                    className="rounded-lg bg-accent px-3.5 py-1.5 text-xs font-semibold text-accent-foreground"
+                  >
+                    Add Feedback
+                  </button>
+                </form>
 
-            <div className="rounded-xl border border-border bg-surface p-5 space-y-4">
-              <div>
-                <h2 className="text-sm font-semibold">
-                  Attendee Recommendations &amp; Referrals
-                </h2>
-                <p className="text-[11px] text-muted mt-0.5">
+                <ul className="space-y-2 text-xs">
+                  {ws.feedback.map((fb) => (
+                    <li
+                      key={fb.id}
+                      className="rounded-lg border border-border bg-surface-elevated p-2.5"
+                    >
+                      <span className="font-mono text-accent">
+                        [{fb.category}]
+                      </span>{" "}
+                      {fb.summary}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            </details>
+
+            <details className="rounded-xl border border-border bg-surface p-5">
+              <summary className="cursor-pointer list-none flex items-center justify-between text-sm font-semibold">
+                <span>
+                  Attendee Recommendations &amp; Referrals ({ws.referrals.length})
+                </span>
+                <span className="text-xs font-normal text-muted">
+                  Show / add
+                </span>
+              </summary>
+
+              <div className="space-y-4 mt-4">
+                <p className="text-[11px] text-muted">
                   Track suggested CMOs to research and invite to future
                   breakfasts.
                 </p>
-              </div>
 
-              <form onSubmit={submitReferral} className="space-y-2.5 text-xs">
-                <div className="grid grid-cols-2 gap-2">
-                  <input
-                    type="text"
-                    required
-                    value={refName}
-                    onChange={(e) => setRefName(e.target.value)}
-                    placeholder="Recommended name *"
-                    className="rounded-lg border border-border bg-surface-elevated px-2.5 py-1.5"
-                  />
-                  <input
-                    type="text"
-                    value={refCompany}
-                    onChange={(e) => setRefCompany(e.target.value)}
-                    placeholder="Company"
-                    className="rounded-lg border border-border bg-surface-elevated px-2.5 py-1.5"
-                  />
-                  <input
-                    type="text"
-                    value={refRole}
-                    onChange={(e) => setRefRole(e.target.value)}
-                    placeholder="Role / Title"
-                    className="rounded-lg border border-border bg-surface-elevated px-2.5 py-1.5"
-                  />
-                  <input
-                    type="email"
-                    value={refEmail}
-                    onChange={(e) => setRefEmail(e.target.value)}
-                    placeholder="Email (optional)"
-                    className="rounded-lg border border-border bg-surface-elevated px-2.5 py-1.5"
-                  />
-                </div>
-                <select
-                  value={refByPersonId}
-                  onChange={(e) => setRefByPersonId(e.target.value)}
-                  className="w-full rounded-lg border border-border bg-surface-elevated px-2.5 py-1.5"
-                >
-                  <option value="">Recommended by (optional)</option>
-                  {ws.invitations.map((inv) => (
-                    <option key={inv.id} value={inv.folkPersonLinkId}>
-                      {inv.person?.fullName ?? inv.folkPersonLinkId}
-                    </option>
-                  ))}
-                </select>
-                <input
-                  type="text"
-                  value={refNotes}
-                  onChange={(e) => setRefNotes(e.target.value)}
-                  placeholder="Context note"
-                  className="w-full rounded-lg border border-border bg-surface-elevated px-2.5 py-1.5"
-                />
-                <button
-                  type="submit"
-                  disabled={busy}
-                  className="rounded-lg bg-accent px-3.5 py-1.5 text-xs font-semibold text-accent-foreground"
-                >
-                  Capture Referral
-                </button>
-              </form>
-
-              <ul className="space-y-2 text-xs">
-                {ws.referrals.map((r) => (
-                  <li
-                    key={r.id}
-                    className="rounded-lg border border-border bg-surface-elevated p-2.5 flex items-center justify-between gap-2"
+                <form onSubmit={submitReferral} className="space-y-2.5 text-xs">
+                  <div className="grid grid-cols-2 gap-2">
+                    <input
+                      type="text"
+                      required
+                      value={refName}
+                      onChange={(e) => setRefName(e.target.value)}
+                      placeholder="Recommended name *"
+                      className="rounded-lg border border-border bg-surface-elevated px-2.5 py-1.5"
+                    />
+                    <input
+                      type="text"
+                      value={refCompany}
+                      onChange={(e) => setRefCompany(e.target.value)}
+                      placeholder="Company"
+                      className="rounded-lg border border-border bg-surface-elevated px-2.5 py-1.5"
+                    />
+                    <input
+                      type="text"
+                      value={refRole}
+                      onChange={(e) => setRefRole(e.target.value)}
+                      placeholder="Role / Title"
+                      className="rounded-lg border border-border bg-surface-elevated px-2.5 py-1.5"
+                    />
+                    <input
+                      type="email"
+                      value={refEmail}
+                      onChange={(e) => setRefEmail(e.target.value)}
+                      placeholder="Email (optional)"
+                      className="rounded-lg border border-border bg-surface-elevated px-2.5 py-1.5"
+                    />
+                  </div>
+                  <select
+                    value={refByPersonId}
+                    onChange={(e) => setRefByPersonId(e.target.value)}
+                    className="w-full rounded-lg border border-border bg-surface-elevated px-2.5 py-1.5"
                   >
-                    <div>
-                      <p className="font-medium text-foreground">
-                        {r.referredName}
-                        {r.referredCompany ? ` · ${r.referredCompany}` : ""}
-                      </p>
-                      <p className="text-muted">
-                        {[r.referredRole, r.referredEmail, r.notes]
-                          .filter(Boolean)
-                          .join(" · ")}
-                      </p>
-                    </div>
-                    <select
-                      value={r.status}
-                      onChange={async (e) => {
-                        await fetch(`/api/breakfasts/${ws.event.id}/referrals`, {
-                          method: "PATCH",
-                          headers: { "Content-Type": "application/json" },
-                          body: JSON.stringify({
-                            referralId: r.id,
-                            status: e.target.value,
-                          }),
-                        });
-                        await refreshWorkspace();
-                      }}
-                      className="rounded border border-border bg-background px-2 py-1 text-[11px]"
+                    <option value="">Recommended by (optional)</option>
+                    {ws.invitations.map((inv) => (
+                      <option key={inv.id} value={inv.folkPersonLinkId}>
+                        {inv.person?.fullName ?? inv.folkPersonLinkId}
+                      </option>
+                    ))}
+                  </select>
+                  <input
+                    type="text"
+                    value={refNotes}
+                    onChange={(e) => setRefNotes(e.target.value)}
+                    placeholder="Context note"
+                    className="w-full rounded-lg border border-border bg-surface-elevated px-2.5 py-1.5"
+                  />
+                  <button
+                    type="submit"
+                    disabled={busy}
+                    className="rounded-lg bg-accent px-3.5 py-1.5 text-xs font-semibold text-accent-foreground"
+                  >
+                    Capture Referral
+                  </button>
+                </form>
+
+                <ul className="space-y-2 text-xs">
+                  {ws.referrals.map((r) => (
+                    <li
+                      key={r.id}
+                      className="rounded-lg border border-border bg-surface-elevated p-2.5 flex items-center justify-between gap-2"
                     >
-                      <option value="new">new</option>
-                      <option value="researching">researching</option>
-                      <option value="added_to_folk">added to Folk</option>
-                      <option value="invited">invited</option>
-                      <option value="dismissed">dismissed</option>
-                    </select>
-                  </li>
-                ))}
-              </ul>
-            </div>
+                      <div>
+                        <p className="font-medium text-foreground">
+                          {r.referredName}
+                          {r.referredCompany ? ` · ${r.referredCompany}` : ""}
+                        </p>
+                        <p className="text-muted">
+                          {[r.referredRole, r.referredEmail, r.notes]
+                            .filter(Boolean)
+                            .join(" · ")}
+                        </p>
+                      </div>
+                      <select
+                        value={r.status}
+                        onChange={async (e) => {
+                          await fetch(
+                            `/api/breakfasts/${ws.event.id}/referrals`,
+                            {
+                              method: "PATCH",
+                              headers: { "Content-Type": "application/json" },
+                              body: JSON.stringify({
+                                referralId: r.id,
+                                status: e.target.value,
+                              }),
+                            },
+                          );
+                          await refreshWorkspace();
+                        }}
+                        className="rounded border border-border bg-background px-2 py-1 text-[11px]"
+                      >
+                        <option value="new">new</option>
+                        <option value="researching">researching</option>
+                        <option value="added_to_folk">added to Folk</option>
+                        <option value="invited">invited</option>
+                        <option value="dismissed">dismissed</option>
+                      </select>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            </details>
           </div>
         </div>
       )}
@@ -2617,9 +2852,8 @@ export function BreakfastWorkspaceClient({
                   Manual Carry-Forward ({ws.event.locale})
                 </h2>
                 <p className="text-xs text-muted">
-                  Previous attendees and non-responders from earlier{" "}
-                  {ws.event.locale} breakfasts. Event-specific notes are never
-                  copied.
+                  Earlier invitees from {ws.event.locale} breakfasts.
+                  Event-specific notes are never copied.
                 </p>
               </div>
               <button

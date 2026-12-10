@@ -95,6 +95,7 @@ export interface ApplyProposalResult {
   outcome: "applied" | "already_applied" | "conflict";
   conflicts?: ConflictDetail[];
   createdFolkId?: string;
+  trackerEffect?: unknown;
 }
 
 export function stripInternalProposalKeys(
@@ -372,6 +373,7 @@ export class ProposalGovernanceService {
     proposalId: string;
     folkClient: FolkClientInterface;
     idempotencyKey?: string;
+    applyTrackerChange?: (proposal: ChangeProposalRecord) => Promise<unknown>;
   }): Promise<ApplyProposalResult> {
     const existing = await this.store.getById(params.proposalId);
     if (!existing) {
@@ -470,6 +472,21 @@ export class ProposalGovernanceService {
       }
     }
 
+    let trackerEffect: unknown;
+    if (existing.targetSystem === "tracker" && params.applyTrackerChange) {
+      try {
+        trackerEffect = await params.applyTrackerChange(existing);
+      } catch (err) {
+        const message =
+          err instanceof Error ? err.message : "Failed to apply tracker change";
+        await this.store.update(existing.id, {
+          status: "approved",
+          applyError: message,
+        });
+        throw err;
+      }
+    }
+
     const applied = await this.store.update(existing.id, {
       status: "applied",
       appliedAt: new Date(),
@@ -477,7 +494,12 @@ export class ProposalGovernanceService {
       idempotencyKey: params.idempotencyKey ?? existing.idempotencyKey ?? randomUUID(),
     });
 
-    return { proposal: applied, outcome: "applied", createdFolkId };
+    return {
+      proposal: applied,
+      outcome: "applied",
+      createdFolkId,
+      ...(trackerEffect !== undefined ? { trackerEffect } : {}),
+    };
   }
 
   /**
@@ -494,6 +516,7 @@ export class ProposalGovernanceService {
     folkClient: FolkClientInterface;
     reviewNote?: string | null;
     idempotencyKey?: string;
+    applyTrackerChange?: (proposal: ChangeProposalRecord) => Promise<unknown>;
   }): Promise<ApplyProposalResult> {
     if (params.actorType !== "human") {
       throw new ForbiddenGovernanceActionError("Only an approved founder can resolve conflicts");
@@ -536,6 +559,7 @@ export class ProposalGovernanceService {
       proposalId: existing.id,
       folkClient: params.folkClient,
       idempotencyKey: params.idempotencyKey,
+      applyTrackerChange: params.applyTrackerChange,
     });
   }
 }

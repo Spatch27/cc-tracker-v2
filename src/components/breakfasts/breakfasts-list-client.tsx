@@ -280,37 +280,43 @@ export function BreakfastsListClient({
                 </div>
               </div>
 
-              <div className="grid grid-cols-3 gap-2 rounded-lg border border-border bg-surface-elevated p-3 text-xs">
+              <div className="flex items-center justify-between rounded-lg border border-border bg-surface-elevated p-3 text-xs">
                 <div>
-                  <span className="text-muted block">Guest Seats</span>
-                  <span className="font-semibold text-foreground">
+                  <span className="text-muted block">Seats filled</span>
+                  <span className="font-semibold text-foreground text-sm">
                     {ev.capacity.confirmedGuestCount} / {ev.capacity.guestCapacity}
                   </span>
                 </div>
-                <div>
-                  <span className="text-muted block">Room / Hosts</span>
-                  <span className="font-mono text-foreground">
-                    {ev.capacity.totalCapacity} ({ev.capacity.attendingHostCount}h)
-                  </span>
-                </div>
-                <div>
-                  <span className="text-muted block">Waitlist</span>
-                  <span className="font-mono text-foreground">
-                    {ev.capacity.waitlistedCount} waiting
+                <div className="text-right">
+                  <span className="text-muted block">Invitees</span>
+                  <span className="inline-flex items-center gap-1 font-semibold text-foreground text-sm">
+                    <Users className="h-3.5 w-3.5 text-muted" />
+                    {ev.inviteeCount}
                   </span>
                 </div>
               </div>
 
-              <div className="flex items-center justify-between text-xs text-muted">
-                <span className="inline-flex items-center gap-1">
-                  <Users className="h-3.5 w-3.5" />
-                  {ev.inviteeCount} on list
-                </span>
-                <span>
-                  Booking: {ev.bookingStatus ?? "unconfirmed"} ·{" "}
-                  {ev.depositPaid ? "Deposit paid" : "Deposit pending"}
-                </span>
-              </div>
+              {(ev.capacity.waitlistedCount > 0 ||
+                (ev.bookingStatus && ev.bookingStatus !== "unconfirmed") ||
+                ev.depositPaid) && (
+                <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted">
+                  {ev.capacity.waitlistedCount > 0 && (
+                    <span className="rounded-full border border-warning/30 bg-warning/10 px-2 py-0.5 text-warning">
+                      {ev.capacity.waitlistedCount} waitlisted
+                    </span>
+                  )}
+                  {ev.bookingStatus && ev.bookingStatus !== "unconfirmed" && (
+                    <span className="rounded-full border border-border bg-surface-elevated px-2 py-0.5">
+                      Booking: {ev.bookingStatus.replaceAll("_", " ")}
+                    </span>
+                  )}
+                  {ev.depositPaid && (
+                    <span className="rounded-full border border-success/30 bg-success/10 px-2 py-0.5 text-success">
+                      Deposit paid
+                    </span>
+                  )}
+                </div>
+              )}
             </Link>
           ))}
         </div>

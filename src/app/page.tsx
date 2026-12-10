@@ -5,7 +5,6 @@ import {
   CalendarDays,
   Clock3,
   Crown,
-  MailCheck,
   ShieldAlert,
   Sparkles,
 } from "lucide-react";
@@ -52,18 +51,19 @@ export default async function OverviewPage() {
               approvals across both founders.
             </p>
           </div>
-          <div className="flex flex-wrap gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <Link
+              href="/gold-lists"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface-elevated px-3 py-1.5 text-xs font-medium hover:border-accent/50"
+            >
+              <Crown className="h-3.5 w-3.5 text-accent" />
+              Gold Lists: {summary.activeGoldAccountsCount} / 100
+            </Link>
             <Link
               href="/breakfasts"
               className="rounded-lg border border-border bg-surface-elevated px-3 py-1.5 text-xs font-medium hover:border-accent/50"
             >
-              CMO Breakfasts
-            </Link>
-            <Link
-              href="/gold-lists"
-              className="rounded-lg border border-border bg-surface-elevated px-3 py-1.5 text-xs font-medium hover:border-accent/50"
-            >
-              Gold Lists
+              CMO Breakfasts ({summary.upcomingBreakfastsCount})
             </Link>
           </div>
         </div>
@@ -84,80 +84,7 @@ export default async function OverviewPage() {
           </div>
         )}
 
-        {/* Top 4 KPI summary cards */}
-        <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          <Link
-            href="/reviews"
-            className="rounded-xl border border-border bg-surface p-4 hover:border-accent/50 transition-colors"
-          >
-            <div className="flex items-center justify-between text-xs text-muted">
-              <span>Research &amp; Conflicts</span>
-              <ShieldAlert className="h-4 w-4 text-accent" />
-            </div>
-            <p className="mt-2 text-2xl font-semibold">
-              {summary.pendingProposalsCount + summary.conflictProposalsCount}
-            </p>
-            <p className="mt-1 text-xs text-muted">
-              {summary.pendingProposalsCount} pending ·{" "}
-              {summary.conflictProposalsCount} conflicts
-            </p>
-          </Link>
-
-          <Link
-            href="/approvals"
-            className="rounded-xl border border-border bg-surface p-4 hover:border-accent/50 transition-colors"
-          >
-            <div className="flex items-center justify-between text-xs text-muted">
-              <span>Message Approvals</span>
-              <MailCheck className="h-4 w-4 text-accent" />
-            </div>
-            <p className="mt-2 text-2xl font-semibold">
-              {summary.awaitingApprovalMessagesCount}
-            </p>
-            <p className="mt-1 text-xs text-muted">
-              Awaiting founder sign-off before send
-            </p>
-          </Link>
-
-          <Link
-            href="/actions"
-            className="rounded-xl border border-border bg-surface p-4 hover:border-accent/50 transition-colors"
-          >
-            <div className="flex items-center justify-between text-xs text-muted">
-              <span>Next Actions</span>
-              <Clock3 className="h-4 w-4 text-accent" />
-            </div>
-            <p className="mt-2 text-2xl font-semibold">
-              {summary.dueTodayOrOpenActionsCount}
-            </p>
-            <p
-              className={`mt-1 text-xs ${
-                summary.overdueActionsCount > 0 ? "text-warning" : "text-muted"
-              }`}
-            >
-              {summary.overdueActionsCount} overdue across both founders
-            </p>
-          </Link>
-
-          <Link
-            href="/gold-lists"
-            className="rounded-xl border border-border bg-surface p-4 hover:border-accent/50 transition-colors"
-          >
-            <div className="flex items-center justify-between text-xs text-muted">
-              <span>Active Scope</span>
-              <Crown className="h-4 w-4 text-accent" />
-            </div>
-            <p className="mt-2 text-2xl font-semibold">
-              {summary.activeGoldAccountsCount} / 100
-            </p>
-            <p className="mt-1 text-xs text-muted">
-              Gold accounts · {summary.upcomingBreakfastsCount} active
-              breakfasts
-            </p>
-          </Link>
-        </section>
-
-        {/* Daily Founder Cockpit */}
+        {/* Daily Founder Cockpit (single set of lists, no duplicate KPI row) */}
         <section className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           {/* Left: Upcoming Breakfasts + Pending Reviews/Approvals */}
           <div className="space-y-6">
@@ -165,7 +92,7 @@ export default async function OverviewPage() {
               <div className="flex items-center justify-between">
                 <h2 className="text-sm font-semibold flex items-center gap-2">
                   <CalendarDays className="h-4 w-4 text-accent" />
-                  Upcoming CMO Breakfasts
+                  Upcoming CMO Breakfasts ({summary.upcomingBreakfastsCount})
                 </h2>
                 <Link
                   href="/breakfasts"
@@ -223,14 +150,21 @@ export default async function OverviewPage() {
               <div className="flex items-center justify-between">
                 <h2 className="text-sm font-semibold flex items-center gap-2">
                   <ShieldAlert className="h-4 w-4 text-accent" />
-                  Pending Reviews &amp; Message Approvals
+                  Pending Reviews &amp; Approvals (
+                  {summary.pendingProposalsCount +
+                    summary.conflictProposalsCount +
+                    summary.awaitingApprovalMessagesCount}
+                  )
                 </h2>
                 <div className="flex items-center gap-3 text-xs">
                   <Link href="/reviews" className="text-accent hover:underline">
-                    Reviews →
+                    Reviews (
+                    {summary.pendingProposalsCount +
+                      summary.conflictProposalsCount}
+                    ) →
                   </Link>
                   <Link href="/approvals" className="text-accent hover:underline">
-                    Approvals →
+                    Approvals ({summary.awaitingApprovalMessagesCount}) →
                   </Link>
                 </div>
               </div>
@@ -292,14 +226,19 @@ export default async function OverviewPage() {
           {/* Right: Due / Overdue / Needs-Review Actions + Folk Sync Summary */}
           <div className="space-y-6">
             <div className="rounded-xl border border-border bg-surface p-5 space-y-4">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2">
                 <h2 className="text-sm font-semibold flex items-center gap-2">
                   <Clock3 className="h-4 w-4 text-accent" />
-                  Priority Next Actions
+                  Next Actions ({summary.dueTodayOrOpenActionsCount})
+                  {summary.overdueActionsCount > 0 && (
+                    <span className="rounded-full bg-warning/15 text-warning px-2 py-0.5 text-[10px] font-medium">
+                      {summary.overdueActionsCount} overdue
+                    </span>
+                  )}
                 </h2>
                 <Link
                   href="/actions"
-                  className="text-xs text-accent hover:underline font-medium"
+                  className="text-xs text-accent hover:underline font-medium shrink-0"
                 >
                   Open full queue →
                 </Link>

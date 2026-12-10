@@ -63,6 +63,7 @@ export function ApprovalsClient({
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [showAdvanced, setShowAdvanced] = useState(false);
 
   // Ephemeral approval tokens issued in the current session (never stored in DB plaintext)
   const [issuedTokens, setIssuedTokens] = useState<Record<string, string>>({});
@@ -302,6 +303,36 @@ export function ApprovalsClient({
     }
   }
 
+  async function handleFounderMarkSent(msg: SerializedMessageApproval) {
+    setError(null);
+    setNotice(null);
+    setBusyId(msg.id);
+    try {
+      const res = await fetch(`/api/messages/${msg.id}/execute`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          mode: "founder_mark_sent",
+          logActivity: true,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setError(data.error ?? "Failed to mark message as sent");
+        return;
+      }
+      updateMessageInList(data.message);
+      setExecOpenId(null);
+      setTab("executed");
+      setNotice(`Marked message to ${msg.recipientName} as sent.`);
+      router.refresh();
+    } catch {
+      setError("Network error marking message as sent");
+    } finally {
+      setBusyId(null);
+    }
+  }
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -313,29 +344,36 @@ export function ApprovalsClient({
             </h1>
           </div>
           <p className="text-sm text-muted mt-1">
-            Exact-hash founder sign-off for outgoing email/LinkedIn drafts.
-            Approval never marks a message sent until external execution reports
-            back.
+            Review and approve outgoing email or LinkedIn drafts before sending.
           </p>
         </div>
 
-        <button
-          type="button"
-          disabled={!dbReady || founders.length === 0}
-          onClick={() => setShowNewModal(true)}
-          className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-4 py-2 text-xs font-semibold text-accent-foreground hover:opacity-90 disabled:opacity-40"
-        >
-          <Plus className="h-4 w-4" />
-          New Message Draft
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setShowAdvanced((v) => !v)}
+            className="rounded-lg border border-border bg-surface-elevated px-3 py-2 text-xs text-muted hover:text-foreground"
+          >
+            {showAdvanced ? "Hide Advanced" : "Advanced"}
+          </button>
+          <button
+            type="button"
+            disabled={!dbReady || founders.length === 0}
+            onClick={() => setShowNewModal(true)}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-4 py-2 text-xs font-semibold text-accent-foreground hover:opacity-90 disabled:opacity-40"
+          >
+            <Plus className="h-4 w-4" />
+            New Message Draft
+          </button>
+        </div>
       </div>
 
-      {latestIssued && (
+      {showAdvanced && latestIssued && (
         <div className="rounded-xl border border-success/40 bg-success/10 p-4 space-y-2">
           <div className="flex items-center justify-between gap-2">
             <p className="text-xs font-semibold text-success">
               Single-use approval token for {latestIssued.recipientName} (shown
-              once — pass this when reporting execution):
+              once — for external agent execution reporting):
             </p>
             <button
               type="button"
@@ -436,12 +474,15 @@ export function ApprovalsClient({
                         ({m.recipientAddress})
                       </span>
                     </h2>
-                    <p className="text-[11px] text-muted font-mono">
-                      Content hash: {m.contentHash.slice(0, 12)}
-                      {m.executedAt
-                        ? ` · Executed: ${new Date(m.executedAt).toLocaleString("en-GB")}`
-                        : ""}
-                    </p>
+                    {(showAdvanced || m.executedAt) && (
+                      <p className="text-[11px] text-muted font-mono">
+                        {showAdvanced ? `Content hash: ${m.contentHash.slice(0, 12)}` : ""}
+                        {showAdvanced && m.executedAt ? " · " : ""}
+                        {m.executedAt
+                          ? `Sent: ${new Date(m.executedAt).toLocaleString("en-GB")}`
+                          : ""}
+                      </p>
+                    )}
                   </div>
                 </div>
 
@@ -532,7 +573,7 @@ export function ApprovalsClient({
                   </p>
                 )}
 
-                {isExecOpen && (
+                {showAdvanced && isExecOpen && (
                   <div className="rounded-lg border border-accent/30 bg-surface-elevated p-4 space-y-3">
                     <p className="text-xs font-semibold text-foreground">
                       Report External Send Outcome
@@ -661,15 +702,27 @@ export function ApprovalsClient({
                         </>
                       )}
 
-                      {m.status === "approved" && !isExecOpen && (
-                        <button
-                          type="button"
-                          onClick={() => openReportExecution(m)}
-                          className="inline-flex items-center gap-1 rounded-lg border border-accent/40 bg-accent/15 px-3 py-1.5 text-xs font-medium text-accent hover:bg-accent/25"
-                        >
-                          <Send className="h-3 w-3" />
-                          Record Execution Outcome
-                        </button>
+                      {m.status === "approved" && (
+                        <>
+                          <button
+                            type="button"
+                            disabled={busyId === m.id}
+                            onClick={() => handleFounderMarkSent(m)}
+                            className="inline-flex items-center gap-1 rounded-lg bg-accent px-3 py-1.5 text-xs font-semibold text-accent-foreground hover:opacity-90"
+                          >
+                            <Send className="h-3 w-3" />
+                            Mark as sent
+                          </button>
+                          {showAdvanced && !isExecOpen && (
+                            <button
+                              type="button"
+                              onClick={() => openReportExecution(m)}
+                              className="inline-flex items-center gap-1 rounded-lg border border-accent/40 bg-accent/15 px-3 py-1.5 text-xs font-medium text-accent hover:bg-accent/25"
+                            >
+                              Record Token Execution
+                            </button>
+                          )}
+                        </>
                       )}
                     </div>
                   )}

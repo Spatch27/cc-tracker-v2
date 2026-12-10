@@ -7,6 +7,8 @@ import {
   evaluateInvitationAcceptance,
   evaluateManualWaitlistConfirm,
   evaluateManualWaitlistOffer,
+  partitionConsumableQueueRows,
+  planCarryForwardDiff,
   selectAutomaticCarryForwardCandidates,
 } from "@/lib/breakfasts/rules";
 
@@ -199,5 +201,37 @@ describe("CMO Breakfast domain rules (Phase 2 exit checks)", () => {
     expect(deriveChaseCount("chased_1")).toBe(1);
     expect(deriveChaseCount("chased_2")).toBe(2);
     expect(deriveChaseCount("final_chase")).toBe(3);
+  });
+
+  it("plans carry-forward diff when undoing interested_next_time or removing a city", () => {
+    const undoPlan = planCarryForwardDiff({
+      wasInterested: true,
+      isNowInterested: false,
+      previousLocales: ["Bristol", "London"],
+      nextLocales: ["Bristol", "London"],
+      sourceLocale: "Bristol",
+    });
+    expect(undoPlan.activeTargetLocales).toEqual([]);
+    expect(undoPlan.removedNormalizedLocales).toEqual(["bristol", "london"]);
+
+    const narrowedPlan = planCarryForwardDiff({
+      wasInterested: true,
+      isNowInterested: true,
+      previousLocales: ["Bristol", "London"],
+      nextLocales: ["Bristol"],
+      sourceLocale: "Bristol",
+    });
+    expect(narrowedPlan.activeTargetLocales).toEqual(["Bristol"]);
+    expect(narrowedPlan.removedNormalizedLocales).toEqual(["london"]);
+  });
+
+  it("excludes Do Not Contact people from consumable carry-forward queue rows", () => {
+    const queue = [
+      { id: "q1", folkPersonLinkId: "per_ok" },
+      { id: "q2", folkPersonLinkId: "per_dnc" },
+    ];
+    const partitioned = partitionConsumableQueueRows(queue, new Set(["per_dnc"]));
+    expect(partitioned.consumableRows).toEqual([{ id: "q1", folkPersonLinkId: "per_ok" }]);
+    expect(partitioned.skippedSuppressedRows).toEqual([{ id: "q2", folkPersonLinkId: "per_dnc" }]);
   });
 });

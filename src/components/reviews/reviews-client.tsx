@@ -283,12 +283,18 @@ export function ReviewsClient({
         const cf = data.trackerEffect.carryForward as {
           carriedEvents?: Array<{ title: string }>;
           queuedLocales?: string[];
+          removedEvents?: Array<{ title: string }>;
+          removedQueuedLocales?: string[];
         };
         const carried = cf.carriedEvents?.map((e) => e.title) ?? [];
         const queued = cf.queuedLocales ?? [];
+        const removed = cf.removedEvents?.map((e) => e.title) ?? [];
+        const removedQueued = cf.removedQueuedLocales ?? [];
         const parts: string[] = ["Invitee status updated."];
         if (carried.length > 0) parts.push(`Carried forward to: ${carried.join(", ")}.`);
         if (queued.length > 0) parts.push(`Queued for next event in: ${queued.join(", ")}.`);
+        if (removed.length > 0) parts.push(`Removed provisional carry-forward from: ${removed.join(", ")}.`);
+        if (removedQueued.length > 0) parts.push(`Cleared queued carry-forward for: ${removedQueued.join(", ")}.`);
         setNotice(parts.join(" "));
       } else {
         setNotice(`Proposal updated (${data.proposal?.status ?? decision}).`);
@@ -681,14 +687,23 @@ export function ReviewsClient({
                       {p.summary}
                     </h2>
 
-                    <p className="text-xs text-muted">
-                      Record: <code className="font-mono">{p.folkRecordId ?? p.entityId}</code>
-                      {" · "}Hash:{" "}
-                      <code className="font-mono">{p.payloadHash.slice(0, 12)}</code>
-                      {p.evidenceDate
-                        ? ` · Evidence: ${new Date(p.evidenceDate).toLocaleDateString("en-GB")}`
-                        : ""}
-                    </p>
+                    <div className="flex flex-wrap items-center gap-3 text-xs text-muted">
+                      {p.evidenceDate && (
+                        <span>
+                          Evidence:{" "}
+                          {new Date(p.evidenceDate).toLocaleDateString("en-GB")}
+                        </span>
+                      )}
+                      <details className="text-[11px]">
+                        <summary className="cursor-pointer hover:text-foreground select-none">
+                          Technical details
+                        </summary>
+                        <span className="ml-2 font-mono">
+                          Record: {p.folkRecordId ?? p.entityId} · Hash:{" "}
+                          {p.payloadHash.slice(0, 12)}
+                        </span>
+                      </details>
+                    </div>
                   </div>
 
                   {p.sourceUrl && (
@@ -797,7 +812,7 @@ export function ReviewsClient({
                               : "Base Snapshot"}
                           </th>
                           <th className="px-3 py-2 font-medium">
-                            {p.targetSystem === "tracker"
+                            {p.targetSystem === "tracker" && !isBreakfastStatusChange
                               ? "Live Folk Value"
                               : "Proposed Change"}
                           </th>
@@ -887,7 +902,7 @@ export function ReviewsClient({
 
                       {p.status === "pending_review" && (
                         <>
-                          {!isCreatePerson && (
+                          {!isCreatePerson && !isBreakfastStatusChange && (
                             <button
                               type="button"
                               disabled={busyId === p.id}

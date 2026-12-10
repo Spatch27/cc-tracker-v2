@@ -3,8 +3,12 @@ import { z } from "zod";
 import { getDb, isDatabaseConfigured, schema } from "@/db";
 import { errorResponse } from "@/lib/api-auth";
 import { requireFounderSession } from "@/lib/auth";
+import { syncCarryForwardForInvitation } from "@/lib/breakfasts/mutations";
 import { loadBreakfastCapacityForEvent } from "@/lib/breakfasts/queries";
-import { evaluateInvitationAcceptance } from "@/lib/breakfasts/rules";
+import {
+  evaluateInvitationAcceptance,
+  normalizeCarryForwardLocales,
+} from "@/lib/breakfasts/rules";
 import { recordAuditEvent } from "@/lib/governance/audit";
 
 export const dynamic = "force-dynamic";
@@ -20,16 +24,34 @@ const addInviteeSchema = z.discriminatedUnion("mode", [
     companyName: z.string().nullable().optional(),
     linkedinUrl: z.string().nullable().optional(),
     initialResponseStatus: z
-      .enum(["provisional", "no_response", "accepted", "maybe", "declined"])
+      .enum([
+        "provisional",
+        "no_response",
+        "accepted",
+        "maybe",
+        "interested_next_time",
+        "declined",
+      ])
       .default("provisional"),
+    carryForwardReason: z.string().max(500).nullable().optional(),
+    carryForwardLocales: z.array(z.string().min(1).max(80)).max(12).nullable().optional(),
   }),
   z.object({
     mode: z.literal("existing_link"),
     folkPersonLinkId: z.string().uuid(),
     carriedForwardFromEventId: z.string().uuid().nullable().optional(),
     initialResponseStatus: z
-      .enum(["provisional", "no_response", "accepted", "maybe", "declined"])
+      .enum([
+        "provisional",
+        "no_response",
+        "accepted",
+        "maybe",
+        "interested_next_time",
+        "declined",
+      ])
       .default("provisional"),
+    carryForwardReason: z.string().max(500).nullable().optional(),
+    carryForwardLocales: z.array(z.string().min(1).max(80)).max(12).nullable().optional(),
   }),
 ]);
 
@@ -50,7 +72,7 @@ export async function POST(
     const body = addInviteeSchema.parse(await request.json());
     const db = getDb();
 
-    const { capacity } = await loadBreakfastCapacityForEvent(db, eventId);
+    const { event, capacity } = await loadBreakfastCapacityForEvent(db, eventId);
 
     let folkPersonLinkId: string;
     let carriedForwardFromEventId: string | null = null;
@@ -166,6 +188,15 @@ export async function POST(
       waitlistStatus = evalResult.waitlistStatus === "waitlisted" ? "waitlisted" : "none";
     }
 
+    const carryForwardReason =
+      body.carryForwardReason?.trim() || null;
+    const carryForwardLocales =
+      responseStatus === "interested_next_time"
+        ? normalizeCarryForwardLocales(body.carryForwardLocales, event.locale)
+        : body.carryForwardLocales
+          ? normalizeCarryForwardLocales(body.carryForwardLocales)
+          : null;
+
     const [created] = await db
       .insert(schema.breakfastInvitations)
       .values({
@@ -176,6 +207,8 @@ export async function POST(
         waitlistStatus,
         chaseStatus: "none",
         carriedForwardFromEventId,
+        carryForwardReason,
+        carryForwardLocales,
       })
       .returning();
 
@@ -193,17 +226,55 @@ export async function POST(
         : "Added to breakfast invitation list",
     });
 
+    const carrySummary =
+      created.responseStatus === "interested_next_time"
+        ? await syncCarryForwardForInvitation(db, {
+            event,
+            folkPersonLinkId,
+            actorUserId: founder.userId,
+            wasInterested: false,
+            isNowInterested: true,
+            previousLocales: null,
+            nextLocales: carryForwardLocales,
+            attendanceOutcome: created.attendanceOutcome,
+            contactSuppressed: false,
+            carryForwardReason,
+          })
+        : null;
+
     await recordAuditEvent({
       actorType: "human",
       actorUserId: founder.userId,
       action: "breakfast_invitee_added",
       entityType: "breakfast_invitation",
       entityId: created.id,
-      newValue: { eventId, folkPersonLinkId, responseStatus, waitlistStatus },
+      newValue: {
+        eventId,
+        folkPersonLinkId,
+        responseStatus,
+        waitlistStatus,
+        carryForward: carrySummary,
+      },
       outcome: "succeeded",
     });
 
-    return Response.json({ invitation: created }, { status: 201 });
+    return Response.json(
+      {
+        invitation: created,
+        ...(carrySummary
+          ? {
+              carryForwardAction: carrySummary.action,
+              carryForward: {
+                carriedEvents: carrySummary.carriedEvents,
+                queuedLocales: carrySummary.queuedLocales,
+                removedEvents: carrySummary.removedEvents,
+                removedQueuedLocales: carrySummary.removedQueuedLocales,
+              },
+            }
+          : {}),
+      },
+      { status: 201 },
+    );
   } catch (err) {
     return errorResponse(err);
   }
