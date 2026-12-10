@@ -13,6 +13,7 @@ import { getFounderAccessState } from "@/lib/auth";
 import { formatLocaleLabel } from "@/lib/breakfasts/rules";
 import { getOverviewCockpitData, getOverviewSummary } from "@/lib/dashboard";
 import { getIntegrationStatus } from "@/lib/env";
+import { classifyFollowUpActions } from "@/lib/gold-lists/rules";
 
 export const dynamic = "force-dynamic";
 
@@ -33,6 +34,19 @@ export default async function OverviewPage() {
   ]);
 
   const now = new Date();
+  const classifiedActions = classifyFollowUpActions(
+    cockpit.priorityActions.map((a) => ({
+      ...a,
+      dueDate: new Date(a.dueDate),
+    })),
+    now,
+  );
+  const overdueActionIds = new Set(
+    classifiedActions.overdue.map((a) => a.id),
+  );
+  const dueTodayActionIds = new Set(
+    classifiedActions.dueToday.map((a) => a.id),
+  );
   const integrationAttentionNeeded =
     !summary.dbReady ||
     !envStatus.databaseConfigured ||
@@ -115,9 +129,16 @@ export default async function OverviewPage() {
                         className="rounded-lg border border-border bg-surface-elevated p-3 flex items-center justify-between gap-3 hover:border-accent/50 transition-colors"
                       >
                         <div className="min-w-0">
-                          <p className="text-xs font-semibold text-foreground truncate">
-                            {ev.title}
-                          </p>
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <p className="text-xs font-semibold text-foreground truncate">
+                              {ev.title}
+                            </p>
+                            {ev.hasOverduePayment && (
+                              <span className="rounded-full border border-danger/40 bg-danger/10 px-2 py-0.5 text-[10px] font-medium text-danger shrink-0">
+                                Overdue payment
+                              </span>
+                            )}
+                          </div>
                           <p className="text-[11px] text-muted truncate">
                             {formatLocaleLabel(ev.locale)} ·{" "}
                             {new Date(ev.eventDate).toLocaleDateString(
@@ -251,7 +272,8 @@ export default async function OverviewPage() {
               ) : (
                 <ul className="space-y-2.5 text-xs">
                   {cockpit.priorityActions.map((act) => {
-                    const isOverdue = new Date(act.dueDate) < now;
+                    const isOverdue = overdueActionIds.has(act.id);
+                    const isDueToday = dueTodayActionIds.has(act.id);
                     return (
                       <li
                         key={act.id}
@@ -270,6 +292,11 @@ export default async function OverviewPage() {
                             {isOverdue && (
                               <span className="rounded bg-danger/15 text-danger px-1.5 py-0.5 text-[10px] font-medium">
                                 Overdue
+                              </span>
+                            )}
+                            {!isOverdue && isDueToday && (
+                              <span className="rounded bg-accent/15 text-accent px-1.5 py-0.5 text-[10px] font-medium">
+                                Due today
                               </span>
                             )}
                           </div>

@@ -1,6 +1,9 @@
 import { and, asc, count, desc, eq, inArray, lt, or } from "drizzle-orm";
 import { getDb, isDatabaseConfigured, schema } from "@/db";
-import { calculateBreakfastCapacity } from "@/lib/breakfasts/rules";
+import {
+  calculateBreakfastCapacity,
+  isPaymentOverdue,
+} from "@/lib/breakfasts/rules";
 
 export interface OverviewSummary {
   dbReady: boolean;
@@ -41,6 +44,9 @@ export interface OverviewCockpitData {
     confirmedGuestCount: number;
     guestCapacity: number;
     inviteeCount: number;
+    hasOverdueDeposit: boolean;
+    hasOverdueBalance: boolean;
+    hasOverduePayment: boolean;
   }>;
   priorityActions: Array<{
     id: string;
@@ -133,6 +139,8 @@ export async function getOverviewSummary(): Promise<OverviewSummary> {
   try {
     const db = getDb();
     const now = new Date();
+    const startOfToday = new Date(now);
+    startOfToday.setUTCHours(0, 0, 0, 0);
 
     const [
       [pendingProposals],
@@ -162,7 +170,7 @@ export async function getOverviewSummary(): Promise<OverviewSummary> {
         .where(
           and(
             inArray(schema.followUpActions.status, ["open", "needs_review"]),
-            lt(schema.followUpActions.dueDate, now),
+            lt(schema.followUpActions.dueDate, startOfToday),
           ),
         ),
       db
@@ -362,6 +370,7 @@ export async function getOverviewCockpitData(): Promise<OverviewCockpitData> {
       invitesByEvent.set(i.eventId, list);
     }
 
+    const now = new Date();
     const upcomingBreakfasts = events.map((ev) => {
       const evHosts = hostsByEvent.get(ev.id) ?? [];
       const evInvites = invitesByEvent.get(ev.id) ?? [];
@@ -370,6 +379,16 @@ export async function getOverviewCockpitData(): Promise<OverviewCockpitData> {
         attendingHostCount: evHosts.filter((h) => h.attending).length,
         invitations: evInvites,
       });
+      const hasOverdueDeposit = isPaymentOverdue(
+        ev.depositDueDate,
+        ev.depositPaid,
+        now,
+      );
+      const hasOverdueBalance = isPaymentOverdue(
+        ev.balanceDueDate,
+        ev.balancePaid,
+        now,
+      );
       return {
         id: ev.id,
         title: ev.title,
@@ -380,6 +399,9 @@ export async function getOverviewCockpitData(): Promise<OverviewCockpitData> {
         confirmedGuestCount: cap.confirmedGuestCount,
         guestCapacity: cap.guestCapacity,
         inviteeCount: evInvites.length,
+        hasOverdueDeposit,
+        hasOverdueBalance,
+        hasOverduePayment: hasOverdueDeposit || hasOverdueBalance,
       };
     });
 

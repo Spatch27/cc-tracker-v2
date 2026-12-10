@@ -267,6 +267,7 @@ function invitePriorityRank(inv: SerializedInvitee): number {
 }
 
 const capacityPatchQueueByEvent = new Map<string, Promise<void>>();
+const bulkDraftInFlightEvents = new Set<string>();
 
 function enqueueCapacityPatch(
   eventId: string,
@@ -975,45 +976,53 @@ export function BreakfastWorkspaceClient({
   }
 
   async function bulkDraftInvites(candidateCount: number) {
-    if (
-      !window.confirm(
-        `Queue ${candidateCount} invite draft(s) in Message Approvals for "Not invited yet" contacts with emails?\n\nNothing will be sent automatically — each draft requires founder approval in Message Approvals.`,
-      )
-    ) {
+    if (bulkDraftInFlightEvents.has(ws.event.id) || busy) {
       return;
     }
-    setBusy(true);
-    setBanner(null);
+    bulkDraftInFlightEvents.add(ws.event.id);
     try {
-      const senderId = currentFounderUserId ?? ws.founders[0]?.id;
-      const res = await fetch(`/api/breakfasts/${ws.event.id}/invitees`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action: "bulk_draft_invites",
-          ...(senderId ? { senderUserId: senderId } : {}),
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setBanner({
-          kind: "error",
-          text: data.error ?? "Failed to queue invite drafts",
-        });
+      if (
+        !window.confirm(
+          `Queue ${candidateCount} invite draft(s) in Message Approvals for "Not invited yet" contacts with emails?\n\nNothing will be sent automatically — each draft requires founder approval in Message Approvals.`,
+        )
+      ) {
         return;
       }
-      setBanner({
-        kind: "info",
-        text: `Queued ${data.createdCount ?? 0} invite draft(s) in Message Approvals (${data.skippedCount ?? 0} skipped).`,
-      });
-      await refreshWorkspace();
-    } catch {
-      setBanner({
-        kind: "error",
-        text: "Network error queueing bulk invite drafts",
-      });
+      setBusy(true);
+      setBanner(null);
+      try {
+        const senderId = currentFounderUserId ?? ws.founders[0]?.id;
+        const res = await fetch(`/api/breakfasts/${ws.event.id}/invitees`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "bulk_draft_invites",
+            ...(senderId ? { senderUserId: senderId } : {}),
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          setBanner({
+            kind: "error",
+            text: data.error ?? "Failed to queue invite drafts",
+          });
+          return;
+        }
+        setBanner({
+          kind: "info",
+          text: `Queued ${data.createdCount ?? 0} invite draft(s) in Message Approvals (${data.skippedCount ?? 0} skipped).`,
+        });
+        await refreshWorkspace();
+      } catch {
+        setBanner({
+          kind: "error",
+          text: "Network error queueing bulk invite drafts",
+        });
+      } finally {
+        setBusy(false);
+      }
     } finally {
-      setBusy(false);
+      bulkDraftInFlightEvents.delete(ws.event.id);
     }
   }
 

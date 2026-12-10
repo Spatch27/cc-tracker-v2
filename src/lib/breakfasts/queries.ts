@@ -6,12 +6,17 @@ import {
   calculateBreakfastCapacity,
   computeInviteeLastActivityAt,
   formatLocaleLabel,
+  isActiveOrSentPreEventInviteDraft,
   isPostEventActivity,
   isPostEventMessage,
   normalizeLocale,
   partitionConsumableQueueRows,
   type BreakfastCapacityMetrics,
 } from "./rules";
+import {
+  getSuppressedPersonSet,
+  matchesSuppressedSet,
+} from "@/lib/governance/do-not-contact";
 
 export async function loadBreakfastCapacityForEvent(
   db: AppDatabase,
@@ -64,7 +69,15 @@ export async function loadFullBreakfastWorkspace(
   const personIds = invitations.map((i) => i.folkPersonLinkId);
   const invitationIds = invitations.map((i) => i.id);
 
-  const [people, historyRows, feedbackRows, referralRows, eventMessages, eventActivities] = await Promise.all([
+  const [
+    people,
+    historyRows,
+    feedbackRows,
+    referralRows,
+    eventMessages,
+    eventActivities,
+    suppressedSet,
+  ] = await Promise.all([
     personIds.length > 0
       ? db
           .select()
@@ -100,6 +113,7 @@ export async function loadFullBreakfastWorkspace(
       .from(schema.outreachActivities)
       .where(eq(schema.outreachActivities.breakfastEventId, eventId))
       .orderBy(desc(schema.outreachActivities.occurredAt)),
+    getSuppressedPersonSet(db),
   ]);
 
   const companyIds = Array.from(
@@ -173,12 +187,25 @@ export async function loadFullBreakfastWorkspace(
     }
 
     const invHistory = historyByInvitation.get(inv.id) ?? [];
-    const inviteDraftMsg = eventMessages.find(
-      (m) =>
-        m.folkPersonLinkId === inv.folkPersonLinkId &&
-        m.status !== "rejected" &&
-        !isPostEventMessage(m, event.eventDate),
-    );
+    const inviteDraftMsg =
+      eventMessages.find(
+        (m) =>
+          m.folkPersonLinkId === inv.folkPersonLinkId &&
+          isActiveOrSentPreEventInviteDraft(m, event.eventDate),
+      ) ??
+      eventMessages.find(
+        (m) =>
+          m.folkPersonLinkId === inv.folkPersonLinkId &&
+          m.status !== "rejected" &&
+          !isPostEventMessage(m, event.eventDate),
+      );
+    const effectiveSuppressed = person
+      ? person.contactSuppressed ||
+        matchesSuppressedSet(suppressedSet, {
+          folkPersonLinkId: person.id,
+          recipientAddress: person.email,
+        })
+      : false;
     const allPersonActs = eventActivities.filter(
       (a) => a.folkPersonLinkId === inv.folkPersonLinkId,
     );
@@ -197,7 +224,7 @@ export async function loadFullBreakfastWorkspace(
             email: person.email,
             jobTitle: person.jobTitle,
             linkedinUrl: person.linkedinUrl,
-            contactSuppressed: person.contactSuppressed,
+            contactSuppressed: effectiveSuppressed,
             suppressionReason: person.suppressionReason,
             companyName: company?.name ?? null,
           }

@@ -225,7 +225,7 @@ export function AdminAgentsPanel({
           className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-4 py-2 text-xs font-semibold text-accent-foreground disabled:opacity-40"
         >
           <Plus className="h-3.5 w-3.5" />
-          Create Agent Identity
+          {busy ? "Issuing..." : "Issue Token"}
         </button>
       </form>
 
@@ -243,7 +243,7 @@ export function AdminAgentsPanel({
                 className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-lg border border-border bg-surface-elevated p-3.5"
               >
                 <div className="space-y-1">
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-2 flex-wrap">
                     <span className="text-sm font-medium">{agent.name}</span>
                     <code className="text-xs font-mono text-muted">
                       {agent.tokenPrefix}…
@@ -258,8 +258,17 @@ export function AdminAgentsPanel({
                       </span>
                     )}
                   </div>
+                  {agent.description && (
+                    <p className="text-xs text-muted">{agent.description}</p>
+                  )}
                   <p className="text-xs font-mono text-muted">
                     Scopes: {agent.scopes.join(", ")}
+                  </p>
+                  <p className="text-[11px] text-muted">
+                    Last used:{" "}
+                    {agent.lastUsedAt
+                      ? new Date(agent.lastUsedAt).toLocaleString("en-GB")
+                      : "Never"}
                   </p>
                 </div>
 

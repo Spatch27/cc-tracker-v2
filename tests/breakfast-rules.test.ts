@@ -10,6 +10,7 @@ import {
   evaluateInvitationAcceptance,
   evaluateManualWaitlistConfirm,
   evaluateManualWaitlistOffer,
+  isActiveOrSentPreEventInviteDraft,
   isPaymentOverdue,
   isPostEventActivity,
   isPostEventMessage,
@@ -19,8 +20,10 @@ import {
   removeLocaleFromCarryForward,
   selectAutomaticCarryForwardCandidates,
   selectBulkInviteDraftCandidates,
+  selectDeterministicSeatWinnerId,
   shouldDemoteForOverbooking,
   shouldRunCarryForwardSync,
+  shouldRunPostSaveCapacityCheck,
 } from "@/lib/breakfasts/rules";
 
 describe("CMO Breakfast domain rules (Phase 2 exit checks)", () => {
@@ -577,5 +580,41 @@ describe("CMO Breakfast domain rules (Phase 2 exit checks)", () => {
     expect(isPaymentOverdue("2026-12-10T00:00:00.000Z", false, now)).toBe(false);
     expect(isPaymentOverdue("2026-12-15T00:00:00.000Z", false, now)).toBe(false);
     expect(isPaymentOverdue(null, false, now)).toBe(false);
+
+    expect(
+      shouldRunPostSaveCapacityCheck({
+        wasConfirmedSeat: true,
+        isNowConfirmedSeat: true,
+      }),
+    ).toBe(false);
+    expect(
+      shouldRunPostSaveCapacityCheck({
+        wasConfirmedSeat: false,
+        isNowConfirmedSeat: true,
+      }),
+    ).toBe(true);
+    expect(
+      selectDeterministicSeatWinnerId([{ id: "inv-b" }, { id: "inv-a" }]),
+    ).toBe("inv-a");
+    expect(
+      isActiveOrSentPreEventInviteDraft(
+        {
+          status: "sent",
+          subject: "Invitation: Bristol Breakfast",
+          createdAt: "2026-12-20T09:00:00.000Z",
+        },
+        "2026-12-15T08:30:00.000Z",
+      ),
+    ).toBe(true);
+    expect(
+      isActiveOrSentPreEventInviteDraft(
+        {
+          status: "failed",
+          subject: "Invitation: Bristol Breakfast",
+          createdAt: "2026-12-01T09:00:00.000Z",
+        },
+        "2026-12-15T08:30:00.000Z",
+      ),
+    ).toBe(false);
   });
 });

@@ -259,6 +259,7 @@ export async function PATCH(
           .select({
             id: schema.breakfastInvitations.id,
             eventId: schema.breakfastInvitations.eventId,
+            responseStatus: schema.breakfastInvitations.responseStatus,
           })
           .from(schema.breakfastInvitations)
           .where(
@@ -282,9 +283,11 @@ export async function PATCH(
             .limit(1);
 
           if (alreadyOnTarget) {
-            await db
-              .delete(schema.breakfastInvitations)
-              .where(eq(schema.breakfastInvitations.id, ci.id));
+            if (ci.responseStatus === "provisional") {
+              await db
+                .delete(schema.breakfastInvitations)
+                .where(eq(schema.breakfastInvitations.id, ci.id));
+            }
           } else {
             await db
               .update(schema.breakfastInvitations)

@@ -1,8 +1,12 @@
 import { z } from "zod";
-import { isDatabaseConfigured } from "@/db";
+import { getDb, isDatabaseConfigured } from "@/db";
 import { errorResponse } from "@/lib/api-auth";
 import { requireFounderSession } from "@/lib/auth";
 import { recordAuditEvent } from "@/lib/governance/audit";
+import {
+  findSuppressedRecipient,
+  formatDoNotContactError,
+} from "@/lib/governance/do-not-contact";
 import {
   createDrizzleMessageStore,
   MessageGovernanceService,
@@ -36,7 +40,8 @@ export async function POST(
 
     const { id } = await context.params;
     const body = approveSchema.parse(await request.json());
-    const service = new MessageGovernanceService(createDrizzleMessageStore());
+    const store = createDrizzleMessageStore();
+    const service = new MessageGovernanceService(store);
 
     if (body.decision === "reject") {
       const message = await service.rejectMessage({
@@ -58,6 +63,20 @@ export async function POST(
       const { approvalTokenHash: _omitted, ...safeRejected } = message;
       void _omitted;
       return Response.json({ message: safeRejected });
+    }
+
+    const existing = await store.getById(id);
+    if (existing) {
+      const suppressed = await findSuppressedRecipient(getDb(), {
+        folkPersonLinkId: existing.folkPersonLinkId,
+        recipientAddress: existing.recipientAddress,
+      });
+      if (suppressed) {
+        return Response.json(
+          { error: formatDoNotContactError(suppressed.fullName, "approve") },
+          { status: 409 },
+        );
+      }
     }
 
     const result = await service.approveMessage({

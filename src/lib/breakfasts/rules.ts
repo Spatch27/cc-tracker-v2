@@ -478,6 +478,36 @@ export function shouldDemoteForOverbooking(
   return isConfirmedSeat && capacity.confirmedGuestCount > capacity.guestCapacity;
 }
 
+export function shouldRunPostSaveCapacityCheck(params: {
+  wasConfirmedSeat: boolean;
+  isNowConfirmedSeat: boolean;
+}): boolean {
+  return !params.wasConfirmedSeat && params.isNowConfirmedSeat;
+}
+
+export function selectDeterministicSeatWinnerId(
+  candidates: readonly { id: string }[],
+): string | null {
+  if (candidates.length === 0) return null;
+  let winner = candidates[0].id;
+  for (let i = 1; i < candidates.length; i += 1) {
+    if (candidates[i].id < winner) {
+      winner = candidates[i].id;
+    }
+  }
+  return winner;
+}
+
+export function isActiveOrSentPreEventInviteDraft(
+  msg: { status: string; subject?: string | null; createdAt: Date | string },
+  eventDate: Date | string,
+): boolean {
+  return (
+    ["draft", "awaiting_approval", "approved", "sent"].includes(msg.status) &&
+    !isPostEventMessage(msg, eventDate)
+  );
+}
+
 export function partitionConsumableQueueRows<
   T extends { id: string; folkPersonLinkId: string },
 >(

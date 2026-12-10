@@ -11,11 +11,13 @@ import {
 import {
   buildInviteDraftMessage,
   evaluateInvitationAcceptance,
+  isActiveOrSentPreEventInviteDraft,
   isConfirmedGuestSeat,
   normalizeCarryForwardLocales,
   selectBulkInviteDraftCandidates,
 } from "@/lib/breakfasts/rules";
 import { recordAuditEvent } from "@/lib/governance/audit";
+import { findSuppressedRecipient } from "@/lib/governance/do-not-contact";
 import { computeMessageContentHash } from "@/lib/governance/hashing";
 
 export const dynamic = "force-dynamic";
@@ -330,9 +332,49 @@ export async function PATCH(
         (i) => i.responseStatus === "provisional",
       ).length;
 
+      let createdCount = 0;
+
       for (const inv of candidates) {
         const person = inv.person!;
         const email = person.email!.trim();
+
+        const suppressed = await findSuppressedRecipient(db, {
+          folkPersonLinkId: inv.folkPersonLinkId,
+          recipientAddress: email,
+        });
+        if (suppressed) {
+          continue;
+        }
+
+        const existingMsgs = await db
+          .select({
+            id: schema.messageApprovals.id,
+            status: schema.messageApprovals.status,
+            subject: schema.messageApprovals.subject,
+            createdAt: schema.messageApprovals.createdAt,
+          })
+          .from(schema.messageApprovals)
+          .where(
+            and(
+              eq(schema.messageApprovals.breakfastEventId, eventId),
+              eq(schema.messageApprovals.folkPersonLinkId, inv.folkPersonLinkId),
+              inArray(schema.messageApprovals.status, [
+                "draft",
+                "awaiting_approval",
+                "approved",
+                "sent",
+              ]),
+            ),
+          );
+
+        if (
+          existingMsgs.some((m) =>
+            isActiveOrSentPreEventInviteDraft(m, ws.event.eventDate),
+          )
+        ) {
+          continue;
+        }
+
         const draft = buildInviteDraftMessage({
           firstName: person.fullName.split(/\s+/)[0] || person.fullName,
           locale: ws.event.locale,
@@ -363,7 +405,10 @@ export async function PATCH(
           proposedByUserId: founder.userId,
           status: "awaiting_approval",
         });
+        createdCount += 1;
       }
+
+      const skippedCount = Math.max(0, provisionalCount - createdCount);
 
       await recordAuditEvent({
         actorType: "human",
@@ -372,16 +417,16 @@ export async function PATCH(
         entityType: "breakfast_event",
         entityId: eventId,
         newValue: {
-          createdCount: candidates.length,
-          skippedCount: Math.max(0, provisionalCount - candidates.length),
+          createdCount,
+          skippedCount,
         },
         outcome: "succeeded",
       });
 
       return Response.json({
         ok: true,
-        createdCount: candidates.length,
-        skippedCount: Math.max(0, provisionalCount - candidates.length),
+        createdCount,
+        skippedCount,
       });
     }
 

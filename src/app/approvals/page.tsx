@@ -8,6 +8,10 @@ import {
 import { getDb, isDatabaseConfigured, schema } from "@/db";
 import { getFounderAccessState } from "@/lib/auth";
 import { ensureAllowlistedFounders, type FounderOption } from "@/lib/founders";
+import {
+  getSuppressedPersonSet,
+  matchesSuppressedSet,
+} from "@/lib/governance/do-not-contact";
 
 export const dynamic = "force-dynamic";
 
@@ -24,13 +28,14 @@ export default async function ApprovalsPage() {
   if (isDatabaseConfigured()) {
     try {
       const db = getDb();
-      const [rows, founderRows] = await Promise.all([
+      const [rows, founderRows, suppressedSet] = await Promise.all([
         db
           .select()
           .from(schema.messageApprovals)
           .orderBy(desc(schema.messageApprovals.createdAt))
           .limit(100),
         ensureAllowlistedFounders(db),
+        getSuppressedPersonSet(db),
       ]);
       dbReady = true;
       founders = founderRows;
@@ -38,6 +43,10 @@ export default async function ApprovalsPage() {
         void _omitted;
         return {
           ...m,
+          recipientDoNotContact: matchesSuppressedSet(suppressedSet, {
+            folkPersonLinkId: m.folkPersonLinkId,
+            recipientAddress: m.recipientAddress,
+          }),
           approvedAt: m.approvedAt ? m.approvedAt.toISOString() : null,
           executedAt: m.executedAt ? m.executedAt.toISOString() : null,
           createdAt: m.createdAt.toISOString(),

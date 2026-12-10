@@ -6,6 +6,7 @@ import {
   Check,
   Copy,
   Edit3,
+  ExternalLink,
   MailCheck,
   Plus,
   Send,
@@ -41,6 +42,7 @@ export interface SerializedMessageApproval {
   executedAt: string | null;
   executionNote: string | null;
   linkedActivityId: string | null;
+  recipientDoNotContact?: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -64,6 +66,7 @@ export function ApprovalsClient({
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [showAdvanced, setShowAdvanced] = useState(false);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   // Ephemeral approval tokens issued in the current session (never stored in DB plaintext)
   const [issuedTokens, setIssuedTokens] = useState<Record<string, string>>({});
@@ -127,7 +130,29 @@ export function ApprovalsClient({
   });
 
   function updateMessageInList(updated: SerializedMessageApproval) {
-    setMessages((prev) => prev.map((m) => (m.id === updated.id ? updated : m)));
+    setMessages((prev) =>
+      prev.map((m) =>
+        m.id === updated.id
+          ? {
+              ...updated,
+              recipientDoNotContact:
+                updated.recipientDoNotContact ?? m.recipientDoNotContact,
+            }
+          : m,
+      ),
+    );
+  }
+
+  async function handleCopyText(key: string, value: string) {
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopiedKey(key);
+      window.setTimeout(() => {
+        setCopiedKey((current) => (current === key ? null : current));
+      }, 1800);
+    } catch {
+      setError("Could not copy to clipboard");
+    }
   }
 
   async function handleCreateDraft(e: React.FormEvent) {
@@ -478,6 +503,11 @@ export function ApprovalsClient({
                       <span className="text-[11px] text-muted">
                         Sender: {sender?.name ?? m.senderUserId}
                       </span>
+                      {m.recipientDoNotContact && (
+                        <span className="rounded-full border border-danger/40 bg-danger/10 px-2.5 py-0.5 text-[11px] font-medium text-danger">
+                          Do Not Contact
+                        </span>
+                      )}
                     </div>
 
                     <h2 className="text-base font-semibold text-foreground mt-1.5">
@@ -696,9 +726,14 @@ export function ApprovalsClient({
                         <>
                           <button
                             type="button"
-                            disabled={busyId === m.id}
+                            disabled={busyId === m.id || Boolean(m.recipientDoNotContact)}
+                            title={
+                              m.recipientDoNotContact
+                                ? "Blocked: recipient is marked Do Not Contact"
+                                : undefined
+                            }
                             onClick={() => handleApproveOrReject(m, "approve")}
-                            className="inline-flex items-center gap-1 rounded-lg bg-accent px-3 py-1.5 text-xs font-semibold text-accent-foreground hover:opacity-90"
+                            className="inline-flex items-center gap-1 rounded-lg bg-accent px-3 py-1.5 text-xs font-semibold text-accent-foreground hover:opacity-90 disabled:opacity-40"
                           >
                             <Check className="h-3 w-3" />
                             Approve Exact Version
@@ -714,28 +749,79 @@ export function ApprovalsClient({
                         </>
                       )}
 
-                      {m.status === "approved" && (
-                        <>
-                          <button
-                            type="button"
-                            disabled={busyId === m.id}
-                            onClick={() => handleFounderMarkSent(m)}
-                            className="inline-flex items-center gap-1 rounded-lg bg-accent px-3 py-1.5 text-xs font-semibold text-accent-foreground hover:opacity-90"
-                          >
-                            <Send className="h-3 w-3" />
-                            Mark as sent
-                          </button>
-                          {showAdvanced && !isExecOpen && (
+                      {m.status === "approved" && (() => {
+                        const subjectAndBody = m.subject
+                          ? `Subject: ${m.subject}\n\n${m.body}`
+                          : m.body;
+                        const mailtoHref =
+                          m.channel === "email" && !m.recipientDoNotContact
+                            ? `mailto:${encodeURIComponent(m.recipientAddress)}?subject=${encodeURIComponent(m.subject ?? "")}&body=${encodeURIComponent(m.body)}`
+                            : null;
+                        const canOpenMailto = Boolean(
+                          mailtoHref && mailtoHref.length <= 1800,
+                        );
+
+                        return (
+                          <>
                             <button
                               type="button"
-                              onClick={() => openReportExecution(m)}
-                              className="inline-flex items-center gap-1 rounded-lg border border-accent/40 bg-accent/15 px-3 py-1.5 text-xs font-medium text-accent hover:bg-accent/25"
+                              disabled={busyId === m.id || Boolean(m.recipientDoNotContact)}
+                              title={
+                                m.recipientDoNotContact
+                                  ? "Blocked: recipient is marked Do Not Contact"
+                                  : undefined
+                              }
+                              onClick={() => handleFounderMarkSent(m)}
+                              className="inline-flex items-center gap-1 rounded-lg bg-accent px-3 py-1.5 text-xs font-semibold text-accent-foreground hover:opacity-90 disabled:opacity-40"
                             >
-                              Record Token Execution
+                              <Send className="h-3 w-3" />
+                              Mark as sent
                             </button>
-                          )}
-                        </>
-                      )}
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleCopyText(`email:${m.id}`, m.recipientAddress)
+                              }
+                              className="inline-flex items-center gap-1 rounded-lg border border-border px-3 py-1.5 text-xs text-muted hover:text-foreground"
+                            >
+                              <Copy className="h-3 w-3" />
+                              {copiedKey === `email:${m.id}`
+                                ? "Copied email"
+                                : "Copy email"}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleCopyText(`body:${m.id}`, subjectAndBody)
+                              }
+                              className="inline-flex items-center gap-1 rounded-lg border border-border px-3 py-1.5 text-xs text-muted hover:text-foreground"
+                            >
+                              <Copy className="h-3 w-3" />
+                              {copiedKey === `body:${m.id}`
+                                ? "Copied draft"
+                                : "Copy subject + body"}
+                            </button>
+                            {canOpenMailto && mailtoHref && (
+                              <a
+                                href={mailtoHref}
+                                className="inline-flex items-center gap-1 rounded-lg border border-border px-3 py-1.5 text-xs text-muted hover:text-foreground"
+                              >
+                                <ExternalLink className="h-3 w-3" />
+                                Open in Mail
+                              </a>
+                            )}
+                            {showAdvanced && !isExecOpen && (
+                              <button
+                                type="button"
+                                onClick={() => openReportExecution(m)}
+                                className="inline-flex items-center gap-1 rounded-lg border border-accent/40 bg-accent/15 px-3 py-1.5 text-xs font-medium text-accent hover:bg-accent/25"
+                              >
+                                Record Token Execution
+                              </button>
+                            )}
+                          </>
+                        );
+                      })()}
                     </div>
                   )}
               </div>

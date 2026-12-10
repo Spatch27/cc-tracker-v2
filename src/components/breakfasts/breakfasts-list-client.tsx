@@ -83,6 +83,8 @@ export function BreakfastsListClient({
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [pendingLastCityRemoval, setPendingLastCityRemoval] =
+    useState<SerializedQueuedItem | null>(null);
 
   const allLocales = Array.from(
     new Set([...PRESET_LOCALES, ...events.map((e) => e.locale)]),
@@ -257,18 +259,15 @@ export function BreakfastsListClient({
     }
   }
 
-  async function removeQueuedItem(item: SerializedQueuedItem) {
+  async function executeRemoveQueuedItem(
+    item: SerializedQueuedItem,
+    keepStatus: boolean,
+  ) {
     const { nextLocales, isEmpty } = removeLocaleFromCarryForward(
       item.sourceCarryForwardLocales,
       item.locale,
     );
-    let keepStatus = true;
-    if (isEmpty) {
-      keepStatus = window.confirm(
-        `Removing ${item.locale} leaves no carry-forward cities for ${item.fullName} on "${item.sourceEventTitle}".\n\nClick OK to keep their status as "Interested – next time", or Cancel to also revert their status to "Invited (no reply)".`,
-      );
-    }
-
+    setPendingLastCityRemoval(null);
     setError(null);
     setNotice(null);
     setRemovingQueueId(item.id);
@@ -303,6 +302,18 @@ export function BreakfastsListClient({
     } finally {
       setRemovingQueueId(null);
     }
+  }
+
+  function removeQueuedItem(item: SerializedQueuedItem) {
+    const { isEmpty } = removeLocaleFromCarryForward(
+      item.sourceCarryForwardLocales,
+      item.locale,
+    );
+    if (isEmpty) {
+      setPendingLastCityRemoval(item);
+      return;
+    }
+    void executeRemoveQueuedItem(item, true);
   }
 
   return (
@@ -639,6 +650,62 @@ export function BreakfastsListClient({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {pendingLastCityRemoval && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
+          onClick={() => setPendingLastCityRemoval(null)}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl border border-border bg-surface p-6 space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 className="text-base font-semibold">
+                  Last carry-forward city removed
+                </h2>
+                <p className="text-xs text-muted mt-1">
+                  Removing <strong>{pendingLastCityRemoval.locale}</strong> leaves no
+                  carry-forward cities for{" "}
+                  <strong>{pendingLastCityRemoval.fullName}</strong> on &ldquo;
+                  {pendingLastCityRemoval.sourceEventTitle}&rdquo;. Choose how to
+                  update that invitation, or close to make no change:
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label="Close without changing"
+                onClick={() => setPendingLastCityRemoval(null)}
+                className="text-muted hover:text-foreground"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="flex flex-col gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() =>
+                  void executeRemoveQueuedItem(pendingLastCityRemoval, true)
+                }
+                className="w-full rounded-lg bg-accent px-4 py-2 text-xs font-semibold text-accent-foreground hover:opacity-90"
+              >
+                Keep Interested – next time
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  void executeRemoveQueuedItem(pendingLastCityRemoval, false)
+                }
+                className="w-full rounded-lg border border-warning/40 bg-warning/10 px-4 py-2 text-xs font-medium text-warning hover:bg-warning/20"
+              >
+                Revert to Invited (no reply)
+              </button>
+            </div>
           </div>
         </div>
       )}

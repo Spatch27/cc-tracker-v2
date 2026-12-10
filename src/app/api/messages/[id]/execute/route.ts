@@ -1,8 +1,11 @@
-import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 import { getDb, isDatabaseConfigured, schema } from "@/db";
 import { authenticateFounderOrAgent, errorResponse } from "@/lib/api-auth";
-import { deriveInvitationPatchForSentMessage } from "@/lib/breakfasts/rules";
+import { advanceBreakfastInvitationForSentMessage } from "@/lib/breakfasts/mutations";
+import {
+  findSuppressedRecipient,
+  formatDoNotContactError,
+} from "@/lib/governance/do-not-contact";
 import { recordAuditEvent } from "@/lib/governance/audit";
 import {
   createDrizzleMessageStore,
@@ -48,6 +51,22 @@ export async function POST(
     const body = executeSchema.parse(await request.json());
     const store = createDrizzleMessageStore();
     const service = new MessageGovernanceService(store);
+
+    const existing = await store.getById(id);
+    const requestedOutcome =
+      body.mode === "founder_mark_sent" ? "sent" : body.outcome;
+    if (existing && requestedOutcome === "sent") {
+      const suppressed = await findSuppressedRecipient(getDb(), {
+        folkPersonLinkId: existing.folkPersonLinkId,
+        recipientAddress: existing.recipientAddress,
+      });
+      if (suppressed) {
+        return Response.json(
+          { error: formatDoNotContactError(suppressed.fullName, "send") },
+          { status: 409 },
+        );
+      }
+    }
 
     let linkedActivityId: string | null = null;
     let result: {
@@ -114,83 +133,17 @@ export async function POST(
       }
     }
 
-    let invitationUpdated: {
-      invitationId: string;
-      responseStatus: string;
-      chaseStatus: string;
-    } | null = null;
-
-    if (
-      !result.replayed &&
-      finalOutcome === "sent" &&
-      result.message.breakfastEventId &&
-      result.message.folkPersonLinkId
-    ) {
-      const db = getDb();
-      const [[ev], [inv]] = await Promise.all([
-        db
-          .select({ eventDate: schema.breakfastEvents.eventDate })
-          .from(schema.breakfastEvents)
-          .where(eq(schema.breakfastEvents.id, result.message.breakfastEventId))
-          .limit(1),
-        db
-          .select()
-          .from(schema.breakfastInvitations)
-          .where(
-            and(
-              eq(
-                schema.breakfastInvitations.eventId,
-                result.message.breakfastEventId,
-              ),
-              eq(
-                schema.breakfastInvitations.folkPersonLinkId,
-                result.message.folkPersonLinkId,
-              ),
-            ),
-          )
-          .limit(1),
-      ]);
-
-      if (ev && inv) {
-        const invPatch = deriveInvitationPatchForSentMessage({
-          messageSubject: result.message.subject,
-          messageCreatedAt: result.message.createdAt,
-          eventDate: ev.eventDate,
-          currentResponseStatus: inv.responseStatus,
-          currentChaseStatus: inv.chaseStatus,
-        });
-
-        if (invPatch) {
-          await db
-            .update(schema.breakfastInvitations)
-            .set({
-              responseStatus: invPatch.responseStatus,
-              chaseStatus: invPatch.chaseStatus,
-              updatedAt: new Date(),
-            })
-            .where(eq(schema.breakfastInvitations.id, inv.id));
-
-          await db.insert(schema.breakfastInvitationHistory).values({
-            invitationId: inv.id,
-            changedByUserId:
-              actor.kind === "human" ? actor.founder.userId : null,
-            previousResponseStatus: inv.responseStatus,
-            newResponseStatus: invPatch.responseStatus,
-            previousAttendanceOutcome: inv.attendanceOutcome,
-            newAttendanceOutcome: inv.attendanceOutcome,
-            previousWaitlistStatus: inv.waitlistStatus,
-            newWaitlistStatus: inv.waitlistStatus,
+    const invitationUpdated =
+      !result.replayed && finalOutcome === "sent"
+        ? await advanceBreakfastInvitationForSentMessage(getDb(), {
+            breakfastEventId: result.message.breakfastEventId,
+            folkPersonLinkId: result.message.folkPersonLinkId,
+            subject: result.message.subject,
+            createdAt: result.message.createdAt,
+            actorUserId: actor.kind === "human" ? actor.founder.userId : null,
             note: "Invite marked as sent in Message Approvals",
-          });
-
-          invitationUpdated = {
-            invitationId: inv.id,
-            responseStatus: invPatch.responseStatus,
-            chaseStatus: invPatch.chaseStatus,
-          };
-        }
-      }
-    }
+          })
+        : null;
 
     await recordAuditEvent({
       actorType: actor.kind,

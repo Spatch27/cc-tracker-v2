@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { flagActionsForInboundReply } from "@/lib/actions/follow-ups";
 import {
   assertFounderGoldCap,
+  classifyFollowUpActions,
   deduplicateTimelineActivities,
   evaluateAccountFit,
   GoldListRuleError,
@@ -210,5 +211,26 @@ describe("Gold-list domain rules & priority outreach acceptance scenario", () =>
     expect(inboundNorm.direction).toBe("inbound");
     expect(inboundNorm.channel).toBe("email");
     expect(inboundNorm.conversationKey).toBe("thr_99");
+  });
+
+  it("classifies actions due today at 00:00 UTC as dueToday rather than overdue", () => {
+    const now = new Date("2026-12-10T10:15:00.000Z");
+    const classified = classifyFollowUpActions(
+      [
+        {
+          id: "due-today-midnight",
+          dueDate: new Date("2026-12-10T00:00:00.000Z"),
+          status: "open",
+        },
+        {
+          id: "overdue-yesterday",
+          dueDate: new Date("2026-12-09T23:59:59.000Z"),
+          status: "open",
+        },
+      ],
+      now,
+    );
+    expect(classified.dueToday.map((a) => a.id)).toEqual(["due-today-midnight"]);
+    expect(classified.overdue.map((a) => a.id)).toEqual(["overdue-yesterday"]);
   });
 });

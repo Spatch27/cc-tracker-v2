@@ -10,6 +10,7 @@ import {
   type AgentIdentityRecord,
 } from "@/lib/agent-auth";
 import type { AgentScope } from "@/lib/agent-scopes";
+import { advanceBreakfastInvitationForSentMessage } from "@/lib/breakfasts/mutations";
 import { buildBreakfastPrereadContext } from "@/lib/breakfasts/preread";
 import {
   listBreakfastsSummary,
@@ -24,6 +25,10 @@ import {
   loadGoldAccountWorkspace,
 } from "@/lib/gold-lists/queries";
 import { recordAuditEvent } from "@/lib/governance/audit";
+import {
+  findSuppressedRecipient,
+  formatDoNotContactError,
+} from "@/lib/governance/do-not-contact";
 import {
   createDrizzleMessageStore,
   MessageGovernanceService,
@@ -621,6 +626,13 @@ export function createDefaultMcpHandlers(agent: AgentIdentityRecord): McpToolHan
     async submit_message_draft(args) {
       if (!isDatabaseConfigured()) throw new Error("Database is not configured");
       const input = draftArgsSchema.parse(args);
+      const suppressed = await findSuppressedRecipient(getDb(), {
+        folkPersonLinkId: input.folkPersonLinkId ?? null,
+        recipientAddress: input.recipientAddress,
+      });
+      if (suppressed) {
+        throw new Error(formatDoNotContactError(suppressed.fullName, "draft"));
+      }
       const service = new MessageGovernanceService(createDrizzleMessageStore());
       const message = await service.createDraft({
         goldAccountId: input.goldAccountId ?? null,
@@ -701,9 +713,25 @@ export function createDefaultMcpHandlers(agent: AgentIdentityRecord): McpToolHan
         }
       }
 
+      const invitationUpdated =
+        !result.replayed && input.outcome === "sent"
+          ? await advanceBreakfastInvitationForSentMessage(getDb(), {
+              breakfastEventId: result.message.breakfastEventId,
+              folkPersonLinkId: result.message.folkPersonLinkId,
+              subject: result.message.subject,
+              createdAt: result.message.createdAt,
+              actorUserId: null,
+              note: "Invite reported as sent by agent",
+            })
+          : null;
+
       const { approvalTokenHash: _omitted, ...safe } = result.message;
       void _omitted;
-      return { message: { ...safe, linkedActivityId }, replayed: result.replayed };
+      return {
+        message: { ...safe, linkedActivityId },
+        replayed: result.replayed,
+        invitationUpdated,
+      };
     },
 
     async log_outreach_activity(args) {

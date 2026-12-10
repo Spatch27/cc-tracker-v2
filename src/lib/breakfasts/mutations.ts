@@ -5,6 +5,7 @@ import { loadBreakfastCapacityForEvent } from "@/lib/breakfasts/queries";
 import {
   BreakfastRuleError,
   calculateBreakfastCapacity,
+  deriveInvitationPatchForSentMessage,
   evaluateCancellation,
   evaluateInvitationAcceptance,
   evaluateManualWaitlistConfirm,
@@ -14,8 +15,10 @@ import {
   normalizeLocale,
   planCarryForwardDiff,
   selectAutomaticCarryForwardCandidates,
+  selectDeterministicSeatWinnerId,
   shouldDemoteForOverbooking,
   shouldRunCarryForwardSync,
+  shouldRunPostSaveCapacityCheck,
   type AttendanceOutcome,
   type BreakfastCapacityMetrics,
   type ResponseStatus,
@@ -421,6 +424,7 @@ export async function applyBreakfastInvitationUpdate(
   let nextAttendance = existing.attendanceOutcome;
   let nextWaitlist = existing.waitlistStatus;
   let wasAutoWaitlisted = false;
+  const wasConfirmedSeat = isConfirmedGuestSeat(existing);
 
   if (input.responseStatus !== undefined) {
     if (input.responseStatus === "accepted") {
@@ -533,21 +537,22 @@ export async function applyBreakfastInvitationUpdate(
   let postSaveCapacityCheck: Awaited<
     ReturnType<typeof loadBreakfastCapacityForEvent>
   > | null = null;
-  if (
-    (nextResponse === "accepted" ||
-      input.waitlistAction === "confirm_replacement") &&
-    isConfirmedGuestSeat(updated)
-  ) {
+  const newlyConfirmedSeat = shouldRunPostSaveCapacityCheck({
+    wasConfirmedSeat,
+    isNowConfirmedSeat: isConfirmedGuestSeat(updated),
+  });
+
+  if (newlyConfirmedSeat) {
     postSaveCapacityCheck = await loadBreakfastCapacityForEvent(
       db,
       input.eventId,
     );
     if (shouldDemoteForOverbooking(postSaveCapacityCheck.capacity, true)) {
+      const preDemoteWaitlist = updated.waitlistStatus;
       const [demoted] = await db
         .update(schema.breakfastInvitations)
         .set({
           responseStatus: "accepted",
-          attendanceOutcome: "pending",
           waitlistStatus: "waitlisted",
           updatedAt: new Date(),
         })
@@ -558,8 +563,90 @@ export async function applyBreakfastInvitationUpdate(
       }
       wasAutoWaitlisted = true;
       nextResponse = "accepted";
-      nextAttendance = "pending";
       nextWaitlist = "waitlisted";
+
+      // If two overlapping accepts demoted each other and left seat(s) free,
+      // attempt deterministic recovery so a free seat isn't stranded.
+      const afterDemote = await loadBreakfastCapacityForEvent(
+        db,
+        input.eventId,
+      );
+      postSaveCapacityCheck = afterDemote;
+      if (afterDemote.capacity.availableGuestPlaces > 0) {
+        const alreadyConfirmedIds = new Set(
+          afterDemote.invitations
+            .filter((inv) => isConfirmedGuestSeat(inv))
+            .map((inv) => inv.id),
+        );
+        const [reconfirmed] = await db
+          .update(schema.breakfastInvitations)
+          .set({
+            responseStatus: "accepted",
+            waitlistStatus: preDemoteWaitlist,
+            updatedAt: new Date(),
+          })
+          .where(eq(schema.breakfastInvitations.id, input.invitationId))
+          .returning();
+        if (reconfirmed) {
+          updated = reconfirmed;
+        }
+
+        const afterReconfirm = await loadBreakfastCapacityForEvent(
+          db,
+          input.eventId,
+        );
+        postSaveCapacityCheck = afterReconfirm;
+
+        if (shouldDemoteForOverbooking(afterReconfirm.capacity, true)) {
+          const newlyReconfirmed = afterReconfirm.invitations.filter(
+            (inv) =>
+              isConfirmedGuestSeat(inv) && !alreadyConfirmedIds.has(inv.id),
+          );
+          const excess = Math.max(
+            1,
+            afterReconfirm.capacity.confirmedGuestCount -
+              afterReconfirm.capacity.guestCapacity,
+          );
+          const keepCount = Math.max(0, newlyReconfirmed.length - excess);
+          let shouldKeep = false;
+          if (keepCount === 1) {
+            shouldKeep =
+              selectDeterministicSeatWinnerId(newlyReconfirmed) ===
+              input.invitationId;
+          } else if (keepCount > 1) {
+            const sortedIds = newlyReconfirmed
+              .map((inv) => inv.id)
+              .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+            shouldKeep = sortedIds.slice(0, keepCount).includes(input.invitationId);
+          }
+
+          if (!shouldKeep) {
+            const [reDemoted] = await db
+              .update(schema.breakfastInvitations)
+              .set({
+                responseStatus: "accepted",
+                waitlistStatus: "waitlisted",
+                updatedAt: new Date(),
+              })
+              .where(eq(schema.breakfastInvitations.id, input.invitationId))
+              .returning();
+            if (reDemoted) {
+              updated = reDemoted;
+            }
+            wasAutoWaitlisted = true;
+            nextResponse = "accepted";
+            nextWaitlist = "waitlisted";
+          } else {
+            wasAutoWaitlisted = false;
+            nextResponse = "accepted";
+            nextWaitlist = preDemoteWaitlist;
+          }
+        } else {
+          wasAutoWaitlisted = false;
+          nextResponse = "accepted";
+          nextWaitlist = preDemoteWaitlist;
+        }
+      }
     }
   }
 
@@ -703,5 +790,86 @@ export async function applyBreakfastInvitationUpdate(
       removedEvents: carrySummary.removedEvents,
       removedQueuedLocales: carrySummary.removedQueuedLocales,
     },
+  };
+}
+
+export async function advanceBreakfastInvitationForSentMessage(
+  db: AppDatabase,
+  params: {
+    breakfastEventId: string | null;
+    folkPersonLinkId: string | null;
+    subject: string | null;
+    createdAt: Date | string;
+    actorUserId: string | null;
+    note: string;
+  },
+): Promise<{
+  invitationId: string;
+  responseStatus: string;
+  chaseStatus: string;
+} | null> {
+  if (!params.breakfastEventId || !params.folkPersonLinkId) {
+    return null;
+  }
+
+  const [[ev], [inv]] = await Promise.all([
+    db
+      .select({ eventDate: schema.breakfastEvents.eventDate })
+      .from(schema.breakfastEvents)
+      .where(eq(schema.breakfastEvents.id, params.breakfastEventId))
+      .limit(1),
+    db
+      .select()
+      .from(schema.breakfastInvitations)
+      .where(
+        and(
+          eq(schema.breakfastInvitations.eventId, params.breakfastEventId),
+          eq(schema.breakfastInvitations.folkPersonLinkId, params.folkPersonLinkId),
+        ),
+      )
+      .limit(1),
+  ]);
+
+  if (!ev || !inv) {
+    return null;
+  }
+
+  const invPatch = deriveInvitationPatchForSentMessage({
+    messageSubject: params.subject,
+    messageCreatedAt: params.createdAt,
+    eventDate: ev.eventDate,
+    currentResponseStatus: inv.responseStatus,
+    currentChaseStatus: inv.chaseStatus,
+  });
+
+  if (!invPatch) {
+    return null;
+  }
+
+  await db
+    .update(schema.breakfastInvitations)
+    .set({
+      responseStatus: invPatch.responseStatus,
+      chaseStatus: invPatch.chaseStatus,
+      updatedAt: new Date(),
+    })
+    .where(eq(schema.breakfastInvitations.id, inv.id));
+
+  await db.insert(schema.breakfastInvitationHistory).values({
+    invitationId: inv.id,
+    changedByUserId: params.actorUserId,
+    previousResponseStatus: inv.responseStatus,
+    newResponseStatus: invPatch.responseStatus,
+    previousAttendanceOutcome: inv.attendanceOutcome,
+    newAttendanceOutcome: inv.attendanceOutcome,
+    previousWaitlistStatus: inv.waitlistStatus,
+    newWaitlistStatus: inv.waitlistStatus,
+    note: params.note,
+  });
+
+  return {
+    invitationId: inv.id,
+    responseStatus: invPatch.responseStatus,
+    chaseStatus: invPatch.chaseStatus,
   };
 }

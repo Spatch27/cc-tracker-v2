@@ -1,7 +1,11 @@
 import { z } from "zod";
-import { isDatabaseConfigured } from "@/db";
+import { getDb, isDatabaseConfigured } from "@/db";
 import { authenticateFounderOrAgent, errorResponse } from "@/lib/api-auth";
 import { recordAuditEvent } from "@/lib/governance/audit";
+import {
+  findSuppressedRecipient,
+  formatDoNotContactError,
+} from "@/lib/governance/do-not-contact";
 import {
   createDrizzleMessageStore,
   MessageGovernanceService,
@@ -67,7 +71,26 @@ export async function PATCH(
 
     const { id } = await context.params;
     const body = editMessageSchema.parse(await request.json());
-    const service = new MessageGovernanceService(createDrizzleMessageStore());
+    const store = createDrizzleMessageStore();
+    const existing = await store.getById(id);
+    if (existing) {
+      const nextAddress =
+        body.recipientAddress !== undefined
+          ? body.recipientAddress
+          : existing.recipientAddress;
+      const suppressed = await findSuppressedRecipient(getDb(), {
+        folkPersonLinkId: existing.folkPersonLinkId,
+        recipientAddress: nextAddress,
+      });
+      if (suppressed) {
+        return Response.json(
+          { error: formatDoNotContactError(suppressed.fullName, "edit") },
+          { status: 409 },
+        );
+      }
+    }
+
+    const service = new MessageGovernanceService(store);
 
     const updated = await service.editDraft(id, body);
 

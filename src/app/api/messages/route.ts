@@ -1,8 +1,14 @@
-import { and, desc, eq, sql } from "drizzle-orm";
+import { desc } from "drizzle-orm";
 import { z } from "zod";
 import { getDb, isDatabaseConfigured, schema } from "@/db";
 import { authenticateFounderOrAgent, errorResponse } from "@/lib/api-auth";
 import { recordAuditEvent } from "@/lib/governance/audit";
+import {
+  findSuppressedRecipient,
+  formatDoNotContactError,
+  getSuppressedPersonSet,
+  matchesSuppressedSet,
+} from "@/lib/governance/do-not-contact";
 import {
   createDrizzleMessageStore,
   MessageGovernanceService,
@@ -30,14 +36,23 @@ export async function GET(request: Request) {
       return Response.json({ messages: [], databaseConfigured: false });
     }
     const db = getDb();
-    const messages = await db
-      .select()
-      .from(schema.messageApprovals)
-      .orderBy(desc(schema.messageApprovals.createdAt))
-      .limit(100);
+    const [messages, suppressedSet] = await Promise.all([
+      db
+        .select()
+        .from(schema.messageApprovals)
+        .orderBy(desc(schema.messageApprovals.createdAt))
+        .limit(100),
+      getSuppressedPersonSet(db),
+    ]);
     const safeMessages = messages.map(({ approvalTokenHash: _omitted, ...rest }) => {
       void _omitted;
-      return rest;
+      return {
+        ...rest,
+        recipientDoNotContact: matchesSuppressedSet(suppressedSet, {
+          folkPersonLinkId: rest.folkPersonLinkId,
+          recipientAddress: rest.recipientAddress,
+        }),
+      };
     });
     return Response.json({ messages: safeMessages });
   } catch (err) {
@@ -58,51 +73,15 @@ export async function POST(request: Request) {
     const body = createMessageSchema.parse(await request.json());
     const db = getDb();
 
-    if (body.folkPersonLinkId) {
-      const [person] = await db
-        .select({
-          id: schema.folkPeopleLink.id,
-          fullName: schema.folkPeopleLink.fullName,
-          contactSuppressed: schema.folkPeopleLink.contactSuppressed,
-        })
-        .from(schema.folkPeopleLink)
-        .where(eq(schema.folkPeopleLink.id, body.folkPersonLinkId))
-        .limit(1);
-
-      if (person?.contactSuppressed) {
-        return Response.json(
-          {
-            error: `${person.fullName} is marked Do Not Contact and cannot receive message drafts.`,
-          },
-          { status: 409 },
-        );
-      }
-    } else if (body.channel === "email") {
-      const normalizedEmail = body.recipientAddress.trim().toLowerCase();
-      if (normalizedEmail) {
-        const [suppressedByEmail] = await db
-          .select({
-            id: schema.folkPeopleLink.id,
-            fullName: schema.folkPeopleLink.fullName,
-          })
-          .from(schema.folkPeopleLink)
-          .where(
-            and(
-              eq(schema.folkPeopleLink.contactSuppressed, true),
-              sql`lower(trim(${schema.folkPeopleLink.email})) = ${normalizedEmail}`,
-            ),
-          )
-          .limit(1);
-
-        if (suppressedByEmail) {
-          return Response.json(
-            {
-              error: `${suppressedByEmail.fullName} is marked Do Not Contact and cannot receive message drafts.`,
-            },
-            { status: 409 },
-          );
-        }
-      }
+    const suppressed = await findSuppressedRecipient(db, {
+      folkPersonLinkId: body.folkPersonLinkId ?? null,
+      recipientAddress: body.recipientAddress,
+    });
+    if (suppressed) {
+      return Response.json(
+        { error: formatDoNotContactError(suppressed.fullName, "draft") },
+        { status: 409 },
+      );
     }
 
     const service = new MessageGovernanceService(createDrizzleMessageStore());
