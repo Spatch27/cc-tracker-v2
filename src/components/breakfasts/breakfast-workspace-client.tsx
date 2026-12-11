@@ -299,6 +299,8 @@ export function BreakfastWorkspaceClient({
   } | null>(null);
   const [busy, setBusy] = useState(false);
   const [busyInvIds, setBusyInvIds] = useState<Record<string, boolean>>({});
+  const [savedInvIds, setSavedInvIds] = useState<Record<string, boolean>>({});
+  const [pinnedOrderIds, setPinnedOrderIds] = useState<string[] | null>(null);
 
   // Edit event details modal
   const [showEditModal, setShowEditModal] = useState(false);
@@ -651,6 +653,24 @@ export function BreakfastWorkspaceClient({
     }
   }
 
+  function markInviteeSaved(invitationId: string) {
+    setSavedInvIds((prev) => ({ ...prev, [invitationId]: true }));
+    window.setTimeout(() => {
+      setSavedInvIds((prev) => {
+        if (!prev[invitationId]) return prev;
+        const next = { ...prev };
+        delete next[invitationId];
+        return next;
+      });
+    }, 1800);
+  }
+
+  function compareInviteesCanonical(a: SerializedInvitee, b: SerializedInvitee) {
+    const rankDiff = invitePriorityRank(a) - invitePriorityRank(b);
+    if (rankDiff !== 0) return rankDiff;
+    return (a.person?.fullName ?? "").localeCompare(b.person?.fullName ?? "");
+  }
+
   async function executePatchInvitee(
     invitationId: string,
     payload: Record<string, unknown>,
@@ -658,12 +678,85 @@ export function BreakfastWorkspaceClient({
     const needsFullReload = Boolean(
       payload.syncFromFolk || payload.relinkFolkPerson,
     );
+    const previousInv = ws.invitations.find((i) => i.id === invitationId);
+
     if (needsFullReload) {
       setBusy(true);
     } else {
       setBusyInvIds((prev) => ({ ...prev, [invitationId]: true }));
+      if (
+        previousInv &&
+        pinnedOrderIds === null &&
+        ("responseStatus" in payload ||
+          "attendanceOutcome" in payload ||
+          "waitlistAction" in payload)
+      ) {
+        setPinnedOrderIds(
+          [...ws.invitations]
+            .sort(compareInviteesCanonical)
+            .map((inv) => inv.id),
+        );
+      }
+
+      if (previousInv) {
+        setWs((prev) => ({
+          ...prev,
+          invitations: prev.invitations.map((inv) => {
+            if (inv.id !== invitationId) return inv;
+            return {
+              ...inv,
+              ...(typeof payload.responseStatus === "string"
+                ? {
+                    responseStatus:
+                      payload.responseStatus as SerializedInvitee["responseStatus"],
+                  }
+                : {}),
+              ...(typeof payload.attendanceOutcome === "string"
+                ? {
+                    attendanceOutcome:
+                      payload.attendanceOutcome as SerializedInvitee["attendanceOutcome"],
+                  }
+                : {}),
+              ...(typeof payload.chaseStatus === "string"
+                ? { chaseStatus: payload.chaseStatus }
+                : {}),
+              ...(typeof payload.specialRequests === "string"
+                ? { specialRequests: payload.specialRequests.trim() || null }
+                : {}),
+              ...(typeof payload.dietaryNotes === "string"
+                ? { dietaryNotes: payload.dietaryNotes.trim() || null }
+                : {}),
+              ...(typeof payload.earlyDepartureNote === "string"
+                ? {
+                    earlyDepartureNote:
+                      payload.earlyDepartureNote.trim() || null,
+                  }
+                : {}),
+              ...(typeof payload.carryForwardReason === "string"
+                ? {
+                    carryForwardReason:
+                      payload.carryForwardReason.trim() || null,
+                  }
+                : {}),
+              ...(Array.isArray(payload.carryForwardLocales)
+                ? {
+                    carryForwardLocales: payload.carryForwardLocales as string[],
+                  }
+                : {}),
+              person:
+                inv.person && typeof payload.contactSuppressed === "boolean"
+                  ? {
+                      ...inv.person,
+                      contactSuppressed: payload.contactSuppressed,
+                    }
+                  : inv.person,
+            };
+          }),
+        }));
+      }
     }
     setBanner(null);
+    let bannerShown = false;
     try {
       const res = await fetch(
         `/api/breakfasts/${ws.event.id}/invitees/${invitationId}`,
@@ -675,16 +768,26 @@ export function BreakfastWorkspaceClient({
       );
       const data = await res.json();
       if (!res.ok) {
+        if (!needsFullReload && previousInv) {
+          setWs((prev) => ({
+            ...prev,
+            invitations: prev.invitations.map((inv) =>
+              inv.id === invitationId ? previousInv : inv,
+            ),
+          }));
+        }
         setBanner({ kind: "error", text: data.error ?? "Update failed" });
         return;
       }
 
       if (data.wasAutoWaitlisted) {
+        bannerShown = true;
         setBanner({
           kind: "warning",
           text: "Event is at guest capacity — acceptance recorded on the waitlist (never overbooks).",
         });
       } else if (data.carryForwardAction === "skipped_suppressed") {
+        bannerShown = true;
         const removedTitles =
           (data.carryForward?.removedEvents as Array<{ title: string }> | undefined)?.map(
             (e) => e.title,
@@ -742,11 +845,13 @@ export function BreakfastWorkspaceClient({
           ("responseStatus" in payload || "carryForwardLocales" in payload);
 
         if (msgParts.length > 0) {
+          bannerShown = true;
           setBanner({
             kind: "info",
             text: `${msgParts.join(" · ")}.`,
           });
         } else if (shouldShowNoNewCarry) {
+          bannerShown = true;
           setBanner({
             kind: "info",
             text: "No new carry-forward.",
@@ -805,8 +910,34 @@ export function BreakfastWorkspaceClient({
             };
           }),
         }));
+
+        markInviteeSaved(invitationId);
+
+        if (
+          !bannerShown &&
+          inviteFilter !== "all" &&
+          previousInv &&
+          matchesInviteFilter(previousInv, inviteFilter) &&
+          !matchesInviteFilter(updatedInv, inviteFilter)
+        ) {
+          setBanner({
+            kind: "info",
+            text: `${previousInv.person?.fullName ?? "Contact"} moved to ${
+              RESPONSE_LABELS[updatedInv.responseStatus] ??
+              updatedInv.responseStatus
+            }.`,
+          });
+        }
       }
     } catch {
+      if (!needsFullReload && previousInv) {
+        setWs((prev) => ({
+          ...prev,
+          invitations: prev.invitations.map((inv) =>
+            inv.id === invitationId ? previousInv : inv,
+          ),
+        }));
+      }
       setBanner({ kind: "error", text: "Network error updating invitee" });
     } finally {
       if (needsFullReload) {
@@ -1142,25 +1273,37 @@ export function BreakfastWorkspaceClient({
   );
 
   const normalizedSearch = inviteSearch.trim().toLowerCase();
-  const filteredInvitees = ws.invitations
-    .filter((inv) => {
-      if (!matchesInviteFilter(inv, inviteFilter)) return false;
-      if (!normalizedSearch) return true;
-      const haystack = [
-        inv.person?.fullName ?? "",
-        inv.person?.companyName ?? "",
-        inv.person?.jobTitle ?? "",
-        inv.person?.email ?? "",
-      ]
-        .join(" ")
-        .toLowerCase();
-      return haystack.includes(normalizedSearch);
-    })
-    .sort((a, b) => {
-      const rankDiff = invitePriorityRank(a) - invitePriorityRank(b);
-      if (rankDiff !== 0) return rankDiff;
-      return (a.person?.fullName ?? "").localeCompare(b.person?.fullName ?? "");
-    });
+  const matchingInvitees = ws.invitations.filter((inv) => {
+    if (!matchesInviteFilter(inv, inviteFilter)) return false;
+    if (!normalizedSearch) return true;
+    const haystack = [
+      inv.person?.fullName ?? "",
+      inv.person?.companyName ?? "",
+      inv.person?.jobTitle ?? "",
+      inv.person?.email ?? "",
+    ]
+      .join(" ")
+      .toLowerCase();
+    return haystack.includes(normalizedSearch);
+  });
+
+  const canonicalFiltered = [...matchingInvitees].sort(compareInviteesCanonical);
+  const pinnedIndexMap = pinnedOrderIds
+    ? new Map(pinnedOrderIds.map((id, idx) => [id, idx]))
+    : null;
+
+  const filteredInvitees = pinnedIndexMap
+    ? [...canonicalFiltered].sort((a, b) => {
+        const idxA = pinnedIndexMap.get(a.id) ?? Number.MAX_SAFE_INTEGER;
+        const idxB = pinnedIndexMap.get(b.id) ?? Number.MAX_SAFE_INTEGER;
+        if (idxA !== idxB) return idxA - idxB;
+        return compareInviteesCanonical(a, b);
+      })
+    : canonicalFiltered;
+
+  const isOrderOutOfSync =
+    Boolean(pinnedIndexMap) &&
+    filteredInvitees.some((inv, idx) => canonicalFiltered[idx]?.id !== inv.id);
 
   const existingPersonLinkIds = new Set(
     ws.invitations.map((i) => i.folkPersonLinkId),
@@ -1413,7 +1556,10 @@ export function BreakfastWorkspaceClient({
               <input
                 type="text"
                 value={inviteSearch}
-                onChange={(e) => setInviteSearch(e.target.value)}
+                onChange={(e) => {
+                  setInviteSearch(e.target.value);
+                  setPinnedOrderIds(null);
+                }}
                 placeholder="Search invitees by name, company, or role..."
                 className="w-full rounded-lg border border-border bg-surface pl-8 pr-3 py-1.5 text-xs text-foreground focus:outline-none focus:border-accent"
               />
@@ -1484,7 +1630,10 @@ export function BreakfastWorkspaceClient({
                 <button
                   key={key}
                   type="button"
-                  onClick={() => setInviteFilter(key)}
+                  onClick={() => {
+                    setInviteFilter(key);
+                    setPinnedOrderIds(null);
+                  }}
                   className={`rounded-full border px-2.5 py-1 text-xs transition-colors ${
                     inviteFilter === key
                       ? "border-accent bg-accent/15 text-accent font-medium"
@@ -1495,6 +1644,16 @@ export function BreakfastWorkspaceClient({
                 </button>
               );
             })}
+            {isOrderOutOfSync && (
+              <button
+                type="button"
+                onClick={() => setPinnedOrderIds(null)}
+                className="inline-flex items-center gap-1 rounded-full border border-accent/40 bg-accent/10 px-2.5 py-1 text-xs font-medium text-accent hover:bg-accent/20"
+              >
+                <RefreshCw className="h-3 w-3" />
+                Re-sort
+              </button>
+            )}
           </div>
 
           {filteredInvitees.length === 0 ? (
@@ -1533,6 +1692,8 @@ export function BreakfastWorkspaceClient({
                   <tbody className="divide-y divide-border">
                     {filteredInvitees.map((inv) => {
                       const rowBusy = busy || Boolean(busyInvIds[inv.id]);
+                      const isRowSaving = Boolean(busyInvIds[inv.id]);
+                      const isRowSaved = Boolean(savedInvIds[inv.id]);
                       const isExpanded = expandedInvId === inv.id;
                       const isMenuOpen = openMenuInvId === inv.id;
                       const isHistoryOpen = Boolean(historyOpenById[inv.id]);
@@ -1541,11 +1702,6 @@ export function BreakfastWorkspaceClient({
                         specialRequests: inv.specialRequests ?? "",
                         earlyDepartureNote: inv.earlyDepartureNote ?? "",
                       };
-                      const hasSavedNotes = Boolean(
-                        inv.dietaryNotes ||
-                          inv.specialRequests ||
-                          inv.earlyDepartureNote,
-                      );
                       const carry = carryEdits[inv.id] ?? {
                         reason: inv.carryForwardReason ?? "",
                         locales: Array.isArray(inv.carryForwardLocales)
@@ -1565,7 +1721,13 @@ export function BreakfastWorkspaceClient({
 
                       return (
                         <Fragment key={inv.id}>
-                          <tr className="hover:bg-surface-elevated/30 transition-colors">
+                          <tr
+                            className={`transition-colors ${
+                              isRowSaved
+                                ? "bg-success/5"
+                                : "hover:bg-surface-elevated/30"
+                            }`}
+                          >
                             <td className="px-4 py-3 align-top">
                               <div className="flex items-center gap-1.5 flex-wrap">
                                 <button
@@ -1578,13 +1740,23 @@ export function BreakfastWorkspaceClient({
                                   <span>
                                     {inv.person?.fullName ?? "Unknown Contact"}
                                   </span>
-                                  {hasSavedNotes && (
-                                    <span
-                                      title="Has saved note"
-                                      className="h-1.5 w-1.5 rounded-full bg-accent shrink-0"
-                                    />
-                                  )}
                                 </button>
+                                {inv.dietaryNotes?.trim() && (
+                                  <span
+                                    title={`Dietary: ${inv.dietaryNotes}`}
+                                    className="rounded border border-border bg-surface-elevated px-1.5 py-0.5 text-[10px] text-muted"
+                                  >
+                                    Dietary
+                                  </span>
+                                )}
+                                {inv.earlyDepartureNote?.trim() && (
+                                  <span
+                                    title={`Timing: ${inv.earlyDepartureNote}`}
+                                    className="rounded border border-border bg-surface-elevated px-1.5 py-0.5 text-[10px] text-muted"
+                                  >
+                                    Timing
+                                  </span>
+                                )}
                                 {inv.carriedForwardFromEventId && (
                                   <span className="rounded bg-accent/15 px-1.5 py-0.5 text-[10px] font-medium text-accent">
                                     Carried forward
@@ -1776,6 +1948,15 @@ export function BreakfastWorkspaceClient({
                                   </option>
                                 ))}
                               </select>
+                              {isRowSaving ? (
+                                <p className="mt-1 text-[10px] text-muted">
+                                  Saving…
+                                </p>
+                              ) : isRowSaved ? (
+                                <p className="mt-1 text-[10px] font-medium text-success">
+                                  Saved ✓
+                                </p>
+                              ) : null}
                             </td>
 
                             {showAttendanceColumn && (
@@ -1925,7 +2106,11 @@ export function BreakfastWorkspaceClient({
                                         className="w-full flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-foreground hover:bg-surface"
                                       >
                                         <Pencil className="h-3.5 w-3.5 text-muted" />
-                                        {hasSavedNotes ? "Edit note" : "Add note"}
+                                        {inv.dietaryNotes ||
+                                        inv.specialRequests ||
+                                        inv.earlyDepartureNote
+                                          ? "Edit note"
+                                          : "Add note"}
                                       </button>
                                       <button
                                         type="button"
