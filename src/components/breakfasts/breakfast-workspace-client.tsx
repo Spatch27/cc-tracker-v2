@@ -1403,7 +1403,7 @@ export function BreakfastWorkspaceClient({
         const bulkDraftCandidates = selectBulkInviteDraftCandidates(
           ws.invitations,
         );
-        const tableColSpan = showAttendanceColumn ? 5 : 4;
+        const tableColSpan = showAttendanceColumn ? 6 : 5;
 
         return (
         <div className="space-y-4">
@@ -1510,6 +1510,9 @@ export function BreakfastWorkspaceClient({
                     <tr>
                       <th className="px-4 py-2.5 font-medium min-w-[240px]">
                         Contact
+                      </th>
+                      <th className="px-3 py-2.5 font-medium min-w-[180px] w-[220px]">
+                        Notes
                       </th>
                       <th className="px-3 py-2.5 font-medium w-[180px]">
                         Invite Status
@@ -1695,45 +1698,45 @@ export function BreakfastWorkspaceClient({
                                     : ""}
                                 </button>
                               )}
+                            </td>
 
-                              <div className="mt-1.5">
-                                <input
-                                  type="text"
-                                  aria-label="Invitee note"
-                                  disabled={rowBusy}
-                                  value={notes.specialRequests}
-                                  onChange={(e) =>
-                                    setNoteEdits((prev) => ({
-                                      ...prev,
-                                      [inv.id]: {
-                                        ...notes,
-                                        specialRequests: e.target.value,
-                                      },
-                                    }))
+                            <td className="px-3 py-3 align-top">
+                              <input
+                                type="text"
+                                aria-label="Invitee note"
+                                disabled={rowBusy}
+                                value={notes.specialRequests}
+                                onChange={(e) =>
+                                  setNoteEdits((prev) => ({
+                                    ...prev,
+                                    [inv.id]: {
+                                      ...notes,
+                                      specialRequests: e.target.value,
+                                    },
+                                  }))
+                                }
+                                onKeyDown={(e) => {
+                                  if (e.key === "Enter") {
+                                    e.currentTarget.blur();
                                   }
-                                  onKeyDown={(e) => {
-                                    if (e.key === "Enter") {
-                                      e.currentTarget.blur();
-                                    }
-                                  }}
-                                  onBlur={() => {
-                                    if (
-                                      notes.specialRequests.trim() !==
-                                      (inv.specialRequests ?? "").trim()
-                                    ) {
-                                      void patchInvitee(inv.id, {
-                                        specialRequests: notes.specialRequests,
-                                      });
-                                    }
-                                  }}
-                                  placeholder="Add note..."
-                                  className={`w-full max-w-[340px] rounded border px-2 py-0.5 text-[11px] transition-colors focus:outline-none focus:border-accent ${
-                                    notes.specialRequests.trim()
-                                      ? "border-border bg-surface-elevated text-foreground"
-                                      : "border-transparent bg-transparent text-muted hover:border-border/60 focus:border-border focus:bg-surface-elevated"
-                                  }`}
-                                />
-                              </div>
+                                }}
+                                onBlur={() => {
+                                  if (
+                                    notes.specialRequests.trim() !==
+                                    (inv.specialRequests ?? "").trim()
+                                  ) {
+                                    void patchInvitee(inv.id, {
+                                      specialRequests: notes.specialRequests,
+                                    });
+                                  }
+                                }}
+                                placeholder="Add note..."
+                                className={`w-full rounded border px-2 py-1 text-xs transition-colors focus:outline-none focus:border-accent ${
+                                  notes.specialRequests.trim()
+                                    ? "border-border bg-surface-elevated text-foreground"
+                                    : "border-transparent bg-transparent text-muted hover:border-border/60 focus:border-border focus:bg-surface-elevated"
+                                }`}
+                              />
                             </td>
 
                             <td className="px-3 py-3 align-top">

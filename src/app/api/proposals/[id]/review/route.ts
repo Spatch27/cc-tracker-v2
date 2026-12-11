@@ -3,8 +3,17 @@ import { z } from "zod";
 import { getDb, isDatabaseConfigured, schema } from "@/db";
 import { errorResponse } from "@/lib/api-auth";
 import { requireFounderSession } from "@/lib/auth";
-import { applyBreakfastInvitationUpdate } from "@/lib/breakfasts/mutations";
-import { BreakfastRuleError, type ResponseStatus } from "@/lib/breakfasts/rules";
+import {
+  applyBreakfastInvitationUpdate,
+  syncCarryForwardForInvitation,
+} from "@/lib/breakfasts/mutations";
+import { loadBreakfastCapacityForEvent } from "@/lib/breakfasts/queries";
+import {
+  BreakfastRuleError,
+  evaluateInvitationAcceptance,
+  normalizeCarryForwardLocales,
+  type ResponseStatus,
+} from "@/lib/breakfasts/rules";
 import { createFolkClientFromEnv } from "@/lib/folk/client";
 import { recordAuditEvent } from "@/lib/governance/audit";
 import {
@@ -50,6 +59,140 @@ const reviewSchema = z.object({
 
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+const VALID_PROPOSAL_RESPONSES = new Set<ResponseStatus>([
+  "provisional",
+  "no_response",
+  "accepted",
+  "maybe",
+  "interested_next_time",
+  "declined",
+]);
+
+async function upsertInvitationFromProposal(params: {
+  targetEventId: string;
+  personLinkId: string;
+  proposedChangesJson: Record<string, unknown>;
+  founderUserId: string;
+  historyNote: string;
+}) {
+  const db = getDb();
+  const changes = params.proposedChangesJson;
+  const rawResp =
+    typeof changes._initialResponseStatus === "string"
+      ? (changes._initialResponseStatus as ResponseStatus)
+      : "provisional";
+  const initialResponse: ResponseStatus = VALID_PROPOSAL_RESPONSES.has(rawResp)
+    ? rawResp
+    : "provisional";
+  const initialChase =
+    typeof changes._initialChaseStatus === "string"
+      ? changes._initialChaseStatus
+      : initialResponse !== "provisional"
+        ? "invited"
+        : "none";
+  const initialNotes =
+    typeof changes._initialNotes === "string" && changes._initialNotes.trim()
+      ? changes._initialNotes.trim()
+      : null;
+
+  const [existingInvite] = await db
+    .select()
+    .from(schema.breakfastInvitations)
+    .where(
+      and(
+        eq(schema.breakfastInvitations.eventId, params.targetEventId),
+        eq(schema.breakfastInvitations.folkPersonLinkId, params.personLinkId),
+      ),
+    )
+    .limit(1);
+
+  if (existingInvite) {
+    const canBackfillStatus =
+      existingInvite.responseStatus === "provisional" &&
+      initialResponse !== "provisional";
+    const canBackfillNote =
+      Boolean(initialNotes) && !(existingInvite.specialRequests?.trim());
+    if (canBackfillStatus || canBackfillNote) {
+      await applyBreakfastInvitationUpdate(db, {
+        eventId: params.targetEventId,
+        invitationId: existingInvite.id,
+        actorUserId: params.founderUserId,
+        actorType: "human",
+        ...(canBackfillStatus
+          ? { responseStatus: initialResponse, chaseStatus: initialChase }
+          : {}),
+        ...(canBackfillNote ? { specialRequests: initialNotes } : {}),
+        note: params.historyNote,
+      });
+    }
+    return;
+  }
+
+  let responseToSave: ResponseStatus = initialResponse;
+  let waitlistStatus: "none" | "waitlisted" = "none";
+  const { event, capacity } = await loadBreakfastCapacityForEvent(
+    db,
+    params.targetEventId,
+  );
+  if (responseToSave === "accepted") {
+    const evalRes = evaluateInvitationAcceptance(capacity, null);
+    responseToSave = evalRes.responseStatus;
+    waitlistStatus =
+      evalRes.waitlistStatus === "waitlisted" ? "waitlisted" : "none";
+  }
+
+  const carryForwardLocales =
+    responseToSave === "interested_next_time"
+      ? normalizeCarryForwardLocales([event.locale], event.locale)
+      : null;
+
+  const [insertedInvite] = await db
+    .insert(schema.breakfastInvitations)
+    .values({
+      eventId: params.targetEventId,
+      folkPersonLinkId: params.personLinkId,
+      responseStatus: responseToSave,
+      attendanceOutcome: "pending",
+      waitlistStatus,
+      chaseStatus: initialChase,
+      specialRequests: initialNotes,
+      carryForwardReason:
+        responseToSave === "interested_next_time" ? initialNotes : null,
+      carryForwardLocales,
+    })
+    .onConflictDoNothing()
+    .returning();
+
+  if (insertedInvite) {
+    await db.insert(schema.breakfastInvitationHistory).values({
+      invitationId: insertedInvite.id,
+      changedByUserId: params.founderUserId,
+      previousResponseStatus: null,
+      newResponseStatus: insertedInvite.responseStatus,
+      previousAttendanceOutcome: null,
+      newAttendanceOutcome: insertedInvite.attendanceOutcome,
+      previousWaitlistStatus: null,
+      newWaitlistStatus: insertedInvite.waitlistStatus,
+      note: params.historyNote,
+    });
+
+    if (insertedInvite.responseStatus === "interested_next_time") {
+      await syncCarryForwardForInvitation(db, {
+        event,
+        folkPersonLinkId: params.personLinkId,
+        actorUserId: params.founderUserId,
+        wasInterested: false,
+        isNowInterested: true,
+        previousLocales: null,
+        nextLocales: carryForwardLocales,
+        attendanceOutcome: insertedInvite.attendanceOutcome,
+        contactSuppressed: false,
+        carryForwardReason: initialNotes,
+      });
+    }
+  }
+}
 
 async function syncCreatedFolkPersonToTracker(params: {
   proposal: ChangeProposalRecord;
@@ -110,32 +253,13 @@ async function syncCreatedFolkPersonToTracker(params: {
       : null;
 
   if (targetEventId && personLink && !personLink.contactSuppressed) {
-    const [insertedInvite] = await db
-      .insert(schema.breakfastInvitations)
-      .values({
-        eventId: targetEventId,
-        folkPersonLinkId: personLink.id,
-        responseStatus: "provisional",
-        attendanceOutcome: "pending",
-        waitlistStatus: "none",
-        chaseStatus: "none",
-      })
-      .onConflictDoNothing()
-      .returning();
-
-    if (insertedInvite) {
-      await db.insert(schema.breakfastInvitationHistory).values({
-        invitationId: insertedInvite.id,
-        changedByUserId: params.founderUserId,
-        previousResponseStatus: null,
-        newResponseStatus: insertedInvite.responseStatus,
-        previousAttendanceOutcome: null,
-        newAttendanceOutcome: insertedInvite.attendanceOutcome,
-        previousWaitlistStatus: null,
-        newWaitlistStatus: insertedInvite.waitlistStatus,
-        note: "Added from approved Folk contact creation proposal",
-      });
-    }
+    await upsertInvitationFromProposal({
+      targetEventId,
+      personLinkId: personLink.id,
+      proposedChangesJson: changes,
+      founderUserId: params.founderUserId,
+      historyNote: "Added from approved Folk contact creation proposal",
+    });
   }
 }
 
@@ -363,32 +487,13 @@ export async function POST(
           : null;
 
       if (targetEventId) {
-        const [insertedInvite] = await db
-          .insert(schema.breakfastInvitations)
-          .values({
-            eventId: targetEventId,
-            folkPersonLinkId: personLink.id,
-            responseStatus: "provisional",
-            attendanceOutcome: "pending",
-            waitlistStatus: "none",
-            chaseStatus: "none",
-          })
-          .onConflictDoNothing()
-          .returning();
-
-        if (insertedInvite) {
-          await db.insert(schema.breakfastInvitationHistory).values({
-            invitationId: insertedInvite.id,
-            changedByUserId: founder.userId,
-            previousResponseStatus: null,
-            newResponseStatus: insertedInvite.responseStatus,
-            previousAttendanceOutcome: null,
-            newAttendanceOutcome: insertedInvite.attendanceOutcome,
-            previousWaitlistStatus: null,
-            newWaitlistStatus: insertedInvite.waitlistStatus,
-            note: "Linked to existing Folk record from Review Queue",
-          });
-        }
+        await upsertInvitationFromProposal({
+          targetEventId,
+          personLinkId: personLink.id,
+          proposedChangesJson: existing.proposedChangesJson,
+          founderUserId: founder.userId,
+          historyNote: "Linked to existing Folk record from Review Queue",
+        });
       }
 
       const applied = await store.update(existing.id, {

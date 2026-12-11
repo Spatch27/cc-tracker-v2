@@ -13,6 +13,7 @@ const state = vi.hoisted(() => ({
   people: [] as Row[],
   companies: [] as Row[],
   queue: [] as Row[],
+  proposals: [] as Row[],
 }));
 
 function snakeToCamel(s: string): string {
@@ -238,6 +239,42 @@ vi.mock("@/lib/governance/audit", () => ({
   recordAuditEvent: vi.fn(async () => {}),
 }));
 
+vi.mock("@/lib/governance/proposals", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/lib/governance/proposals")>();
+  return {
+    ...actual,
+    createDrizzleProposalStore: () => ({
+      async create(input: Record<string, unknown>) {
+        const rec = {
+          ...input,
+          id: randomUUID(),
+          reviewedByUserId: null,
+          reviewedAt: null,
+          reviewNote: null,
+          appliedAt: null,
+          applyError: null,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        };
+        state.proposals.push(rec);
+        return rec;
+      },
+      async getById(id: string) {
+        return state.proposals.find((p) => p.id === id) ?? null;
+      },
+      async findByIdempotencyKey(key: string) {
+        return state.proposals.find((p) => p.idempotencyKey === key) ?? null;
+      },
+      async update(id: string, patch: Record<string, unknown>) {
+        const idx = state.proposals.findIndex((p) => p.id === id);
+        state.proposals[idx] = { ...state.proposals[idx], ...patch };
+        return state.proposals[idx];
+      },
+    }),
+  };
+});
+
 vi.mock("@/db", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/db")>();
   return {
@@ -271,6 +308,7 @@ describe("POST /api/breakfasts/import/apply status & note backfill", () => {
     state.people = [];
     state.companies = [];
     state.queue = [];
+    state.proposals = [];
   });
 
   it("imports statuses with capacity protection and backfills existing provisional invitees without overwriting existing replies or notes", async () => {
@@ -356,7 +394,18 @@ describe("POST /api/breakfasts/import/apply status & note backfill", () => {
               ],
             },
           ],
-          flagUnmatched: [],
+          flagUnmatched: [
+            {
+              targetEventId: EVENT_ID,
+              locale: "Bristol",
+              rawName: "Unmatched Invited CMO",
+              companyHint: "Acme Corp",
+              roleHint: "CMO",
+              sheetNotes: "Invited in CSV",
+              responseStatus: "no_response",
+              chaseStatus: "invited",
+            },
+          ],
         }),
       }),
     );
@@ -366,6 +415,7 @@ describe("POST /api/breakfasts/import/apply status & note backfill", () => {
     expect(body.importedCount).toBe(1);
     expect(body.updatedExistingCount).toBe(1);
     expect(body.skippedAlreadyOnEvent).toBe(1);
+    expect(body.queuedForReviewCount).toBe(1);
 
     const invAcc = state.invitations.find((i) => i.id === "inv-acc");
     expect(invAcc?.responseStatus).toBe("accepted");
@@ -380,5 +430,12 @@ describe("POST /api/breakfasts/import/apply status & note backfill", () => {
     expect(invNew?.responseStatus).toBe("accepted");
     expect(invNew?.waitlistStatus).toBe("waitlisted");
     expect(invNew?.specialRequests).toBe("Katie note");
+
+    expect(state.proposals).toHaveLength(1);
+    const queuedProposalChanges = state.proposals[0]
+      .proposedChangesJson as Record<string, unknown>;
+    expect(queuedProposalChanges._initialResponseStatus).toBe("no_response");
+    expect(queuedProposalChanges._initialChaseStatus).toBe("invited");
+    expect(queuedProposalChanges._initialNotes).toBe("Invited in CSV");
   });
 });

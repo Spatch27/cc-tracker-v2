@@ -398,6 +398,8 @@ export function BreakfastImportClient({
         companyHint: string | null;
         roleHint: string | null;
         sheetNotes: string | null;
+        responseStatus: ResponseStatus;
+        chaseStatus: "none" | "invited";
       }> = [];
 
       for (const block of preview.blocks) {
@@ -443,6 +445,8 @@ export function BreakfastImportClient({
               companyHint: row.companyHint,
               roleHint: row.roleHint,
               sheetNotes: d.notes.trim() || null,
+              responseStatus: d.responseStatus,
+              chaseStatus: d.chaseStatus,
             });
           }
         }
@@ -640,7 +644,7 @@ export function BreakfastImportClient({
       {/* Step 2: Dry-Run Preview */}
       {preview && !loadingPreview && (
         <div className="space-y-6">
-          <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+          <div className="grid grid-cols-2 sm:grid-cols-6 gap-3">
             <div className="rounded-xl border border-border bg-surface p-3.5 text-xs">
               <span className="text-muted block">Folk Contacts Searched</span>
               <span className="text-lg font-semibold text-foreground">
@@ -668,6 +672,12 @@ export function BreakfastImportClient({
               <span className="text-muted block">Fuzzy / Ambiguous</span>
               <span className="text-lg font-semibold text-warning">
                 {totalFuzzy + totalAmbiguous}
+              </span>
+            </div>
+            <div className="rounded-xl border border-border bg-surface p-3.5 text-xs">
+              <span className="text-muted block">Updates Ready</span>
+              <span className="text-lg font-semibold text-accent">
+                {selectedUpdateExistingCount}
               </span>
             </div>
             <div className="rounded-xl border border-border bg-surface p-3.5 text-xs">

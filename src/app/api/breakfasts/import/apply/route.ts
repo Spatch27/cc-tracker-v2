@@ -21,6 +21,7 @@ import {
 } from "@/lib/governance/proposals";
 
 export const dynamic = "force-dynamic";
+export const maxDuration = 60;
 
 const applySchema = z.object({
   updateExistingProvisional: z.boolean().default(false),
@@ -72,6 +73,25 @@ const applySchema = z.object({
         companyHint: z.string().nullable().optional(),
         roleHint: z.string().nullable().optional(),
         sheetNotes: z.string().nullable().optional(),
+        responseStatus: z
+          .enum([
+            "provisional",
+            "no_response",
+            "accepted",
+            "maybe",
+            "interested_next_time",
+            "declined",
+          ])
+          .default("provisional"),
+        chaseStatus: z
+          .enum([
+            "none",
+            "invited",
+            "chased_1",
+            "chased_2",
+            "final_chase",
+          ])
+          .optional(),
       }),
     )
     .default([]),
@@ -222,30 +242,66 @@ export async function POST(request: Request) {
             !(existingInvite.specialRequests?.trim());
 
           if (canUpdateStatus || canBackfillNote) {
-            await applyBreakfastInvitationUpdate(db, {
-              eventId: mapping.targetEventId,
-              invitationId: existingInvite.id,
-              actorUserId: founder.userId,
-              actorType: "human",
-              ...(canUpdateStatus
-                ? {
-                    responseStatus: item.responseStatus,
-                    chaseStatus: desiredChase,
-                  }
-                : {}),
-              ...(canUpdateStatus &&
-              item.responseStatus === "interested_next_time"
-                ? {
-                    carryForwardReason:
-                      item.carryForwardReason?.trim() || trimmedNote,
-                    carryForwardLocales: [targetEvent.locale],
-                  }
-                : {}),
-              ...(canBackfillNote ? { specialRequests: trimmedNote } : {}),
-              note: trimmedNote
-                ? `Updated from Breakfast2 import — ${trimmedNote}`
-                : "Updated from Breakfast2 import",
-            });
+            const needsCapacityOrCarryForward =
+              canUpdateStatus &&
+              (item.responseStatus === "accepted" ||
+                item.responseStatus === "interested_next_time");
+
+            if (needsCapacityOrCarryForward) {
+              await applyBreakfastInvitationUpdate(db, {
+                eventId: mapping.targetEventId,
+                invitationId: existingInvite.id,
+                actorUserId: founder.userId,
+                actorType: "human",
+                responseStatus: item.responseStatus,
+                chaseStatus: desiredChase,
+                ...(item.responseStatus === "interested_next_time"
+                  ? {
+                      carryForwardReason:
+                        item.carryForwardReason?.trim() || trimmedNote,
+                      carryForwardLocales: [targetEvent.locale],
+                    }
+                  : {}),
+                ...(canBackfillNote ? { specialRequests: trimmedNote } : {}),
+                note: trimmedNote
+                  ? `Updated from Breakfast2 import — ${trimmedNote}`
+                  : "Updated from Breakfast2 import",
+              });
+            } else {
+              const nextResponse = canUpdateStatus
+                ? item.responseStatus
+                : existingInvite.responseStatus;
+              const nextChase = canUpdateStatus
+                ? desiredChase
+                : existingInvite.chaseStatus;
+              const nextSpecialRequests = canBackfillNote
+                ? trimmedNote
+                : existingInvite.specialRequests;
+
+              await db
+                .update(schema.breakfastInvitations)
+                .set({
+                  responseStatus: nextResponse,
+                  chaseStatus: nextChase,
+                  specialRequests: nextSpecialRequests,
+                  updatedAt: new Date(),
+                })
+                .where(eq(schema.breakfastInvitations.id, existingInvite.id));
+
+              await db.insert(schema.breakfastInvitationHistory).values({
+                invitationId: existingInvite.id,
+                changedByUserId: founder.userId,
+                previousResponseStatus: existingInvite.responseStatus,
+                newResponseStatus: nextResponse,
+                previousAttendanceOutcome: existingInvite.attendanceOutcome,
+                newAttendanceOutcome: existingInvite.attendanceOutcome,
+                previousWaitlistStatus: existingInvite.waitlistStatus,
+                newWaitlistStatus: existingInvite.waitlistStatus,
+                note: trimmedNote
+                  ? `Updated from Breakfast2 import — ${trimmedNote}`
+                  : "Updated from Breakfast2 import",
+              });
+            }
             updatedExistingCount += 1;
             eventStats.updatedExisting += 1;
           } else {
@@ -370,6 +426,17 @@ export async function POST(request: Request) {
           proposedChangesJson: {
             _operation: "create_person",
             _targetBreakfastEventId: unmatched.targetEventId,
+            ...(unmatched.responseStatus !== "provisional"
+              ? { _initialResponseStatus: unmatched.responseStatus }
+              : {}),
+            ...(unmatched.chaseStatus && unmatched.chaseStatus !== "none"
+              ? { _initialChaseStatus: unmatched.chaseStatus }
+              : unmatched.responseStatus !== "provisional"
+                ? { _initialChaseStatus: "invited" }
+                : {}),
+            ...(unmatched.sheetNotes?.trim()
+              ? { _initialNotes: unmatched.sheetNotes.trim() }
+              : {}),
             fullName: unmatched.rawName.trim(),
             ...(unmatched.roleHint?.trim()
               ? { jobTitle: unmatched.roleHint.trim() }

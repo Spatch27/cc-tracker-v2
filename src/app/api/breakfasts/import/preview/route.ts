@@ -12,6 +12,7 @@ import {
 } from "@/lib/folk/client";
 
 export const dynamic = "force-dynamic";
+export const maxDuration = 60;
 
 const previewSchema = z.object({
   blocks: z
@@ -156,13 +157,23 @@ export async function POST(request: Request) {
     }
 
     const activeStatuses = new Set(["planning", "inviting", "confirmed"]);
+    const startOfToday = new Date();
+    startOfToday.setUTCHours(0, 0, 0, 0);
+
     const previewBlocks = body.blocks.map((block) => {
       const normBlockLocale = normalizeLocale(block.locale);
       const matchingEvents = events.filter(
         (ev) => normalizeLocale(ev.locale) === normBlockLocale,
       );
+      const activeEventsAscending = matchingEvents
+        .filter((ev) => activeStatuses.has(ev.status))
+        .sort((a, b) => a.eventDate.getTime() - b.eventDate.getTime());
+      const soonestUpcomingActive =
+        activeEventsAscending.find((ev) => ev.eventDate >= startOfToday) ??
+        null;
       const suggestedEvent =
-        matchingEvents.find((ev) => activeStatuses.has(ev.status)) ??
+        soonestUpcomingActive ??
+        activeEventsAscending[0] ??
         matchingEvents[0] ??
         null;
 
