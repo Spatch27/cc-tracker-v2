@@ -1,3 +1,4 @@
+import type { ResponseStatus } from "@/lib/breakfasts/rules";
 import type { FolkPerson } from "@/lib/folk/types";
 
 export interface ParsedBreakfastImportRow {
@@ -5,7 +6,39 @@ export interface ParsedBreakfastImportRow {
   rawName: string;
   companyHint: string | null;
   roleHint: string | null;
+  invitedRaw?: string | null;
+  acceptedRaw?: string | null;
+  suggestedResponseStatus?: ResponseStatus;
+  suggestedChaseStatus?: "none" | "invited";
   notes: string | null;
+}
+
+export function deriveImportedInviteStatus(params: {
+  invitedRaw?: string | null;
+  acceptedRaw?: string | null;
+}): {
+  responseStatus: ResponseStatus;
+  chaseStatus: "none" | "invited";
+} {
+  const acc = params.acceptedRaw?.trim().toLowerCase() ?? "";
+  const inv = params.invitedRaw?.trim().toLowerCase() ?? "";
+
+  if (["yes", "y", "true", "1", "confirmed", "accepted"].includes(acc)) {
+    return { responseStatus: "accepted", chaseStatus: "invited" };
+  }
+  if (acc.includes("next") || acc.includes("interested")) {
+    return { responseStatus: "interested_next_time", chaseStatus: "invited" };
+  }
+  if (["maybe", "tentative", "tbc"].includes(acc)) {
+    return { responseStatus: "maybe", chaseStatus: "invited" };
+  }
+  if (["no", "n", "false", "0", "declined"].includes(acc)) {
+    return { responseStatus: "declined", chaseStatus: "invited" };
+  }
+  if (["yes", "y", "true", "1", "sent"].includes(inv)) {
+    return { responseStatus: "no_response", chaseStatus: "invited" };
+  }
+  return { responseStatus: "provisional", chaseStatus: "none" };
 }
 
 export interface ParsedBreakfastBlock {
@@ -73,12 +106,12 @@ function cellString(rows: unknown[][], rowIdx: number, colIdx: number): string {
 
 function isFounderHostRow(name: string, companyHint: string | null): boolean {
   const norm = name.trim().toLowerCase();
-  const isFounder =
-    norm === "tim" ||
-    norm === "ben" ||
-    norm === "tim burley" ||
-    norm === "ben scoggins";
-  if (!isFounder) return false;
+  if (norm === "tim burley" || norm === "ben scoggins") {
+    return true;
+  }
+  if (norm !== "tim" && norm !== "ben") {
+    return false;
+  }
   const co = (companyHint ?? "").trim().toLowerCase();
   return co === "cc" || co === "committed citizens";
 }
@@ -147,6 +180,8 @@ export function parseBreakfast2Grid(rows: unknown[][]): ParsedBreakfastSheet {
 
     let nameCol = block.startCol;
     const roleCols: number[] = [];
+    let invitedCol = -1;
+    let acceptedCol = -1;
     let notesCol = -1;
 
     for (let c = block.startCol; c <= endCol; c += 1) {
@@ -155,6 +190,14 @@ export function parseBreakfast2Grid(rows: unknown[][]): ParsedBreakfastSheet {
         nameCol = c;
       } else if (label === "role" || label === "company" || label === "title") {
         roleCols.push(c);
+      } else if (label.startsWith("invited")) {
+        invitedCol = c;
+      } else if (
+        label.startsWith("accepted") ||
+        label.startsWith("response") ||
+        label.startsWith("rsvp")
+      ) {
+        acceptedCol = c;
       } else if (label === "notes" || label === "note") {
         notesCol = c;
       }
@@ -181,10 +224,15 @@ export function parseBreakfast2Grid(rows: unknown[][]): ParsedBreakfastSheet {
 
       const companyVal = cellString(rows, r, companyCol);
       const titleVal = titleCol >= 0 ? cellString(rows, r, titleCol) : "";
+      const invitedVal = invitedCol >= 0 ? cellString(rows, r, invitedCol) : "";
+      const acceptedVal = acceptedCol >= 0 ? cellString(rows, r, acceptedCol) : "";
       const notesVal = notesCol >= 0 ? cellString(rows, r, notesCol) : "";
 
       const companyHint = companyVal || null;
       const roleHint = titleVal || null;
+      const invitedRaw = invitedVal || null;
+      const acceptedRaw = acceptedVal || null;
+      const derived = deriveImportedInviteStatus({ invitedRaw, acceptedRaw });
       const notes = notesVal || null;
 
       if (isFounderHostRow(rawName, companyHint)) {
@@ -196,6 +244,10 @@ export function parseBreakfast2Grid(rows: unknown[][]): ParsedBreakfastSheet {
         rawName,
         companyHint,
         roleHint,
+        invitedRaw,
+        acceptedRaw,
+        suggestedResponseStatus: derived.responseStatus,
+        suggestedChaseStatus: derived.chaseStatus,
         notes,
       });
     }

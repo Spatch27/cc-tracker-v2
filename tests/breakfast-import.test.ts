@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  deriveImportedInviteStatus,
   matchBreakfastRowToFolk,
   parseBreakfast2Grid,
 } from "@/lib/breakfasts/import-parser";
@@ -68,20 +69,20 @@ describe("Breakfast2 spreadsheet parser (synthetic fixtures)", () => {
         "Alice Mercer",
         "Acme Foods",
         "CMO",
-        "",
+        "YES",
         "",
         "postcard sent",
         "",
         "Bob Turner",
         "Northwind",
-        "",
-        "",
+        "YES",
+        "YES",
         "warm intro",
         "",
         "clara west",
         "HarbourTech CMO",
-        "",
-        "",
+        "YES",
+        "NO",
         "",
       ],
       ["", "", "", "", "", "", "", "HOLD", "", "", "", "", "", "HOLD", "", "", "", ""],
@@ -101,6 +102,26 @@ describe("Breakfast2 spreadsheet parser (synthetic fixtures)", () => {
         "",
         "Ignored Exeter Hold",
         "ExHoldCo",
+        "",
+        "",
+        "",
+      ],
+      [
+        "Tim Burley",
+        "",
+        "",
+        "YES",
+        "YES",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
         "",
         "",
         "",
@@ -198,6 +219,10 @@ describe("Breakfast2 spreadsheet parser (synthetic fixtures)", () => {
         rawName: "Alice Mercer",
         companyHint: "Acme Foods",
         roleHint: "CMO",
+        invitedRaw: "YES",
+        acceptedRaw: null,
+        suggestedResponseStatus: "no_response",
+        suggestedChaseStatus: "invited",
         notes: "postcard sent",
       },
     ]);
@@ -210,6 +235,10 @@ describe("Breakfast2 spreadsheet parser (synthetic fixtures)", () => {
         rawName: "Bob Turner",
         companyHint: "Northwind",
         roleHint: null,
+        invitedRaw: "YES",
+        acceptedRaw: "YES",
+        suggestedResponseStatus: "accepted",
+        suggestedChaseStatus: "invited",
         notes: "warm intro",
       },
     ]);
@@ -221,9 +250,40 @@ describe("Breakfast2 spreadsheet parser (synthetic fixtures)", () => {
         rawName: "clara west",
         companyHint: "HarbourTech CMO",
         roleHint: null,
+        invitedRaw: "YES",
+        acceptedRaw: "NO",
+        suggestedResponseStatus: "declined",
+        suggestedChaseStatus: "invited",
         notes: null,
       },
     ]);
+  });
+
+  it("maps Invited? / Accepted? combinations accurately via deriveImportedInviteStatus", () => {
+    expect(deriveImportedInviteStatus({ invitedRaw: "", acceptedRaw: "" })).toEqual({
+      responseStatus: "provisional",
+      chaseStatus: "none",
+    });
+    expect(deriveImportedInviteStatus({ invitedRaw: "YES", acceptedRaw: "" })).toEqual({
+      responseStatus: "no_response",
+      chaseStatus: "invited",
+    });
+    expect(deriveImportedInviteStatus({ invitedRaw: "YES", acceptedRaw: "YES" })).toEqual({
+      responseStatus: "accepted",
+      chaseStatus: "invited",
+    });
+    expect(deriveImportedInviteStatus({ invitedRaw: "YES", acceptedRaw: "NO" })).toEqual({
+      responseStatus: "declined",
+      chaseStatus: "invited",
+    });
+    expect(deriveImportedInviteStatus({ invitedRaw: "YES", acceptedRaw: "Maybe" })).toEqual({
+      responseStatus: "maybe",
+      chaseStatus: "invited",
+    });
+    expect(deriveImportedInviteStatus({ invitedRaw: "YES", acceptedRaw: "Next time" })).toEqual({
+      responseStatus: "interested_next_time",
+      chaseStatus: "invited",
+    });
   });
 });
 

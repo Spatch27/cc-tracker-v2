@@ -27,6 +27,19 @@ const previewSchema = z.object({
             rawName: z.string().min(1),
             companyHint: z.string().nullable().optional(),
             roleHint: z.string().nullable().optional(),
+            invitedRaw: z.string().nullable().optional(),
+            acceptedRaw: z.string().nullable().optional(),
+            suggestedResponseStatus: z
+              .enum([
+                "provisional",
+                "no_response",
+                "accepted",
+                "maybe",
+                "interested_next_time",
+                "declined",
+              ])
+              .optional(),
+            suggestedChaseStatus: z.enum(["none", "invited"]).optional(),
             notes: z.string().nullable().optional(),
           }),
         ),
@@ -119,12 +132,27 @@ export async function POST(request: Request) {
     );
 
     const eventIdsByFolkPersonId = new Map<string, Set<string>>();
+    const existingByFolkAndEvent = new Map<
+      string,
+      {
+        invitationId: string;
+        responseStatus: string;
+        chaseStatus: string;
+        hasNote: boolean;
+      }
+    >();
     for (const inv of invitations) {
       const folkPersonId = folkIdByLinkId.get(inv.folkPersonLinkId);
       if (!folkPersonId) continue;
       const set = eventIdsByFolkPersonId.get(folkPersonId) ?? new Set<string>();
       set.add(inv.eventId);
       eventIdsByFolkPersonId.set(folkPersonId, set);
+      existingByFolkAndEvent.set(`${folkPersonId}:${inv.eventId}`, {
+        invitationId: inv.id,
+        responseStatus: inv.responseStatus,
+        chaseStatus: inv.chaseStatus,
+        hasNote: Boolean(inv.specialRequests?.trim()),
+      });
     }
 
     const activeStatuses = new Set(["planning", "inviting", "confirmed"]);
@@ -160,14 +188,43 @@ export async function POST(request: Request) {
 
         const candidateAnnotations: Record<
           string,
-          { alreadyOnEventIds: string[]; contactSuppressed: boolean }
+          {
+            alreadyOnEventIds: string[];
+            contactSuppressed: boolean;
+            existingStatusByEventId: Record<
+              string,
+              {
+                invitationId: string;
+                responseStatus: string;
+                chaseStatus: string;
+                hasNote: boolean;
+              }
+            >;
+          }
         > = {};
         for (const c of match.candidates) {
+          const eventIdsForCandidate = Array.from(
+            eventIdsByFolkPersonId.get(c.folkPersonId) ?? [],
+          );
+          const existingStatusByEventId: Record<
+            string,
+            {
+              invitationId: string;
+              responseStatus: string;
+              chaseStatus: string;
+              hasNote: boolean;
+            }
+          > = {};
+          for (const evId of eventIdsForCandidate) {
+            const info = existingByFolkAndEvent.get(`${c.folkPersonId}:${evId}`);
+            if (info) {
+              existingStatusByEventId[evId] = info;
+            }
+          }
           candidateAnnotations[c.folkPersonId] = {
-            alreadyOnEventIds: Array.from(
-              eventIdsByFolkPersonId.get(c.folkPersonId) ?? [],
-            ),
+            alreadyOnEventIds: eventIdsForCandidate,
             contactSuppressed: suppressedFolkIds.has(c.folkPersonId),
+            existingStatusByEventId,
           };
         }
 
@@ -176,6 +233,10 @@ export async function POST(request: Request) {
           rawName: row.rawName,
           companyHint: row.companyHint ?? null,
           roleHint: row.roleHint ?? null,
+          invitedRaw: row.invitedRaw ?? null,
+          acceptedRaw: row.acceptedRaw ?? null,
+          suggestedResponseStatus: row.suggestedResponseStatus ?? "provisional",
+          suggestedChaseStatus: row.suggestedChaseStatus ?? "none",
           notes: row.notes ?? null,
           match,
           alreadyOnEventIds,

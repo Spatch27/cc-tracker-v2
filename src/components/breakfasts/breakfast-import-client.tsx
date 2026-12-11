@@ -18,6 +18,16 @@ import {
   type ParsedBreakfastSheet,
   type RowMatchResult,
 } from "@/lib/breakfasts/import-parser";
+import type { ResponseStatus } from "@/lib/breakfasts/rules";
+
+const IMPORT_STATUS_LABELS: Record<ResponseStatus, string> = {
+  provisional: "Not invited yet",
+  no_response: "Invited (no reply)",
+  accepted: "Accepted",
+  maybe: "Maybe",
+  interested_next_time: "Interested – next time",
+  declined: "Declined",
+};
 
 interface ExistingEventOption {
   id: string;
@@ -32,13 +42,29 @@ interface PreviewRow {
   rawName: string;
   companyHint: string | null;
   roleHint: string | null;
+  invitedRaw: string | null;
+  acceptedRaw: string | null;
+  suggestedResponseStatus: ResponseStatus;
+  suggestedChaseStatus: "none" | "invited";
   notes: string | null;
   match: RowMatchResult;
   alreadyOnEventIds: string[];
   contactSuppressed: boolean;
   candidateAnnotations: Record<
     string,
-    { alreadyOnEventIds: string[]; contactSuppressed: boolean }
+    {
+      alreadyOnEventIds: string[];
+      contactSuppressed: boolean;
+      existingStatusByEventId?: Record<
+        string,
+        {
+          invitationId: string;
+          responseStatus: string;
+          chaseStatus: string;
+          hasNote: boolean;
+        }
+      >;
+    }
   >;
 }
 
@@ -61,19 +87,29 @@ interface PreviewResponse {
 
 interface ApplyResult {
   importedCount: number;
+  updatedExistingCount: number;
   skippedAlreadyOnEvent: number;
   skippedSuppressed: number;
   queuedForReviewCount: number;
   perEventCounts: Record<
     string,
-    { imported: number; skippedAlreadyOnEvent: number; skippedSuppressed: number }
+    {
+      imported: number;
+      updatedExisting: number;
+      skippedAlreadyOnEvent: number;
+      skippedSuppressed: number;
+    }
   >;
 }
 
 interface RowDecision {
   selectedFolkId: string; // "" means "not in Folk / none of these"
   includeImport: boolean;
+  includeUpdateExisting: boolean;
   flagToReview: boolean;
+  responseStatus: ResponseStatus;
+  chaseStatus: "none" | "invited";
+  notes: string;
 }
 
 function rowKey(locale: string, rowNumber: number): string {
@@ -99,6 +135,8 @@ export function BreakfastImportClient({
     Record<string, string>
   >({});
   const [decisions, setDecisions] = useState<Record<string, RowDecision>>({});
+  const [updateExistingProvisional, setUpdateExistingProvisional] =
+    useState(true);
   const [loadingPreview, setLoadingPreview] = useState(false);
   const [applying, setApplying] = useState(false);
   const [applyResult, setApplyResult] = useState<ApplyResult | null>(null);
@@ -172,7 +210,11 @@ export function BreakfastImportClient({
           initialDecisions[key] = {
             selectedFolkId,
             includeImport: shouldImport,
+            includeUpdateExisting: true,
             flagToReview: shouldFlagReview,
+            responseStatus: row.suggestedResponseStatus ?? "provisional",
+            chaseStatus: row.suggestedChaseStatus ?? "none",
+            notes: row.notes ?? "",
           };
         }
       }
@@ -215,8 +257,49 @@ export function BreakfastImportClient({
   function updateRowDecision(key: string, patch: Partial<RowDecision>) {
     setDecisions((prev) => ({
       ...prev,
-      [key]: { ...(prev[key] ?? { selectedFolkId: "", includeImport: false, flagToReview: false }), ...patch },
+      [key]: {
+        ...(prev[key] ?? {
+          selectedFolkId: "",
+          includeImport: false,
+          includeUpdateExisting: true,
+          flagToReview: false,
+          responseStatus: "provisional" as ResponseStatus,
+          chaseStatus: "none" as const,
+          notes: "",
+        }),
+        ...patch,
+      },
     }));
+  }
+
+  function getExistingOnTarget(
+    row: PreviewRow,
+    folkId: string,
+    targetEventId: string,
+  ) {
+    if (!folkId || !targetEventId) return null;
+    return (
+      row.candidateAnnotations[folkId]?.existingStatusByEventId?.[targetEventId] ??
+      null
+    );
+  }
+
+  function isRowBackfillEligible(
+    row: PreviewRow,
+    d: RowDecision,
+    targetId: string,
+  ): boolean {
+    if (!updateExistingProvisional || !d.selectedFolkId || !targetId) {
+      return false;
+    }
+    const existing = getExistingOnTarget(row, d.selectedFolkId, targetId);
+    if (!existing || isSuppressed(row, d.selectedFolkId)) return false;
+    const canBackfillStatus =
+      existing.responseStatus === "provisional" &&
+      (d.responseStatus !== "provisional" ||
+        (d.chaseStatus !== "none" && existing.chaseStatus === "none"));
+    const canBackfillNote = !existing.hasNote && d.notes.trim().length > 0;
+    return canBackfillStatus || canBackfillNote;
   }
 
   function getSelectedCandidate(
@@ -251,6 +334,7 @@ export function BreakfastImportClient({
   let totalAmbiguous = 0;
   let totalUnmatched = 0;
   let selectedImportCount = 0;
+  let selectedUpdateExistingCount = 0;
   let selectedReviewFlagCount = 0;
 
   if (preview) {
@@ -273,6 +357,11 @@ export function BreakfastImportClient({
           !isSuppressed(row, d.selectedFolkId)
         ) {
           selectedImportCount += 1;
+        } else if (
+          d.includeUpdateExisting &&
+          isRowBackfillEligible(row, d, targetId)
+        ) {
+          selectedUpdateExistingCount += 1;
         }
         if (d.flagToReview && !d.selectedFolkId && targetId) {
           selectedReviewFlagCount += 1;
@@ -298,6 +387,8 @@ export function BreakfastImportClient({
           companyName: string | null;
           linkedinUrl: string | null;
           sheetNotes: string | null;
+          responseStatus: ResponseStatus;
+          chaseStatus: "none" | "invited";
         }>
       >();
       const flagUnmatched: Array<{
@@ -317,12 +408,17 @@ export function BreakfastImportClient({
           const d = decisions[rowKey(block.locale, row.rowNumber)];
           if (!d) continue;
 
-          if (
+          const isNewImport =
             d.includeImport &&
             d.selectedFolkId &&
             !isAlreadyOnTarget(row, d.selectedFolkId, targetEventId) &&
-            !isSuppressed(row, d.selectedFolkId)
-          ) {
+            !isSuppressed(row, d.selectedFolkId);
+          const isBackfill =
+            !isNewImport &&
+            d.includeUpdateExisting &&
+            isRowBackfillEligible(row, d, targetEventId);
+
+          if (isNewImport || isBackfill) {
             const candidate = getSelectedCandidate(row, d);
             if (!candidate) continue;
             const list = importsByEvent.get(targetEventId) ?? [];
@@ -334,7 +430,9 @@ export function BreakfastImportClient({
               folkCompanyId: candidate.folkCompanyId,
               companyName: candidate.companyName,
               linkedinUrl: candidate.linkedinUrl,
-              sheetNotes: row.notes,
+              sheetNotes: d.notes.trim() || null,
+              responseStatus: d.responseStatus,
+              chaseStatus: d.chaseStatus,
             });
             importsByEvent.set(targetEventId, list);
           } else if (d.flagToReview && !d.selectedFolkId) {
@@ -344,7 +442,7 @@ export function BreakfastImportClient({
               rawName: row.rawName,
               companyHint: row.companyHint,
               roleHint: row.roleHint,
-              sheetNotes: row.notes,
+              sheetNotes: d.notes.trim() || null,
             });
           }
         }
@@ -357,7 +455,11 @@ export function BreakfastImportClient({
       const res = await fetch("/api/breakfasts/import/apply", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ imports, flagUnmatched }),
+        body: JSON.stringify({
+          updateExistingProvisional,
+          imports,
+          flagUnmatched,
+        }),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -418,11 +520,13 @@ export function BreakfastImportClient({
             <span>Import Complete</span>
           </div>
           <p className="text-xs text-foreground">
-            Added <strong>{applyResult.importedCount}</strong> provisional
-            invitee(s) across your breakfasts ({applyResult.skippedAlreadyOnEvent}{" "}
-            already on list, {applyResult.skippedSuppressed} skipped as Do Not
-            Contact). Queued <strong>{applyResult.queuedForReviewCount}</strong>{" "}
-            not-in-Folk contact(s) into the Review Queue.
+            Added <strong>{applyResult.importedCount}</strong> new invitee(s)
+            and updated{" "}
+            <strong>{applyResult.updatedExistingCount ?? 0}</strong> existing
+            invitee(s) ({applyResult.skippedAlreadyOnEvent} unchanged,{" "}
+            {applyResult.skippedSuppressed} skipped as Do Not Contact). Queued{" "}
+            <strong>{applyResult.queuedForReviewCount}</strong> not-in-Folk
+            contact(s) into the Review Queue.
           </p>
           <div className="flex flex-wrap gap-2 pt-1">
             {Object.entries(applyResult.perEventCounts).map(([eventId, stats]) => {
@@ -433,7 +537,11 @@ export function BreakfastImportClient({
                   href={`/breakfasts/${eventId}`}
                   className="rounded-lg border border-success/40 bg-surface px-3 py-1.5 text-xs font-medium text-foreground hover:border-accent"
                 >
-                  Open {ev?.title ?? "Breakfast"} (+{stats.imported}) →
+                  Open {ev?.title ?? "Breakfast"} (+{stats.imported}
+                  {stats.updatedExisting
+                    ? `, ${stats.updatedExisting} updated`
+                    : ""}
+                  ) →
                 </Link>
               );
             })}
@@ -570,6 +678,21 @@ export function BreakfastImportClient({
             </div>
           </div>
 
+          <label className="rounded-xl border border-border bg-surface p-3.5 flex items-center gap-2.5 text-xs cursor-pointer">
+            <input
+              type="checkbox"
+              checked={updateExistingProvisional}
+              onChange={(e) => setUpdateExistingProvisional(e.target.checked)}
+            />
+            <span className="text-foreground font-medium">
+              Update status, chase &amp; blank notes for existing invitees
+            </span>
+            <span className="text-muted">
+              (only updates contacts currently on <em>Not invited yet</em> or
+              missing a note; never overwrites existing replies or notes)
+            </span>
+          </label>
+
           {preview.blocks.map((block) => {
             const targetId = targetEventByLocale[block.locale] ?? "";
             return (
@@ -639,40 +762,80 @@ export function BreakfastImportClient({
                       <tr>
                         <th className="px-3 py-2 font-medium">Action</th>
                         <th className="px-3 py-2 font-medium">Sheet Contact</th>
-                        <th className="px-3 py-2 font-medium">Status</th>
+                        <th className="px-3 py-2 font-medium">Match</th>
                         <th className="px-3 py-2 font-medium">Folk Match</th>
+                        <th className="px-3 py-2 font-medium">Invite Status</th>
                         <th className="px-3 py-2 font-medium">Sheet Notes</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-border">
                       {block.rows.map((row) => {
                         const k = rowKey(block.locale, row.rowNumber);
-                        const d = decisions[k];
-                        const selectedFolkId = d?.selectedFolkId ?? "";
+                        const d = decisions[k] ?? {
+                          selectedFolkId: "",
+                          includeImport: false,
+                          includeUpdateExisting: true,
+                          flagToReview: false,
+                          responseStatus: row.suggestedResponseStatus ?? "provisional",
+                          chaseStatus: row.suggestedChaseStatus ?? "none",
+                          notes: row.notes ?? "",
+                        };
+                        const selectedFolkId = d.selectedFolkId;
                         const candidate = getSelectedCandidate(row, d);
                         const already = isAlreadyOnTarget(
                           row,
                           selectedFolkId,
                           targetId,
                         );
+                        const existingOnTarget = getExistingOnTarget(
+                          row,
+                          selectedFolkId,
+                          targetId,
+                        );
+                        const backfillEligible =
+                          already && isRowBackfillEligible(row, d, targetId);
                         const suppressed = isSuppressed(row, selectedFolkId);
+                        const statusEditable =
+                          Boolean(selectedFolkId) &&
+                          !suppressed &&
+                          (!already ||
+                            (updateExistingProvisional &&
+                              existingOnTarget?.responseStatus === "provisional"));
 
                         return (
                           <tr key={k}>
                             <td className="px-3 py-2.5 whitespace-nowrap">
-                              {already ? (
-                                <span className="text-muted font-mono">
-                                  Already on list
-                                </span>
-                              ) : suppressed ? (
+                              {suppressed ? (
                                 <span className="text-danger font-mono">
                                   Do Not Contact
+                                </span>
+                              ) : already && backfillEligible ? (
+                                <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                                  <input
+                                    type="checkbox"
+                                    checked={d.includeUpdateExisting}
+                                    onChange={(e) =>
+                                      updateRowDecision(k, {
+                                        includeUpdateExisting: e.target.checked,
+                                      })
+                                    }
+                                  />
+                                  <span className="text-accent font-medium">
+                                    Update existing
+                                  </span>
+                                </label>
+                              ) : already ? (
+                                <span className="text-muted font-mono">
+                                  {existingOnTarget &&
+                                  existingOnTarget.responseStatus !== "provisional"
+                                    ? `Already (${IMPORT_STATUS_LABELS[existingOnTarget.responseStatus as ResponseStatus] ?? existingOnTarget.responseStatus})`
+                                    : "Already on list"}
                                 </span>
                               ) : selectedFolkId ? (
                                 <label className="inline-flex items-center gap-1.5 cursor-pointer">
                                   <input
                                     type="checkbox"
-                                    checked={Boolean(d?.includeImport)}
+                                    checked={d.includeImport}
                                     onChange={(e) =>
                                       updateRowDecision(k, {
                                         includeImport: e.target.checked,
@@ -685,7 +848,7 @@ export function BreakfastImportClient({
                                 <label className="inline-flex items-center gap-1.5 cursor-pointer">
                                   <input
                                     type="checkbox"
-                                    checked={Boolean(d?.flagToReview)}
+                                    checked={d.flagToReview}
                                     onChange={(e) =>
                                       updateRowDecision(k, {
                                         flagToReview: e.target.checked,
@@ -786,8 +949,73 @@ export function BreakfastImportClient({
                               )}
                             </td>
 
-                            <td className="px-3 py-2.5 text-muted max-w-[200px]">
-                              {row.notes ?? "—"}
+                            <td className="px-3 py-2.5">
+                              {selectedFolkId ? (
+                                <div className="space-y-1">
+                                  <select
+                                    aria-label={`Import status for ${row.rawName}`}
+                                    disabled={!statusEditable}
+                                    value={
+                                      already &&
+                                      existingOnTarget &&
+                                      existingOnTarget.responseStatus !==
+                                        "provisional"
+                                        ? existingOnTarget.responseStatus
+                                        : d.responseStatus
+                                    }
+                                    onChange={(e) => {
+                                      const nextStatus = e.target
+                                        .value as ResponseStatus;
+                                      updateRowDecision(k, {
+                                        responseStatus: nextStatus,
+                                        chaseStatus:
+                                          nextStatus === "provisional"
+                                            ? "none"
+                                            : "invited",
+                                      });
+                                    }}
+                                    className="rounded-lg border border-border bg-surface-elevated px-2 py-1 text-xs text-foreground disabled:opacity-50"
+                                  >
+                                    {(
+                                      Object.entries(
+                                        IMPORT_STATUS_LABELS,
+                                      ) as Array<[ResponseStatus, string]>
+                                    ).map(([val, lbl]) => (
+                                      <option key={val} value={val}>
+                                        {lbl}
+                                      </option>
+                                    ))}
+                                  </select>
+                                  {(row.invitedRaw || row.acceptedRaw) && (
+                                    <p className="text-[10px] text-muted">
+                                      CSV:{" "}
+                                      {row.invitedRaw
+                                        ? `Inv=${row.invitedRaw}`
+                                        : "Inv=-"}
+                                      {row.acceptedRaw
+                                        ? `, Acc=${row.acceptedRaw}`
+                                        : ""}
+                                    </p>
+                                  )}
+                                </div>
+                              ) : (
+                                <span className="text-[11px] text-muted">
+                                  {IMPORT_STATUS_LABELS[d.responseStatus]}
+                                </span>
+                              )}
+                            </td>
+
+                            <td className="px-3 py-2.5 min-w-[180px]">
+                              <input
+                                type="text"
+                                aria-label={`Sheet note for ${row.rawName}`}
+                                value={d.notes}
+                                onChange={(e) =>
+                                  updateRowDecision(k, { notes: e.target.value })
+                                }
+                                placeholder="Optional note..."
+                                className="w-full rounded-lg border border-border bg-surface-elevated px-2 py-1 text-xs text-foreground placeholder:text-muted/60"
+                              />
                             </td>
                           </tr>
                         );
@@ -803,7 +1031,11 @@ export function BreakfastImportClient({
             <div className="text-xs text-muted">
               Ready to import{" "}
               <strong className="text-foreground">{selectedImportCount}</strong>{" "}
-              matched contact(s) as provisional invitees and flag{" "}
+              new invitee(s), update{" "}
+              <strong className="text-foreground">
+                {selectedUpdateExistingCount}
+              </strong>{" "}
+              existing invitee(s), and flag{" "}
               <strong className="text-foreground">
                 {selectedReviewFlagCount}
               </strong>{" "}
@@ -813,14 +1045,16 @@ export function BreakfastImportClient({
               type="button"
               disabled={
                 applying ||
-                (selectedImportCount === 0 && selectedReviewFlagCount === 0)
+                (selectedImportCount === 0 &&
+                  selectedUpdateExistingCount === 0 &&
+                  selectedReviewFlagCount === 0)
               }
               onClick={handleApply}
               className="rounded-lg bg-accent px-5 py-2.5 text-xs font-semibold text-accent-foreground hover:opacity-90 disabled:opacity-40"
             >
               {applying
                 ? "Importing..."
-                : `Confirm & Import (${selectedImportCount} + ${selectedReviewFlagCount} flagged)`}
+                : `Confirm & Import (${selectedImportCount} new, ${selectedUpdateExistingCount} updated, ${selectedReviewFlagCount} flagged)`}
             </button>
           </div>
         </div>

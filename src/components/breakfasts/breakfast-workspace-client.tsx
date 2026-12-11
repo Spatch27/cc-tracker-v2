@@ -1695,6 +1695,45 @@ export function BreakfastWorkspaceClient({
                                     : ""}
                                 </button>
                               )}
+
+                              <div className="mt-1.5">
+                                <input
+                                  type="text"
+                                  aria-label="Invitee note"
+                                  disabled={rowBusy}
+                                  value={notes.specialRequests}
+                                  onChange={(e) =>
+                                    setNoteEdits((prev) => ({
+                                      ...prev,
+                                      [inv.id]: {
+                                        ...notes,
+                                        specialRequests: e.target.value,
+                                      },
+                                    }))
+                                  }
+                                  onKeyDown={(e) => {
+                                    if (e.key === "Enter") {
+                                      e.currentTarget.blur();
+                                    }
+                                  }}
+                                  onBlur={() => {
+                                    if (
+                                      notes.specialRequests.trim() !==
+                                      (inv.specialRequests ?? "").trim()
+                                    ) {
+                                      void patchInvitee(inv.id, {
+                                        specialRequests: notes.specialRequests,
+                                      });
+                                    }
+                                  }}
+                                  placeholder="Add note..."
+                                  className={`w-full max-w-[340px] rounded border px-2 py-0.5 text-[11px] transition-colors focus:outline-none focus:border-accent ${
+                                    notes.specialRequests.trim()
+                                      ? "border-border bg-surface-elevated text-foreground"
+                                      : "border-transparent bg-transparent text-muted hover:border-border/60 focus:border-border focus:bg-surface-elevated"
+                                  }`}
+                                />
+                              </div>
                             </td>
 
                             <td className="px-3 py-3 align-top">

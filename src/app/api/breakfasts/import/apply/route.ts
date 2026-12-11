@@ -1,9 +1,18 @@
-import { eq, inArray } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { z } from "zod";
 import { getDb, isDatabaseConfigured, schema } from "@/db";
 import { errorResponse } from "@/lib/api-auth";
 import { requireFounderSession } from "@/lib/auth";
 import { normalizePersonName } from "@/lib/breakfasts/import-parser";
+import {
+  applyBreakfastInvitationUpdate,
+  syncCarryForwardForInvitation,
+} from "@/lib/breakfasts/mutations";
+import { loadBreakfastCapacityForEvent } from "@/lib/breakfasts/queries";
+import {
+  evaluateInvitationAcceptance,
+  normalizeCarryForwardLocales,
+} from "@/lib/breakfasts/rules";
 import { recordAuditEvent } from "@/lib/governance/audit";
 import { canonicalStringify, sha256Hex } from "@/lib/governance/hashing";
 import {
@@ -14,6 +23,7 @@ import {
 export const dynamic = "force-dynamic";
 
 const applySchema = z.object({
+  updateExistingProvisional: z.boolean().default(false),
   imports: z
     .array(
       z.object({
@@ -28,6 +38,26 @@ const applySchema = z.object({
             companyName: z.string().nullable().optional(),
             linkedinUrl: z.string().nullable().optional(),
             sheetNotes: z.string().nullable().optional(),
+            responseStatus: z
+              .enum([
+                "provisional",
+                "no_response",
+                "accepted",
+                "maybe",
+                "interested_next_time",
+                "declined",
+              ])
+              .default("provisional"),
+            chaseStatus: z
+              .enum([
+                "none",
+                "invited",
+                "chased_1",
+                "chased_2",
+                "final_chase",
+              ])
+              .optional(),
+            carryForwardReason: z.string().max(500).nullable().optional(),
           }),
         ),
       }),
@@ -67,13 +97,16 @@ export async function POST(request: Request) {
       ]),
     );
 
+    const eventsById = new Map<string, typeof schema.breakfastEvents.$inferSelect>();
     if (targetEventIds.length > 0) {
       const foundEvents = await db
-        .select({ id: schema.breakfastEvents.id })
+        .select()
         .from(schema.breakfastEvents)
         .where(inArray(schema.breakfastEvents.id, targetEventIds));
-      const foundSet = new Set(foundEvents.map((e) => e.id));
-      const missingId = targetEventIds.find((id) => !foundSet.has(id));
+      for (const ev of foundEvents) {
+        eventsById.set(ev.id, ev);
+      }
+      const missingId = targetEventIds.find((id) => !eventsById.has(id));
       if (missingId) {
         return Response.json(
           { error: `Target breakfast event ${missingId} not found` },
@@ -83,16 +116,24 @@ export async function POST(request: Request) {
     }
 
     let importedCount = 0;
+    let updatedExistingCount = 0;
     let skippedAlreadyOnEvent = 0;
     let skippedSuppressed = 0;
     const perEventCounts: Record<
       string,
-      { imported: number; skippedAlreadyOnEvent: number; skippedSuppressed: number }
+      {
+        imported: number;
+        updatedExisting: number;
+        skippedAlreadyOnEvent: number;
+        skippedSuppressed: number;
+      }
     > = {};
 
     for (const mapping of body.imports) {
+      const targetEvent = eventsById.get(mapping.targetEventId)!;
       const eventStats = perEventCounts[mapping.targetEventId] ?? {
         imported: 0,
+        updatedExisting: 0,
         skippedAlreadyOnEvent: 0,
         skippedSuppressed: 0,
       };
@@ -153,15 +194,105 @@ export async function POST(request: Request) {
           continue;
         }
 
+        const trimmedNote = item.sheetNotes?.trim() || null;
+        const desiredChase =
+          item.chaseStatus ??
+          (item.responseStatus !== "provisional" ? "invited" : "none");
+
+        const [existingInvite] = await db
+          .select()
+          .from(schema.breakfastInvitations)
+          .where(
+            and(
+              eq(schema.breakfastInvitations.eventId, mapping.targetEventId),
+              eq(schema.breakfastInvitations.folkPersonLinkId, personRow.id),
+            ),
+          )
+          .limit(1);
+
+        if (existingInvite) {
+          const canUpdateStatus =
+            body.updateExistingProvisional &&
+            existingInvite.responseStatus === "provisional" &&
+            (item.responseStatus !== "provisional" ||
+              (desiredChase !== "none" && existingInvite.chaseStatus === "none"));
+          const canBackfillNote =
+            body.updateExistingProvisional &&
+            Boolean(trimmedNote) &&
+            !(existingInvite.specialRequests?.trim());
+
+          if (canUpdateStatus || canBackfillNote) {
+            await applyBreakfastInvitationUpdate(db, {
+              eventId: mapping.targetEventId,
+              invitationId: existingInvite.id,
+              actorUserId: founder.userId,
+              actorType: "human",
+              ...(canUpdateStatus
+                ? {
+                    responseStatus: item.responseStatus,
+                    chaseStatus: desiredChase,
+                  }
+                : {}),
+              ...(canUpdateStatus &&
+              item.responseStatus === "interested_next_time"
+                ? {
+                    carryForwardReason:
+                      item.carryForwardReason?.trim() || trimmedNote,
+                    carryForwardLocales: [targetEvent.locale],
+                  }
+                : {}),
+              ...(canBackfillNote ? { specialRequests: trimmedNote } : {}),
+              note: trimmedNote
+                ? `Updated from Breakfast2 import — ${trimmedNote}`
+                : "Updated from Breakfast2 import",
+            });
+            updatedExistingCount += 1;
+            eventStats.updatedExisting += 1;
+          } else {
+            skippedAlreadyOnEvent += 1;
+            eventStats.skippedAlreadyOnEvent += 1;
+          }
+          continue;
+        }
+
+        let initialResponse = item.responseStatus;
+        let initialWaitlist: "none" | "waitlisted" = "none";
+
+        if (initialResponse === "accepted") {
+          const { capacity } = await loadBreakfastCapacityForEvent(
+            db,
+            mapping.targetEventId,
+          );
+          const evalRes = evaluateInvitationAcceptance(capacity, null);
+          initialResponse = evalRes.responseStatus;
+          initialWaitlist =
+            evalRes.waitlistStatus === "waitlisted" ? "waitlisted" : "none";
+        }
+
+        const carryForwardReason =
+          initialResponse === "interested_next_time"
+            ? item.carryForwardReason?.trim() || trimmedNote
+            : null;
+        const carryForwardLocales =
+          initialResponse === "interested_next_time"
+            ? normalizeCarryForwardLocales(
+                [targetEvent.locale],
+                targetEvent.locale,
+              )
+            : null;
+
         const [insertedInvite] = await db
           .insert(schema.breakfastInvitations)
           .values({
             eventId: mapping.targetEventId,
             folkPersonLinkId: personRow.id,
-            responseStatus: "provisional",
+            responseStatus: initialResponse,
             attendanceOutcome: "pending",
-            waitlistStatus: "none",
-            chaseStatus: "none",
+            waitlistStatus: initialWaitlist,
+            chaseStatus: desiredChase,
+            specialRequests: trimmedNote,
+            carryForwardReason,
+            carryForwardLocales,
           })
           .onConflictDoNothing()
           .returning();
@@ -181,10 +312,25 @@ export async function POST(request: Request) {
           newAttendanceOutcome: insertedInvite.attendanceOutcome,
           previousWaitlistStatus: null,
           newWaitlistStatus: insertedInvite.waitlistStatus,
-          note: item.sheetNotes
-            ? `Imported from Breakfast2 spreadsheet — ${item.sheetNotes}`
+          note: trimmedNote
+            ? `Imported from Breakfast2 spreadsheet — ${trimmedNote}`
             : "Imported from Breakfast2 spreadsheet",
         });
+
+        if (insertedInvite.responseStatus === "interested_next_time") {
+          await syncCarryForwardForInvitation(db, {
+            event: targetEvent,
+            folkPersonLinkId: personRow.id,
+            actorUserId: founder.userId,
+            wasInterested: false,
+            isNowInterested: true,
+            previousLocales: null,
+            nextLocales: carryForwardLocales,
+            attendanceOutcome: insertedInvite.attendanceOutcome,
+            contactSuppressed: false,
+            carryForwardReason,
+          });
+        }
 
         importedCount += 1;
         eventStats.imported += 1;
@@ -243,9 +389,9 @@ export async function POST(request: Request) {
       }
     }
 
-    // Touch updatedAt on target events when invites were inserted
+    // Touch updatedAt on target events when invites were inserted or updated
     for (const [eventId, stats] of Object.entries(perEventCounts)) {
-      if (stats.imported > 0) {
+      if (stats.imported > 0 || stats.updatedExisting > 0) {
         await db
           .update(schema.breakfastEvents)
           .set({ updatedAt: new Date() })
@@ -261,6 +407,7 @@ export async function POST(request: Request) {
       entityId: targetEventIds[0] ?? null,
       newValue: {
         importedCount,
+        updatedExistingCount,
         skippedAlreadyOnEvent,
         skippedSuppressed,
         queuedForReviewCount,
@@ -271,6 +418,7 @@ export async function POST(request: Request) {
 
     return Response.json({
       importedCount,
+      updatedExistingCount,
       skippedAlreadyOnEvent,
       skippedSuppressed,
       queuedForReviewCount,
