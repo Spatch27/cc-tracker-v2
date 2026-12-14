@@ -119,7 +119,7 @@ export const MCP_TOOLS: readonly McpToolDefinition[] = [
   {
     name: "submit_research_proposal",
     description:
-      "Submit proposed Folk or tracker updates with evidence, source URL/note, and base snapshot into pending_review. Never writes directly to Folk. Folk updates are restricted to allowlisted fields (person updates: firstName, lastName, jobTitle, description, emails, urls; company updates: name, description, urls, industries; new person creation: firstName, lastName, fullName, jobTitle, description, emails, urls, companies, groups).",
+      "Submit proposed Folk or tracker updates with evidence, source URL/note, and base snapshot into pending_review. Never writes directly to Folk. Folk updates allow only: person updates (firstName, lastName, jobTitle, description, emails, urls), company updates (name, description, urls, industries), new person creation (firstName, lastName, fullName, jobTitle, description, emails, urls, companies, groups). Tracker updates allow: breakfast_event (venueName, venueAddress, bookingStatus, bookingReference, venueContact, bookingDocsUrl, depositAmountPence, depositDueDate, depositInvoiceRef, depositPaid, balanceAmountPence, balanceDueDate, balanceInvoiceRef, balancePaid, prereadUrl, prereadNotes, title, locale, eventDate, totalCapacity, status) and gold_account (status, marketingTeamSize, fitNotes, legacySetupNotes). Unsupported fields fail closed instead of silently succeeding.",
     requiredScope: "propose:research",
     inputSchema: {
       type: "object",

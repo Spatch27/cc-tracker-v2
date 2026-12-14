@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
+import type { AppDatabase } from "@/db";
 import type { FolkClientInterface, FolkCompany, FolkPerson } from "@/lib/folk/types";
 import {
   ApprovalRequiredError,
@@ -8,9 +9,15 @@ import {
   ForbiddenGovernanceActionError,
   ProposalConflictError,
   ProposalGovernanceService,
+  UnsupportedTrackerProposalError,
   type ChangeProposalRecord,
   type ProposalStore,
 } from "@/lib/governance/proposals";
+import { applyTrackerProposalMutation } from "@/lib/governance/tracker-apply";
+
+vi.mock("@/lib/governance/audit", () => ({
+  recordAuditEvent: vi.fn(async () => {}),
+}));
 
 function createInMemoryProposalStore(): ProposalStore {
   const rows = new Map<string, ChangeProposalRecord>();
@@ -727,5 +734,143 @@ describe("proposal governance (Phase 1 exit check)", () => {
       description: "Updated B2C group",
       industries: ["Retail", "Consumer"],
     });
+  });
+
+  it("refuses to mark tracker proposals as applied if no apply handler or no DB change occurred", async () => {
+    const store = createInMemoryProposalStore();
+    const service = new ProposalGovernanceService(store);
+    const folkClient = createFakeFolkClient(basePerson);
+
+    const p1 = await service.createProposal({
+      targetSystem: "tracker",
+      entityType: "breakfast_event",
+      entityId: "11111111-1111-4111-8111-111111111111",
+      summary: "Update Bristol venue booking",
+      proposedChangesJson: { venueName: "Harbour Hotel" },
+      baseSnapshotJson: {},
+    });
+    await service.approveProposal({
+      proposalId: p1.id,
+      approverUserId: "founder_ben",
+      actorType: "human",
+    });
+
+    await expect(
+      service.applyApprovedProposal({ proposalId: p1.id, folkClient }),
+    ).rejects.toBeInstanceOf(UnsupportedTrackerProposalError);
+    const afterMissingHandler = await store.getById(p1.id);
+    expect(afterMissingHandler?.status).toBe("approved");
+    expect(afterMissingHandler?.appliedAt).toBeNull();
+    expect(afterMissingHandler?.applyError).toContain("No tracker apply handler");
+
+    await expect(
+      service.applyApprovedProposal({
+        proposalId: p1.id,
+        folkClient,
+        applyTrackerChange: async () => null,
+      }),
+    ).rejects.toBeInstanceOf(UnsupportedTrackerProposalError);
+    const afterNoop = await store.getById(p1.id);
+    expect(afterNoop?.status).toBe("approved");
+    expect(afterNoop?.appliedAt).toBeNull();
+    expect(afterNoop?.applyError).toContain("made no database changes");
+  });
+
+  it("applies breakfast_event venue & booking proposals cleanly and rejects unsupported fields", async () => {
+    const store = createInMemoryProposalStore();
+    const service = new ProposalGovernanceService(store);
+    const eventId = "11111111-1111-4111-8111-111111111111";
+
+    const updateSetSpy = vi.fn(() => ({
+      where: vi.fn(async () => []),
+    }));
+    const fakeDb = {
+      select: () => ({
+        from: () => ({
+          where: () => ({
+            limit: async () => [{ id: eventId }],
+          }),
+        }),
+      }),
+      update: vi.fn(() => ({
+        set: updateSetSpy,
+      })),
+    } as unknown as AppDatabase;
+
+    const bookingProposal = await service.createProposal({
+      targetSystem: "tracker",
+      entityType: "breakfast_event",
+      entityId: eventId,
+      summary: "Update Bristol venue booking & deposit",
+      proposedChangesJson: {
+        venueName: "Harbour Hotel Bristol",
+        venueAddress: "55 Corn St, Bristol",
+        bookingStatus: "confirmed",
+        depositAmountPence: 50000,
+        depositPaid: true,
+      },
+      baseSnapshotJson: {
+        venueName: null,
+        bookingStatus: "unconfirmed",
+      },
+    });
+
+    const effect = await applyTrackerProposalMutation(fakeDb, {
+      proposal: bookingProposal,
+      founderUserId: "founder_ben",
+    });
+
+    expect(effect).toEqual({
+      entityType: "breakfast_event",
+      eventId,
+      updatedFields: [
+        "venueName",
+        "venueAddress",
+        "bookingStatus",
+        "depositAmountPence",
+        "depositPaid",
+      ],
+    });
+    expect(updateSetSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        venueName: "Harbour Hotel Bristol",
+        venueAddress: "55 Corn St, Bristol",
+        bookingStatus: "confirmed",
+        depositAmountPence: 50000,
+        depositPaid: true,
+      }),
+    );
+
+    const badEventProposal = await service.createProposal({
+      targetSystem: "tracker",
+      entityType: "breakfast_event",
+      entityId: eventId,
+      summary: "Unsupported field",
+      proposedChangesJson: { unknownVenueColumn: "bad" },
+      baseSnapshotJson: {},
+    });
+
+    await expect(
+      applyTrackerProposalMutation(fakeDb, {
+        proposal: badEventProposal,
+        founderUserId: "founder_ben",
+      }),
+    ).rejects.toBeInstanceOf(UnsupportedTrackerProposalError);
+
+    const badGoldProposal = await service.createProposal({
+      targetSystem: "tracker",
+      entityType: "gold_account",
+      entityId: "22222222-2222-4222-8222-222222222222",
+      summary: "Unsupported gold field",
+      proposedChangesJson: { randomField: 123 },
+      baseSnapshotJson: {},
+    });
+
+    await expect(
+      applyTrackerProposalMutation(fakeDb, {
+        proposal: badGoldProposal,
+        founderUserId: "founder_ben",
+      }),
+    ).rejects.toBeInstanceOf(UnsupportedTrackerProposalError);
   });
 });

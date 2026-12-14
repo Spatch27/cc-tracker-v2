@@ -142,6 +142,30 @@ const FIELD_LABELS: Record<string, string> = {
   chaseStatus: "Chase Status",
   carryForwardReason: "Carry-Forward Reason",
   carryForwardLocales: "Carry-Forward Cities",
+  venueName: "Venue Name",
+  venueAddress: "Venue Address",
+  bookingStatus: "Booking Status",
+  bookingReference: "Booking Reference",
+  venueContact: "Venue Contact",
+  bookingDocsUrl: "Booking Docs URL",
+  depositAmountPence: "Deposit",
+  depositDueDate: "Deposit Due Date",
+  depositInvoiceRef: "Deposit Invoice Ref",
+  depositPaid: "Deposit Paid",
+  balanceAmountPence: "Balance",
+  balanceDueDate: "Balance Due Date",
+  balanceInvoiceRef: "Balance Invoice Ref",
+  balancePaid: "Balance Paid",
+  prereadUrl: "Preread URL",
+  prereadNotes: "Preread Notes",
+  totalCapacity: "Room Capacity",
+  eventDate: "Event Date",
+  title: "Event Title",
+  locale: "City / Locale",
+  status: "Status",
+  marketingTeamSize: "Marketing Team Size",
+  fitNotes: "Fit Notes",
+  legacySetupNotes: "Legacy Setup Notes",
 };
 
 const RESPONSE_STATUS_LABELS: Record<string, string> = {
@@ -172,6 +196,12 @@ function formatFriendlyValue(field: string, val: unknown): string {
   }
   if (field === "chaseStatus" && typeof val === "string") {
     return CHASE_STATUS_LABELS[val] ?? val;
+  }
+  if (field.endsWith("AmountPence") && typeof val === "number") {
+    return `£${(val / 100).toFixed(2)}`;
+  }
+  if (typeof val === "boolean") {
+    return val ? "Yes" : "No";
   }
   if (Array.isArray(val)) {
     const items = val

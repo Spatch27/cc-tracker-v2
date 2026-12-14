@@ -96,6 +96,13 @@ export class DisallowedFolkFieldError extends Error {
   }
 }
 
+export class UnsupportedTrackerProposalError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "UnsupportedTrackerProposalError";
+  }
+}
+
 export const ALLOWED_FOLK_CREATE_PERSON_FIELDS = [
   "firstName",
   "lastName",
@@ -867,9 +874,23 @@ export class ProposalGovernanceService {
     }
 
     let trackerEffect: unknown;
-    if (existing.targetSystem === "tracker" && params.applyTrackerChange) {
+    if (existing.targetSystem === "tracker") {
+      if (!params.applyTrackerChange) {
+        const message =
+          "No tracker apply handler was provided; refusing to mark proposal as applied.";
+        await this.store.update(existing.id, {
+          status: "approved",
+          applyError: message,
+        });
+        throw new UnsupportedTrackerProposalError(message);
+      }
       try {
         trackerEffect = await params.applyTrackerChange(existing);
+        if (trackerEffect === null || trackerEffect === undefined) {
+          throw new UnsupportedTrackerProposalError(
+            "Tracker proposal made no database changes; refusing to mark as applied.",
+          );
+        }
       } catch (err) {
         if (err instanceof ProposalConflictError) {
           const conflicted = await this.store.update(existing.id, {

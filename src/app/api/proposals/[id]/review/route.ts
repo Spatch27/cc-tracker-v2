@@ -25,12 +25,13 @@ import {
   createDrizzleProposalStore,
   DisallowedFolkFieldError,
   ForbiddenGovernanceActionError,
-  ProposalConflictError,
   ProposalGovernanceService,
+  UnsupportedTrackerProposalError,
   validateFolkProposalChanges,
   type ApplyProposalResult,
   type ChangeProposalRecord,
 } from "@/lib/governance/proposals";
+import { applyTrackerProposalMutation } from "@/lib/governance/tracker-apply";
 
 export const dynamic = "force-dynamic";
 
@@ -279,133 +280,6 @@ async function syncCreatedFolkPersonToTracker(params: {
       historyNote: "Added from approved Folk contact creation proposal",
     });
   }
-}
-
-async function applyTrackerProposalMutation(params: {
-  proposal: ChangeProposalRecord;
-  founderUserId: string;
-  skipStaleCheck?: boolean;
-}) {
-  const changes = params.proposal.proposedChangesJson;
-  if (
-    params.proposal.targetSystem !== "tracker" ||
-    changes._operation !== "update_breakfast_invitation_status"
-  ) {
-    return null;
-  }
-
-  const eventId =
-    typeof changes._eventId === "string" && UUID_REGEX.test(changes._eventId)
-      ? changes._eventId
-      : null;
-  const invitationId =
-    typeof changes._invitationId === "string" && UUID_REGEX.test(changes._invitationId)
-      ? changes._invitationId
-      : UUID_REGEX.test(params.proposal.entityId)
-        ? params.proposal.entityId
-        : null;
-
-  if (!eventId || !invitationId) {
-    throw new BreakfastRuleError(
-      "Breakfast status proposal is missing a valid eventId or invitationId",
-      400,
-    );
-  }
-
-  const responseStatus =
-    typeof changes.responseStatus === "string"
-      ? (changes.responseStatus as ResponseStatus)
-      : undefined;
-  const chaseStatus =
-    typeof changes.chaseStatus === "string" ? changes.chaseStatus : undefined;
-  const carryForwardReason =
-    "carryForwardReason" in changes
-      ? typeof changes.carryForwardReason === "string"
-        ? changes.carryForwardReason
-        : null
-      : undefined;
-  const carryForwardLocales =
-    "carryForwardLocales" in changes
-      ? Array.isArray(changes.carryForwardLocales)
-        ? changes.carryForwardLocales.filter((v): v is string => typeof v === "string")
-        : null
-      : undefined;
-
-  const db = getDb();
-  if (!params.skipStaleCheck) {
-    const [currentInv] = await db
-      .select({
-        id: schema.breakfastInvitations.id,
-        responseStatus: schema.breakfastInvitations.responseStatus,
-        chaseStatus: schema.breakfastInvitations.chaseStatus,
-      })
-      .from(schema.breakfastInvitations)
-      .where(
-        and(
-          eq(schema.breakfastInvitations.id, invitationId),
-          eq(schema.breakfastInvitations.eventId, eventId),
-        ),
-      )
-      .limit(1);
-
-    if (!currentInv) {
-      throw new BreakfastRuleError("Invitation not found for this event", 404);
-    }
-
-    const expectedStatus =
-      typeof params.proposal.baseSnapshotJson?.responseStatus === "string"
-        ? params.proposal.baseSnapshotJson.responseStatus
-        : null;
-
-    if (expectedStatus && currentInv.responseStatus !== expectedStatus) {
-      throw new ProposalConflictError(
-        `Invitee changed since proposed (was ${expectedStatus}, now ${currentInv.responseStatus})`,
-        [
-          {
-            field: "responseStatus",
-            baseValue: expectedStatus,
-            liveFolkValue: currentInv.responseStatus,
-            proposedValue: responseStatus ?? null,
-          },
-        ],
-      );
-    }
-
-    const expectedChase =
-      typeof params.proposal.baseSnapshotJson?.chaseStatus === "string"
-        ? params.proposal.baseSnapshotJson.chaseStatus
-        : null;
-
-    if (
-      chaseStatus !== undefined &&
-      expectedChase &&
-      currentInv.chaseStatus !== expectedChase
-    ) {
-      throw new ProposalConflictError(
-        `Invitee chase status changed since proposed (was ${expectedChase}, now ${currentInv.chaseStatus})`,
-        [
-          {
-            field: "chaseStatus",
-            baseValue: expectedChase,
-            liveFolkValue: currentInv.chaseStatus,
-            proposedValue: chaseStatus,
-          },
-        ],
-      );
-    }
-  }
-
-  return applyBreakfastInvitationUpdate(db, {
-    eventId,
-    invitationId,
-    actorUserId: params.founderUserId,
-    actorType: "human",
-    responseStatus,
-    chaseStatus,
-    carryForwardReason,
-    carryForwardLocales,
-    note: "Applied from approved Review Queue proposal",
-  });
 }
 
 export async function POST(
@@ -1331,7 +1205,7 @@ export async function POST(
         idempotencyKey: body.idempotencyKey,
         allowDuplicateCreate: body.allowDuplicateCreate,
         applyTrackerChange: (proposal) =>
-          applyTrackerProposalMutation({
+          applyTrackerProposalMutation(getDb(), {
             proposal,
             founderUserId: founder.userId!,
             skipStaleCheck: true,
@@ -1413,7 +1287,7 @@ export async function POST(
         folkClient: folkClient!,
         idempotencyKey: body.idempotencyKey,
         applyTrackerChange: (proposal) =>
-          applyTrackerProposalMutation({
+          applyTrackerProposalMutation(getDb(), {
             proposal,
             founderUserId: founder.userId!,
           }),
@@ -1423,7 +1297,8 @@ export async function POST(
       const statusCode =
         applyErr instanceof BreakfastRuleError
           ? applyErr.status
-          : applyErr instanceof DisallowedFolkFieldError
+          : applyErr instanceof DisallowedFolkFieldError ||
+              applyErr instanceof UnsupportedTrackerProposalError
             ? 400
             : 409;
       return Response.json(
@@ -1469,7 +1344,10 @@ export async function POST(
       status: result.outcome === "conflict" ? 409 : 200,
     });
   } catch (err) {
-    if (err instanceof DisallowedFolkFieldError) {
+    if (
+      err instanceof DisallowedFolkFieldError ||
+      err instanceof UnsupportedTrackerProposalError
+    ) {
       return Response.json({ error: err.message }, { status: 400 });
     }
     if (err instanceof BreakfastRuleError) {
