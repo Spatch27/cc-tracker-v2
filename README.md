@@ -70,7 +70,7 @@ External agents (Claude, research bots, sending assistants) authenticate via **A
 1. Open **Administration (`/admin`) -> Issue Scoped Agent Token**.
 2. Choose a descriptive name (e.g. `Claude Breakfast Preread`) and grant **only** the required scopes:
    - `read:context` — Read breakfasts, preread context, Gold accounts, proposal/message status.
-   - `propose:research` — Submit proposed Folk/Tracker updates into `pending_review` (never writes directly to Folk).
+   - `propose:research` — Submit proposed Folk/company updates into `pending_review` (never writes directly to Folk) and directly update breakfast invitee statuses/chase in the tracker (audited, tracker-only).
    - `draft:message` — Create/edit individual message drafts in `awaiting_approval`.
    - `report:execution` — Report `sent` / `failed` / `outcome_unknown` outcomes using a valid single-use `approvalToken` + `executionIdempotencyKey`.
    - `log:activity` — Log outreach activities or inbound replies (automatically flags matching open actions to `needs_review`).
@@ -88,7 +88,9 @@ Send JSON-RPC 2.0 requests with `Authorization: Bearer <agent-token>`:
 | `list_gold_accounts` | `read:context` | List active/archived Gold accounts & founder caps |
 | `get_gold_account_context` | `read:context` | Full account workspace (decision-makers, intelligence, signals, timeline, actions) |
 | `submit_research_proposal` | `propose:research` | Queue research changes into Review Queue (`pending_review`) |
-| `propose_invitee_status_change` | `propose:research` | Propose an invitee response update (including `interested_next_time` & cities) for Review Queue approval |
+| `update_breakfast_invitee` | `propose:research` | Directly update a breakfast invitee's `responseStatus`, `chaseStatus`, carry-forward cities/reason, or notes in the tracker (never writes to Folk) |
+| `batch_update_breakfast_invitees` | `propose:research` | Directly update up to 50 invitees on a breakfast event in one call (tracker-only, audited) |
+| `propose_invitee_status_change` | `propose:research` | Queue an invitee response/chase change in Review Queue for human approval first |
 | `get_proposal_status` | `read:context` | Poll review/apply status and payload hash |
 | `submit_message_draft` | `draft:message` | Create individual message draft in `awaiting_approval` |
 | `get_message_approval_status` | `read:context` | Check message approval status (`approvalTokenHash` never exposed) |

@@ -316,6 +316,8 @@ async function applyTrackerProposalMutation(params: {
     typeof changes.responseStatus === "string"
       ? (changes.responseStatus as ResponseStatus)
       : undefined;
+  const chaseStatus =
+    typeof changes.chaseStatus === "string" ? changes.chaseStatus : undefined;
   const carryForwardReason =
     "carryForwardReason" in changes
       ? typeof changes.carryForwardReason === "string"
@@ -335,6 +337,7 @@ async function applyTrackerProposalMutation(params: {
       .select({
         id: schema.breakfastInvitations.id,
         responseStatus: schema.breakfastInvitations.responseStatus,
+        chaseStatus: schema.breakfastInvitations.chaseStatus,
       })
       .from(schema.breakfastInvitations)
       .where(
@@ -367,6 +370,29 @@ async function applyTrackerProposalMutation(params: {
         ],
       );
     }
+
+    const expectedChase =
+      typeof params.proposal.baseSnapshotJson?.chaseStatus === "string"
+        ? params.proposal.baseSnapshotJson.chaseStatus
+        : null;
+
+    if (
+      chaseStatus !== undefined &&
+      expectedChase &&
+      currentInv.chaseStatus !== expectedChase
+    ) {
+      throw new ProposalConflictError(
+        `Invitee chase status changed since proposed (was ${expectedChase}, now ${currentInv.chaseStatus})`,
+        [
+          {
+            field: "chaseStatus",
+            baseValue: expectedChase,
+            liveFolkValue: currentInv.chaseStatus,
+            proposedValue: chaseStatus,
+          },
+        ],
+      );
+    }
   }
 
   return applyBreakfastInvitationUpdate(db, {
@@ -375,6 +401,7 @@ async function applyTrackerProposalMutation(params: {
     actorUserId: params.founderUserId,
     actorType: "human",
     responseStatus,
+    chaseStatus,
     carryForwardReason,
     carryForwardLocales,
     note: "Applied from approved Review Queue proposal",

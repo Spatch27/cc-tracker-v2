@@ -139,6 +139,7 @@ const FIELD_LABELS: Record<string, string> = {
   domain: "Website Domain",
   industries: "Industries",
   responseStatus: "Invite Status",
+  chaseStatus: "Chase Status",
   carryForwardReason: "Carry-Forward Reason",
   carryForwardLocales: "Carry-Forward Cities",
 };
@@ -152,6 +153,14 @@ const RESPONSE_STATUS_LABELS: Record<string, string> = {
   declined: "Declined",
 };
 
+const CHASE_STATUS_LABELS: Record<string, string> = {
+  none: "Not chased",
+  invited: "Invite sent",
+  chased_1: "Chased (1st)",
+  chased_2: "Chased (2nd)",
+  final_chase: "Final chase",
+};
+
 function formatFieldLabel(field: string): string {
   return FIELD_LABELS[field] ?? field;
 }
@@ -160,6 +169,9 @@ function formatFriendlyValue(field: string, val: unknown): string {
   if (val === null || val === undefined) return "—";
   if (field === "responseStatus" && typeof val === "string") {
     return RESPONSE_STATUS_LABELS[val] ?? val;
+  }
+  if (field === "chaseStatus" && typeof val === "string") {
+    return CHASE_STATUS_LABELS[val] ?? val;
   }
   if (Array.isArray(val)) {
     const items = val

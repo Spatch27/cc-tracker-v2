@@ -115,6 +115,9 @@ vi.mock("@/lib/breakfasts/mutations", () => ({
         responseStatus:
           (input.responseStatus as string | undefined) ??
           routeMocks.inviteeState.responseStatus,
+        chaseStatus:
+          (input.chaseStatus as string | undefined) ??
+          routeMocks.inviteeState.chaseStatus,
         carryForwardReason:
           "carryForwardReason" in input
             ? ((input.carryForwardReason as string | null) ?? null)
@@ -157,6 +160,7 @@ vi.mock("@/lib/breakfasts/mutations", () => ({
   ),
 }));
 
+import { applyBreakfastInvitationUpdate } from "@/lib/breakfasts/mutations";
 import { POST as reviewProposalPost } from "@/app/api/proposals/[id]/review/route";
 
 function createTestAgent(scopes: string[]): AgentIdentityRecord {
@@ -664,5 +668,120 @@ describe("Tracker MCP server (Phase 4)", () => {
     expect(staleBody.proposal.status).toBe("conflict");
     expect(staleBody.proposal.applyError).toContain("Invitee changed since proposed");
     expect(routeMocks.inviteeState.responseStatus).toBe("accepted");
+  });
+
+  it("allows propose:research agents to directly update invitee response, chaseStatus, and notes via update_breakfast_invitee and batch_update_breakfast_invitees", async () => {
+    const readOnlyAgent = createTestAgent(["read:context"]);
+    const researchAgent = createTestAgent(["read:context", "propose:research"]);
+    const auditSpy = vi.fn(async () => {});
+
+    const listRes = await handleMcpJsonRpc(
+      { jsonrpc: "2.0", id: 30, method: "tools/list" },
+      { agent: researchAgent, recordAudit: auditSpy },
+    );
+    const listedTools = (
+      listRes.body?.result as { tools: Array<{ name: string }> }
+    ).tools.map((t) => t.name);
+    expect(listedTools).toContain("update_breakfast_invitee");
+    expect(listedTools).toContain("batch_update_breakfast_invitees");
+
+    const deniedRes = await handleMcpJsonRpc(
+      {
+        jsonrpc: "2.0",
+        id: 31,
+        method: "tools/call",
+        params: {
+          name: "update_breakfast_invitee",
+          arguments: {
+            eventId: routeMocks.eventId,
+            invitationId: routeMocks.invitationId,
+            chaseStatus: "invited",
+          },
+        },
+      },
+      { agent: readOnlyAgent, recordAudit: auditSpy },
+    );
+    expect((deniedRes.body?.error as { code: number })?.code).toBe(-32003);
+
+    vi.mocked(applyBreakfastInvitationUpdate).mockClear();
+    routeMocks.inviteeState.responseStatus = "provisional";
+    routeMocks.inviteeState.chaseStatus = "none";
+
+    const updateRes = await handleMcpJsonRpc(
+      {
+        jsonrpc: "2.0",
+        id: 32,
+        method: "tools/call",
+        params: {
+          name: "update_breakfast_invitee",
+          arguments: {
+            eventId: routeMocks.eventId,
+            invitationId: routeMocks.invitationId,
+            responseStatus: "no_response",
+            chaseStatus: "invited",
+            notes: "Ben sent LinkedIn invite",
+            sourceNote: "Invite confirmed sent",
+          },
+        },
+      },
+      { agent: researchAgent, recordAudit: auditSpy },
+    );
+
+    expect(updateRes.status).toBe(200);
+    const updatePayload = JSON.parse(
+      (updateRes.body?.result as { content: Array<{ text: string }> }).content[0]
+        .text,
+    );
+    expect(updatePayload.invitation.responseStatus).toBe("no_response");
+    expect(updatePayload.invitation.chaseStatus).toBe("invited");
+    expect(applyBreakfastInvitationUpdate).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        eventId: routeMocks.eventId,
+        invitationId: routeMocks.invitationId,
+        actorUserId: null,
+        actorAgentId: researchAgent.id,
+        actorType: "agent",
+        responseStatus: "no_response",
+        chaseStatus: "invited",
+        specialRequests: "Ben sent LinkedIn invite",
+      }),
+    );
+
+    vi.mocked(applyBreakfastInvitationUpdate).mockClear();
+    const batchRes = await handleMcpJsonRpc(
+      {
+        jsonrpc: "2.0",
+        id: 33,
+        method: "tools/call",
+        params: {
+          name: "batch_update_breakfast_invitees",
+          arguments: {
+            eventId: routeMocks.eventId,
+            updates: [
+              {
+                invitationId: routeMocks.invitationId,
+                chaseStatus: "chased_1",
+              },
+              {
+                invitationId: "66666666-6666-4666-8666-666666666666",
+                responseStatus: "accepted",
+                chaseStatus: "invited",
+              },
+            ],
+          },
+        },
+      },
+      { agent: researchAgent, recordAudit: auditSpy },
+    );
+
+    expect(batchRes.status).toBe(200);
+    const batchPayload = JSON.parse(
+      (batchRes.body?.result as { content: Array<{ text: string }> }).content[0]
+        .text,
+    );
+    expect(batchPayload.succeededCount).toBe(2);
+    expect(batchPayload.failedCount).toBe(0);
+    expect(applyBreakfastInvitationUpdate).toHaveBeenCalledTimes(2);
   });
 });

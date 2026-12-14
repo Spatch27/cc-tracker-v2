@@ -29,6 +29,7 @@ export interface ApplyInvitationUpdateInput {
   eventId: string;
   invitationId: string;
   actorUserId: string | null;
+  actorAgentId?: string | null;
   actorType: "human" | "agent";
   responseStatus?: ResponseStatus;
   attendanceOutcome?: AttendanceOutcome;
@@ -654,6 +655,9 @@ export async function applyBreakfastInvitationUpdate(
     existing.responseStatus !== nextResponse ||
     existing.attendanceOutcome !== nextAttendance ||
     existing.waitlistStatus !== nextWaitlist;
+  const chaseChanged =
+    input.chaseStatus !== undefined &&
+    existing.chaseStatus !== input.chaseStatus;
   const carryDetailsChanged =
     (existing.carryForwardReason ?? null) !== nextCarryForwardReason ||
     JSON.stringify(existing.carryForwardLocales ?? null) !==
@@ -661,7 +665,7 @@ export async function applyBreakfastInvitationUpdate(
 
   let historyEntry: typeof schema.breakfastInvitationHistory.$inferSelect | null =
     null;
-  if (statusChanged || carryDetailsChanged || input.note) {
+  if (statusChanged || carryDetailsChanged || chaseChanged || input.note) {
     const [insertedHistory] = await db
       .insert(schema.breakfastInvitationHistory)
       .values({
@@ -679,7 +683,9 @@ export async function applyBreakfastInvitationUpdate(
             ? "Event at guest capacity; placed on waitlist without overbooking"
             : carryDetailsChanged && nextResponse === "interested_next_time"
               ? `Interested – next time (${(nextCarryForwardLocales ?? []).join(", ")}${nextCarryForwardReason ? `: ${nextCarryForwardReason}` : ""})`
-              : null),
+              : chaseChanged
+                ? `Chase: ${existing.chaseStatus} -> ${input.chaseStatus}`
+                : null),
       })
       .returning();
     historyEntry = insertedHistory ?? null;
@@ -738,6 +744,7 @@ export async function applyBreakfastInvitationUpdate(
   await recordAuditEvent({
     actorType: input.actorType,
     actorUserId: input.actorUserId,
+    actorAgentId: input.actorAgentId ?? null,
     action: "breakfast_invitee_updated",
     entityType: "breakfast_invitation",
     entityId: input.invitationId,
@@ -745,6 +752,7 @@ export async function applyBreakfastInvitationUpdate(
       responseStatus: existing.responseStatus,
       attendanceOutcome: existing.attendanceOutcome,
       waitlistStatus: existing.waitlistStatus,
+      chaseStatus: existing.chaseStatus,
       carryForwardReason: existing.carryForwardReason ?? null,
       carryForwardLocales: existing.carryForwardLocales ?? null,
     },
@@ -752,6 +760,7 @@ export async function applyBreakfastInvitationUpdate(
       responseStatus: nextResponse,
       attendanceOutcome: nextAttendance,
       waitlistStatus: nextWaitlist,
+      chaseStatus: input.chaseStatus ?? existing.chaseStatus,
       carryForwardReason: nextCarryForwardReason,
       carryForwardLocales: nextCarryForwardLocales,
       carryForwardAction: carrySummary.action,

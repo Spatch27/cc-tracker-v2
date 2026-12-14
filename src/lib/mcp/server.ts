@@ -10,7 +10,10 @@ import {
   type AgentIdentityRecord,
 } from "@/lib/agent-auth";
 import type { AgentScope } from "@/lib/agent-scopes";
-import { advanceBreakfastInvitationForSentMessage } from "@/lib/breakfasts/mutations";
+import {
+  advanceBreakfastInvitationForSentMessage,
+  applyBreakfastInvitationUpdate,
+} from "@/lib/breakfasts/mutations";
 import { buildBreakfastPrereadContext } from "@/lib/breakfasts/preread";
 import {
   listBreakfastsSummary,
@@ -141,9 +144,9 @@ export const MCP_TOOLS: readonly McpToolDefinition[] = [
     },
   },
   {
-    name: "propose_invitee_status_change",
+    name: "update_breakfast_invitee",
     description:
-      "Queue a proposed breakfast invitee response change (e.g. accepted, maybe, interested_next_time, declined) with evidence into the Review Queue. Never modifies the invitation directly until Tim or Ben approves it.",
+      "Directly update a breakfast invitee's responseStatus, chaseStatus, carryForwardReason, carryForwardLocales, or notes in the tracker. Tracker-only: never modifies Folk CRM. Enforces capacity/waitlist and Do Not Contact rules and records history & audit logs.",
     requiredScope: "propose:research",
     inputSchema: {
       type: "object",
@@ -161,6 +164,100 @@ export const MCP_TOOLS: readonly McpToolDefinition[] = [
             "declined",
           ],
         },
+        chaseStatus: {
+          type: "string",
+          enum: ["none", "invited", "chased_1", "chased_2", "final_chase"],
+          description: "Invite/chase stage for this invitee.",
+        },
+        carryForwardReason: {
+          type: "string",
+          description: "Optional free-text reason when status is interested_next_time.",
+        },
+        carryForwardLocales: {
+          type: "array",
+          items: { type: "string" },
+          description: "Optional list of cities (e.g. [\"Bristol\", \"London\"]) for carry-forward.",
+        },
+        notes: {
+          type: "string",
+          description: "Optional short invitee note shown on the breakfast row.",
+        },
+        sourceNote: {
+          type: "string",
+          description: "Optional explanation recorded in the invitee's change history.",
+        },
+      },
+      required: ["eventId", "invitationId"],
+    },
+  },
+  {
+    name: "batch_update_breakfast_invitees",
+    description:
+      "Directly update multiple invitees on a single breakfast event in one call (up to 50). Tracker-only: never modifies Folk CRM. Enforces capacity/waitlist and Do Not Contact rules sequentially and records history & audit logs.",
+    requiredScope: "propose:research",
+    inputSchema: {
+      type: "object",
+      properties: {
+        eventId: { type: "string", description: "UUID of the breakfast event." },
+        updates: {
+          type: "array",
+          maxItems: 50,
+          items: {
+            type: "object",
+            properties: {
+              invitationId: { type: "string" },
+              responseStatus: {
+                type: "string",
+                enum: [
+                  "provisional",
+                  "no_response",
+                  "accepted",
+                  "maybe",
+                  "interested_next_time",
+                  "declined",
+                ],
+              },
+              chaseStatus: {
+                type: "string",
+                enum: ["none", "invited", "chased_1", "chased_2", "final_chase"],
+              },
+              carryForwardReason: { type: "string" },
+              carryForwardLocales: { type: "array", items: { type: "string" } },
+              notes: { type: "string" },
+              sourceNote: { type: "string" },
+            },
+            required: ["invitationId"],
+          },
+        },
+      },
+      required: ["eventId", "updates"],
+    },
+  },
+  {
+    name: "propose_invitee_status_change",
+    description:
+      "Queue a proposed breakfast invitee response or chase change into the Review Queue (for human approval before applying; prefer update_breakfast_invitee when updating breakfast statuses directly).",
+    requiredScope: "propose:research",
+    inputSchema: {
+      type: "object",
+      properties: {
+        eventId: { type: "string", description: "UUID of the breakfast event." },
+        invitationId: { type: "string", description: "UUID of the invitation row." },
+        responseStatus: {
+          type: "string",
+          enum: [
+            "provisional",
+            "no_response",
+            "accepted",
+            "maybe",
+            "interested_next_time",
+            "declined",
+          ],
+        },
+        chaseStatus: {
+          type: "string",
+          enum: ["none", "invited", "chased_1", "chased_2", "final_chase"],
+        },
         carryForwardReason: {
           type: "string",
           description: "Optional free-text reason when status is interested_next_time.",
@@ -176,7 +273,7 @@ export const MCP_TOOLS: readonly McpToolDefinition[] = [
         factType: { type: "string", enum: ["verified", "interpretation"] },
         idempotencyKey: { type: "string" },
       },
-      required: ["eventId", "invitationId", "responseStatus"],
+      required: ["eventId", "invitationId"],
     },
   },
   {
@@ -309,25 +406,120 @@ const proposalArgsSchema = z.object({
   idempotencyKey: z.string().nullable().optional(),
 });
 
-const proposeInviteeStatusArgsSchema = z.object({
+const responseStatusEnum = z.enum([
+  "provisional",
+  "no_response",
+  "accepted",
+  "maybe",
+  "interested_next_time",
+  "declined",
+]);
+
+const chaseStatusEnum = z.enum([
+  "none",
+  "invited",
+  "chased_1",
+  "chased_2",
+  "final_chase",
+]);
+
+const updateInviteeItemSchema = z
+  .object({
+    invitationId: z.string().uuid(),
+    responseStatus: responseStatusEnum.optional(),
+    chaseStatus: chaseStatusEnum.optional(),
+    carryForwardReason: z.string().max(500).nullable().optional(),
+    carryForwardLocales: z
+      .array(z.string().min(1).max(80))
+      .max(12)
+      .nullable()
+      .optional(),
+    notes: z.string().max(1000).nullable().optional(),
+    sourceNote: z.string().max(500).nullable().optional(),
+  })
+  .refine(
+    (v) =>
+      v.responseStatus !== undefined ||
+      v.chaseStatus !== undefined ||
+      v.carryForwardReason !== undefined ||
+      v.carryForwardLocales !== undefined ||
+      v.notes !== undefined,
+    {
+      message:
+        "Provide at least one field to update (responseStatus, chaseStatus, carryForwardReason, carryForwardLocales, or notes).",
+    },
+  );
+
+const updateInviteeArgsSchema = z
+  .object({
+    eventId: z.string().uuid(),
+    invitationId: z.string().uuid(),
+    responseStatus: responseStatusEnum.optional(),
+    chaseStatus: chaseStatusEnum.optional(),
+    carryForwardReason: z.string().max(500).nullable().optional(),
+    carryForwardLocales: z
+      .array(z.string().min(1).max(80))
+      .max(12)
+      .nullable()
+      .optional(),
+    notes: z.string().max(1000).nullable().optional(),
+    sourceNote: z.string().max(500).nullable().optional(),
+  })
+  .refine(
+    (v) =>
+      v.responseStatus !== undefined ||
+      v.chaseStatus !== undefined ||
+      v.carryForwardReason !== undefined ||
+      v.carryForwardLocales !== undefined ||
+      v.notes !== undefined,
+    {
+      message:
+        "Provide at least one field to update (responseStatus, chaseStatus, carryForwardReason, carryForwardLocales, or notes).",
+    },
+  );
+
+const batchUpdateInviteesArgsSchema = z.object({
   eventId: z.string().uuid(),
-  invitationId: z.string().uuid(),
-  responseStatus: z.enum([
-    "provisional",
-    "no_response",
-    "accepted",
-    "maybe",
-    "interested_next_time",
-    "declined",
-  ]),
-  carryForwardReason: z.string().max(500).nullable().optional(),
-  carryForwardLocales: z.array(z.string().min(1).max(80)).max(12).nullable().optional(),
-  evidenceDate: z.string().nullable().optional(),
-  sourceNote: z.string().max(500).nullable().optional(),
-  sourceUrl: z.string().max(500).nullable().optional(),
-  factType: z.enum(["verified", "interpretation"]).default("verified"),
-  idempotencyKey: z.string().max(200).nullable().optional(),
+  updates: z.array(updateInviteeItemSchema).min(1).max(50),
 });
+
+const proposeInviteeStatusArgsSchema = z
+  .object({
+    eventId: z.string().uuid(),
+    invitationId: z.string().uuid(),
+    responseStatus: responseStatusEnum.optional(),
+    chaseStatus: chaseStatusEnum.optional(),
+    carryForwardReason: z.string().max(500).nullable().optional(),
+    carryForwardLocales: z
+      .array(z.string().min(1).max(80))
+      .max(12)
+      .nullable()
+      .optional(),
+    evidenceDate: z.string().nullable().optional(),
+    sourceNote: z.string().max(500).nullable().optional(),
+    sourceUrl: z.string().max(500).nullable().optional(),
+    factType: z.enum(["verified", "interpretation"]).default("verified"),
+    idempotencyKey: z.string().max(200).nullable().optional(),
+  })
+  .refine(
+    (v) => v.responseStatus !== undefined || v.chaseStatus !== undefined,
+    {
+      message: "Provide responseStatus and/or chaseStatus.",
+    },
+  );
+
+function buildAgentHistoryNote(
+  agentName: string,
+  sourceNote?: string | null,
+  chaseStatus?: string,
+): string {
+  const details: string[] = [];
+  if (chaseStatus) details.push(`chase=${chaseStatus}`);
+  if (sourceNote?.trim()) details.push(sourceNote.trim());
+  return details.length > 0
+    ? `Updated by ${agentName} (${details.join(" · ")})`
+    : `Updated by ${agentName}`;
+}
 
 const draftArgsSchema = z.object({
   goldAccountId: z.string().uuid().nullable().optional(),
@@ -528,6 +720,97 @@ export function createDefaultMcpHandlers(agent: AgentIdentityRecord): McpToolHan
       return { proposal };
     },
 
+    async update_breakfast_invitee(args) {
+      if (!isDatabaseConfigured()) throw new Error("Database is not configured");
+      const input = updateInviteeArgsSchema.parse(args);
+      const db = getDb();
+      const res = await applyBreakfastInvitationUpdate(db, {
+        eventId: input.eventId,
+        invitationId: input.invitationId,
+        actorUserId: null,
+        actorAgentId: agent.id,
+        actorType: "agent",
+        responseStatus: input.responseStatus,
+        chaseStatus: input.chaseStatus,
+        carryForwardReason: input.carryForwardReason,
+        carryForwardLocales: input.carryForwardLocales,
+        specialRequests: input.notes,
+        note: buildAgentHistoryNote(
+          agent.name,
+          input.sourceNote,
+          input.chaseStatus,
+        ),
+      });
+      return {
+        invitation: res.invitation,
+        capacity: res.capacity,
+        wasAutoWaitlisted: res.wasAutoWaitlisted,
+        carryForwardAction: res.carryForwardAction,
+        carryForward: res.carryForward,
+      };
+    },
+
+    async batch_update_breakfast_invitees(args) {
+      if (!isDatabaseConfigured()) throw new Error("Database is not configured");
+      const input = batchUpdateInviteesArgsSchema.parse(args);
+      const db = getDb();
+      const results: Array<{
+        invitationId: string;
+        responseStatus: string;
+        chaseStatus: string;
+        waitlistStatus: string;
+        wasAutoWaitlisted: boolean;
+        carryForwardAction: string | null;
+      }> = [];
+      const errors: Array<{ invitationId: string; error: string }> = [];
+      let latestCapacity: unknown = null;
+
+      for (const item of input.updates) {
+        try {
+          const res = await applyBreakfastInvitationUpdate(db, {
+            eventId: input.eventId,
+            invitationId: item.invitationId,
+            actorUserId: null,
+            actorAgentId: agent.id,
+            actorType: "agent",
+            responseStatus: item.responseStatus,
+            chaseStatus: item.chaseStatus,
+            carryForwardReason: item.carryForwardReason,
+            carryForwardLocales: item.carryForwardLocales,
+            specialRequests: item.notes,
+            note: buildAgentHistoryNote(
+              agent.name,
+              item.sourceNote,
+              item.chaseStatus,
+            ),
+          });
+          latestCapacity = res.capacity;
+          results.push({
+            invitationId: item.invitationId,
+            responseStatus: res.invitation.responseStatus,
+            chaseStatus: res.invitation.chaseStatus,
+            waitlistStatus: res.invitation.waitlistStatus,
+            wasAutoWaitlisted: res.wasAutoWaitlisted,
+            carryForwardAction: res.carryForwardAction,
+          });
+        } catch (err) {
+          errors.push({
+            invitationId: item.invitationId,
+            error: err instanceof Error ? err.message : "Update failed",
+          });
+        }
+      }
+
+      return {
+        eventId: input.eventId,
+        succeededCount: results.length,
+        failedCount: errors.length,
+        capacity: latestCapacity,
+        results,
+        errors,
+      };
+    },
+
     async propose_invitee_status_change(args) {
       if (!isDatabaseConfigured()) throw new Error("Database is not configured");
       const input = proposeInviteeStatusArgsSchema.parse(args);
@@ -569,7 +852,12 @@ export function createDefaultMcpHandlers(agent: AgentIdentityRecord): McpToolHan
         _operation: "update_breakfast_invitation_status",
         _eventId: event.id,
         _invitationId: invitation.id,
-        responseStatus: input.responseStatus,
+        ...(input.responseStatus !== undefined
+          ? { responseStatus: input.responseStatus }
+          : {}),
+        ...(input.chaseStatus !== undefined
+          ? { chaseStatus: input.chaseStatus }
+          : {}),
         ...(input.carryForwardReason !== undefined
           ? { carryForwardReason: input.carryForwardReason }
           : {}),
@@ -578,6 +866,16 @@ export function createDefaultMcpHandlers(agent: AgentIdentityRecord): McpToolHan
           : {}),
       };
 
+      const summaryParts: string[] = [];
+      if (input.responseStatus !== undefined) {
+        summaryParts.push(
+          `${invitation.responseStatus} -> ${input.responseStatus}`,
+        );
+      }
+      if (input.chaseStatus !== undefined) {
+        summaryParts.push(`chase ${invitation.chaseStatus} -> ${input.chaseStatus}`);
+      }
+
       const service = new ProposalGovernanceService(createDrizzleProposalStore());
       const proposal = await service.createProposal({
         targetSystem: "tracker",
@@ -585,12 +883,13 @@ export function createDefaultMcpHandlers(agent: AgentIdentityRecord): McpToolHan
         entityId: invitation.id,
         folkRecordId: person?.folkPersonId ?? null,
         proposedByAgentId: agent.id,
-        summary: `Update ${personName} on ${event.title}: ${invitation.responseStatus} -> ${input.responseStatus}`,
+        summary: `Update ${personName} on ${event.title}: ${summaryParts.join(", ")}`,
         proposedChangesJson,
         baseSnapshotJson: {
           eventTitle: event.title,
           personName,
           responseStatus: invitation.responseStatus,
+          chaseStatus: invitation.chaseStatus,
           carryForwardReason: invitation.carryForwardReason ?? null,
           carryForwardLocales: invitation.carryForwardLocales ?? null,
         },
