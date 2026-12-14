@@ -1,4 +1,4 @@
-import type { ResponseStatus } from "@/lib/breakfasts/rules";
+import { formatLocaleLabel, type ResponseStatus } from "@/lib/breakfasts/rules";
 import type { FolkPerson } from "@/lib/folk/types";
 
 export interface ParsedBreakfastImportRow {
@@ -6,6 +6,8 @@ export interface ParsedBreakfastImportRow {
   rawName: string;
   companyHint: string | null;
   roleHint: string | null;
+  folkPersonIdHint?: string | null;
+  emailHint?: string | null;
   invitedRaw?: string | null;
   acceptedRaw?: string | null;
   suggestedResponseStatus?: ResponseStatus;
@@ -116,11 +118,230 @@ function isFounderHostRow(name: string, companyHint: string | null): boolean {
   return co === "cc" || co === "committed citizens";
 }
 
+function normalizeFlatHeader(value: string): string {
+  return value
+    .trim()
+    .toLowerCase()
+    .replace(/[_-]+/g, " ")
+    .replace(/[?]+$/g, "")
+    .replace(/\s+/g, " ");
+}
+
 /**
- * Parses a side-by-side Breakfast2 worksheet grid into Bristol / London / Exeter
- * invite blocks, stopping each block independently at HOLD, LEAVE, or ATTENDED IN NOV.
+ * Auto-detects a flat CSV / table layout containing both a person Name column
+ * and a City / Locale / Suggested List column (e.g. Grok Bot CSV exports),
+ * grouping rows into per-city ParsedBreakfastBlock entries.
+ */
+export function parseFlatBreakfastTable(
+  rows: unknown[][],
+): ParsedBreakfastSheet | null {
+  const scanLimit = Math.min(rows.length, 5);
+  let headerRowIndex = -1;
+  let nameCol = -1;
+  let cityCol = -1;
+  let companyCol = -1;
+  let titleCol = -1;
+  let emailCol = -1;
+  let folkPersonIdCol = -1;
+  let invitedCol = -1;
+  let acceptedCol = -1;
+  let notesCol = -1;
+  let tierCol = -1;
+  let basedCol = -1;
+  let photoNoteCol = -1;
+
+  for (let r = 0; r < scanLimit; r += 1) {
+    const row = rows[r] ?? [];
+    let candName = -1;
+    let candCity = -1;
+    let candCompany = -1;
+    let candTitle = -1;
+    let candEmail = -1;
+    let candFolkId = -1;
+    let candInvited = -1;
+    let candAccepted = -1;
+    let candNotes = -1;
+    let candTier = -1;
+    let candBased = -1;
+    let candPhotoNote = -1;
+
+    for (let c = 0; c < row.length; c += 1) {
+      const h = normalizeFlatHeader(cellString(rows, r, c));
+      if (!h) continue;
+      if (
+        candName === -1 &&
+        (h === "name" ||
+          h === "full name" ||
+          h === "fullname" ||
+          h === "contact" ||
+          h === "contact name")
+      ) {
+        candName = c;
+      } else if (
+        candCity === -1 &&
+        (h === "suggested list" ||
+          h === "city" ||
+          h === "locale" ||
+          h === "breakfast" ||
+          h === "list" ||
+          h === "breakfast city")
+      ) {
+        candCity = c;
+      } else if (
+        candCompany === -1 &&
+        (h === "company" ||
+          h === "company name" ||
+          h === "organisation" ||
+          h === "organization")
+      ) {
+        candCompany = c;
+      } else if (
+        candTitle === -1 &&
+        (h === "title" || h === "job title" || h === "role")
+      ) {
+        candTitle = c;
+      } else if (
+        candEmail === -1 &&
+        (h === "email" || h === "email address")
+      ) {
+        candEmail = c;
+      } else if (
+        candFolkId === -1 &&
+        (h === "folk person id" || h === "folk id" || h === "folkpersonid")
+      ) {
+        candFolkId = c;
+      } else if (candInvited === -1 && h.startsWith("invited")) {
+        candInvited = c;
+      } else if (
+        candAccepted === -1 &&
+        (h.startsWith("accepted") ||
+          h.startsWith("response") ||
+          h.startsWith("rsvp") ||
+          h === "status")
+      ) {
+        candAccepted = c;
+      } else if (candNotes === -1 && (h === "notes" || h === "note")) {
+        candNotes = c;
+      } else if (candTier === -1 && h === "tier") {
+        candTier = c;
+      } else if (candBased === -1 && (h === "based" || h === "location")) {
+        candBased = c;
+      } else if (candPhotoNote === -1 && h === "photo note") {
+        candPhotoNote = c;
+      }
+    }
+
+    if (candName >= 0 && candCity >= 0) {
+      headerRowIndex = r;
+      nameCol = candName;
+      cityCol = candCity;
+      companyCol = candCompany;
+      titleCol = candTitle;
+      emailCol = candEmail;
+      folkPersonIdCol = candFolkId;
+      invitedCol = candInvited;
+      acceptedCol = candAccepted;
+      notesCol = candNotes;
+      tierCol = candTier;
+      basedCol = candBased;
+      photoNoteCol = candPhotoNote;
+      break;
+    }
+  }
+
+  if (headerRowIndex === -1) {
+    return null;
+  }
+
+  const blocksByKey = new Map<string, ParsedBreakfastBlock>();
+  const ignoredMarkers = new Set<string>();
+
+  for (let r = headerRowIndex + 1; r < rows.length; r += 1) {
+    const rawName = cellString(rows, r, nameCol);
+    if (!rawName) continue;
+
+    const upper = rawName.toUpperCase();
+    if (STOP_MARKERS.has(upper)) {
+      ignoredMarkers.add(rawName);
+      continue;
+    }
+
+    const cityRaw = cellString(rows, r, cityCol);
+    if (!cityRaw) continue;
+
+    const companyHint =
+      (companyCol >= 0 ? cellString(rows, r, companyCol) : "") || null;
+    if (isFounderHostRow(rawName, companyHint)) {
+      continue;
+    }
+
+    const locale = detectLocaleHeader(cityRaw) ?? formatLocaleLabel(cityRaw);
+    const blockKey = locale.toLowerCase();
+    let block = blocksByKey.get(blockKey);
+    if (!block) {
+      block = {
+        locale,
+        headerLabel: locale,
+        dateLabel: null,
+        rows: [],
+        stoppedAtMarker: null,
+      };
+      blocksByKey.set(blockKey, block);
+    }
+
+    const roleHint = (titleCol >= 0 ? cellString(rows, r, titleCol) : "") || null;
+    const emailHint = (emailCol >= 0 ? cellString(rows, r, emailCol) : "") || null;
+    const folkPersonIdHint =
+      (folkPersonIdCol >= 0 ? cellString(rows, r, folkPersonIdCol) : "") || null;
+    const invitedRaw =
+      (invitedCol >= 0 ? cellString(rows, r, invitedCol) : "") || null;
+    const acceptedRaw =
+      (acceptedCol >= 0 ? cellString(rows, r, acceptedCol) : "") || null;
+    const derived = deriveImportedInviteStatus({ invitedRaw, acceptedRaw });
+
+    const explicitNotes =
+      notesCol >= 0 ? cellString(rows, r, notesCol) : "";
+    const combinedFallbackNotes = [
+      tierCol >= 0 ? cellString(rows, r, tierCol) : "",
+      basedCol >= 0 ? cellString(rows, r, basedCol) : "",
+      photoNoteCol >= 0 ? cellString(rows, r, photoNoteCol) : "",
+    ]
+      .filter(Boolean)
+      .join(" · ");
+    const notes = explicitNotes || combinedFallbackNotes || null;
+
+    block.rows.push({
+      rowNumber: r + 1,
+      rawName,
+      companyHint,
+      roleHint,
+      ...(folkPersonIdHint ? { folkPersonIdHint } : {}),
+      ...(emailHint ? { emailHint } : {}),
+      invitedRaw,
+      acceptedRaw,
+      suggestedResponseStatus: derived.responseStatus,
+      suggestedChaseStatus: derived.chaseStatus,
+      notes,
+    });
+  }
+
+  return {
+    blocks: Array.from(blocksByKey.values()),
+    ignoredMarkers: Array.from(ignoredMarkers),
+  };
+}
+
+/**
+ * Parses either a flat CSV/table (auto-detected) or a side-by-side Breakfast2
+ * worksheet grid into Bristol / London / Exeter invite blocks, stopping
+ * side-by-side blocks independently at HOLD, LEAVE, or ATTENDED IN NOV.
  */
 export function parseBreakfast2Grid(rows: unknown[][]): ParsedBreakfastSheet {
+  const flat = parseFlatBreakfastTable(rows);
+  if (flat && flat.blocks.length > 0) {
+    return flat;
+  }
+
   let headerRowIndex = -1;
   const detectedBlocks: Array<{
     startCol: number;
@@ -372,6 +593,38 @@ export function matchBreakfastRowToFolk(
   row: ParsedBreakfastImportRow,
   folkPeople: FolkPerson[],
 ): RowMatchResult {
+  const targetFolkId = row.folkPersonIdHint?.trim();
+  if (targetFolkId) {
+    const idMatch = folkPeople.find((person) => person.id === targetFolkId);
+    if (idMatch) {
+      const candidate = toCandidate(idMatch, "Exact Folk ID match");
+      return {
+        status: "matched",
+        bestMatch: candidate,
+        candidates: [candidate],
+        matchReason: candidate.scoreReason,
+      };
+    }
+  }
+
+  const targetEmail = row.emailHint?.trim().toLowerCase();
+  if (targetEmail) {
+    const emailMatches = folkPeople.filter((person) =>
+      (person.emails ?? []).some(
+        (e) => e.trim().toLowerCase() === targetEmail,
+      ),
+    );
+    if (emailMatches.length === 1) {
+      const candidate = toCandidate(emailMatches[0], "Exact email match");
+      return {
+        status: "matched",
+        bestMatch: candidate,
+        candidates: [candidate],
+        matchReason: candidate.scoreReason,
+      };
+    }
+  }
+
   const variants = extractNameVariants(row.rawName);
   const variantSet = new Set(variants);
 

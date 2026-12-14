@@ -285,6 +285,96 @@ describe("Breakfast2 spreadsheet parser (synthetic fixtures)", () => {
       chaseStatus: "invited",
     });
   });
+
+  it("auto-detects flat CSV exports (with suggested_list, name, folk_person_id, tier, based, photo_note) and groups by city", () => {
+    const grid: unknown[][] = [
+      [
+        "suggested_list",
+        "tier",
+        "name",
+        "company",
+        "title",
+        "based",
+        "folk_person_id",
+        "folk_owner",
+        "photo_file",
+        "photo_note",
+      ],
+      [
+        "London",
+        "Good",
+        "Adam Park",
+        "Aldermore Bank",
+        "Group Chief Marketing Officer",
+        "Reading (company)",
+        "per_3b596230-323b-4a73-89a8-25a96f508f98",
+        "Tim Burley",
+        "IMG_6926.jpeg",
+        "",
+      ],
+      [
+        "London",
+        "Tim: invite to London",
+        "Alex Robertson",
+        "McArthurGlen",
+        "CMO",
+        "London office",
+        "",
+        "",
+        "IMG_6920.jpeg",
+        "envelope: Wigmore Street W1U 1QS",
+      ],
+      [
+        "Bristol",
+        "Stretch",
+        "Janine Stones",
+        "Paragon Banking Group",
+        "Marketing Director",
+        "Solihull (company)",
+        "per_cb2beed5-c9c1-4ba6-82fc-f4dc0bd85c05",
+        "Tim Burley",
+        "IMG_6929.jpeg",
+        "",
+      ],
+    ];
+
+    const parsed = parseBreakfast2Grid(grid);
+    expect(parsed.blocks).toHaveLength(2);
+    expect(parsed.blocks[0].locale).toBe("London");
+    expect(parsed.blocks[0].rows).toEqual([
+      {
+        rowNumber: 2,
+        rawName: "Adam Park",
+        companyHint: "Aldermore Bank",
+        roleHint: "Group Chief Marketing Officer",
+        folkPersonIdHint: "per_3b596230-323b-4a73-89a8-25a96f508f98",
+        invitedRaw: null,
+        acceptedRaw: null,
+        suggestedResponseStatus: "provisional",
+        suggestedChaseStatus: "none",
+        notes: "Good · Reading (company)",
+      },
+      {
+        rowNumber: 3,
+        rawName: "Alex Robertson",
+        companyHint: "McArthurGlen",
+        roleHint: "CMO",
+        invitedRaw: null,
+        acceptedRaw: null,
+        suggestedResponseStatus: "provisional",
+        suggestedChaseStatus: "none",
+        notes:
+          "Tim: invite to London · London office · envelope: Wigmore Street W1U 1QS",
+      },
+    ]);
+    expect(parsed.blocks[1].locale).toBe("Bristol");
+    expect(parsed.blocks[1].rows[0]).toMatchObject({
+      rowNumber: 4,
+      rawName: "Janine Stones",
+      folkPersonIdHint: "per_cb2beed5-c9c1-4ba6-82fc-f4dc0bd85c05",
+      notes: "Stretch · Solihull (company)",
+    });
+  });
 });
 
 describe("Breakfast2 Folk matcher (synthetic fixtures)", () => {
@@ -424,5 +514,37 @@ describe("Breakfast2 Folk matcher (synthetic fixtures)", () => {
     );
     expect(res.status).toBe("unmatched");
     expect(res.bestMatch).toBeNull();
+  });
+
+  it("matches Tier 0a exact folkPersonIdHint and Tier 0b exact emailHint before name matching", () => {
+    const byId = matchBreakfastRowToFolk(
+      {
+        rowNumber: 1,
+        rawName: "Different Spelling",
+        companyHint: null,
+        roleHint: null,
+        folkPersonIdHint: "per_1",
+        notes: null,
+      },
+      people,
+    );
+    expect(byId.status).toBe("matched");
+    expect(byId.bestMatch?.folkPersonId).toBe("per_1");
+    expect(byId.matchReason).toBe("Exact Folk ID match");
+
+    const byEmail = matchBreakfastRowToFolk(
+      {
+        rowNumber: 2,
+        rawName: "Different Spelling",
+        companyHint: null,
+        roleHint: null,
+        emailHint: "HAN@APPLIANCE.TEST",
+        notes: null,
+      },
+      people,
+    );
+    expect(byEmail.status).toBe("matched");
+    expect(byEmail.bestMatch?.folkPersonId).toBe("per_2");
+    expect(byEmail.matchReason).toBe("Exact email match");
   });
 });

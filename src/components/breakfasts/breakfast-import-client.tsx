@@ -161,7 +161,7 @@ export function BreakfastImportClient({
     if (parsed.blocks.length === 0) {
       setPreview(null);
       setError(
-        `Could not find Bristol / London / Exeter blocks in tab "${sheetName}". Try selecting the Breakfast2 tab.`,
+        `Could not find Breakfast2 city blocks or flat columns (city/suggested_list + name) in "${sheetName}".`,
       );
       return;
     }
@@ -497,10 +497,13 @@ export function BreakfastImportClient({
           </h1>
         </div>
         <p className="text-sm text-muted mt-1">
-          Dry-run matcher against your Folk CRM contacts. Only imports the main
-          invite lists (automatically skips <strong>HOLD</strong>,{" "}
-          <strong>LEAVE</strong>, and <strong>ATTENDED IN NOV</strong>), and
-          sends any names not in Folk to your <strong>Review Queue</strong>.
+          Dry-run matcher against your Folk CRM contacts. Supports both
+          side-by-side <strong>Breakfast2</strong> sheets and flat CSV/Excel
+          files (with <code className="text-xs">city</code> /{" "}
+          <code className="text-xs">suggested_list</code> +{" "}
+          <code className="text-xs">name</code> columns and optional{" "}
+          <code className="text-xs">folk_person_id</code>), and routes any
+          names not in Folk to your <strong>Review Queue</strong>.
         </p>
       </div>
 

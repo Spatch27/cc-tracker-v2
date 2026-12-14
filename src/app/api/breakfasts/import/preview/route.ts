@@ -28,6 +28,8 @@ const previewSchema = z.object({
             rawName: z.string().min(1),
             companyHint: z.string().nullable().optional(),
             roleHint: z.string().nullable().optional(),
+            folkPersonIdHint: z.string().nullable().optional(),
+            emailHint: z.string().nullable().optional(),
             invitedRaw: z.string().nullable().optional(),
             acceptedRaw: z.string().nullable().optional(),
             suggestedResponseStatus: z
@@ -83,8 +85,33 @@ export async function POST(request: Request) {
 
     const peopleById = new Map(initialPeople.map((p) => [p.id, p]));
 
-    // Run targeted server-side Folk searches for any rows unmatched after initial paging,
+    // Directly fetch any explicit Folk person IDs from flat CSV rows if not in the initial pages.
+    const missingFolkIds = new Set<string>();
+    for (const block of body.blocks) {
+      for (const row of block.rows) {
+        const fid = row.folkPersonIdHint?.trim();
+        if (fid && !peopleById.has(fid)) {
+          missingFolkIds.add(fid);
+        }
+      }
+    }
+    const idTargets = Array.from(missingFolkIds).slice(0, 60);
+    const ID_BATCH_SIZE = 6;
+    for (let i = 0; i < idTargets.length; i += ID_BATCH_SIZE) {
+      const batch = idTargets.slice(i, i + ID_BATCH_SIZE);
+      const fetched = await Promise.all(
+        batch.map((id) => folkClient.getPerson(id).catch(() => null)),
+      );
+      for (const person of fetched) {
+        if (person && !peopleById.has(person.id)) {
+          peopleById.set(person.id, person);
+        }
+      }
+    }
+
+    // Run targeted server-side Folk searches for any rows still unmatched,
     // so contacts beyond the initial page cap (e.g. >3,000 workspace contacts) are still found.
+    const seededPeople = Array.from(peopleById.values());
     const unmatchedNames = new Set<string>();
     for (const block of body.blocks) {
       for (const row of block.rows) {
@@ -94,9 +121,11 @@ export async function POST(request: Request) {
             rawName: row.rawName,
             companyHint: row.companyHint ?? null,
             roleHint: row.roleHint ?? null,
+            folkPersonIdHint: row.folkPersonIdHint ?? null,
+            emailHint: row.emailHint ?? null,
             notes: row.notes ?? null,
           },
-          initialPeople,
+          seededPeople,
         );
         if (initialMatch.status === "unmatched") {
           const cleaned = row.rawName.replace(/\([^)]*\)/g, " ").replace(/\s+/g, " ").trim();
@@ -184,6 +213,8 @@ export async function POST(request: Request) {
             rawName: row.rawName,
             companyHint: row.companyHint ?? null,
             roleHint: row.roleHint ?? null,
+            folkPersonIdHint: row.folkPersonIdHint ?? null,
+            emailHint: row.emailHint ?? null,
             notes: row.notes ?? null,
           },
           folkPeople,
