@@ -10,6 +10,12 @@ Two-founder operational workspace for **Tim Burley** and **Ben Scoggins**, conne
 - **Message Approvals (`/approvals`)**: Every outgoing draft binds to a SHA-256 content hash (`contentHash`). Editing an approved draft clears approval. Approving issues a single-use `approvalToken` and **never** automatically marks a message `sent` until external execution reports back.
 - **Out of v1 Scope**: Warm List, Cold list, sales pipeline (stays in Folk CRM), automatic waitlist promotion, and automated email/LinkedIn sending.
 
+### Folk Safety Rules
+- **Zero deletes & only 2 Folk write paths**: `FolkRestClient` supports `GET`/`POST`/`PATCH` only (no `DELETE`). Live Folk writes happen only via (1) explicit founder approval in `/reviews` (`createPerson`, `updatePerson`, `updateCompany`) or (2) founder opt-in when logging a Gold List activity with **"Also log to Folk"** checked (`createInteraction`, append-only).
+- **Strict field allowlists**: Person updates only allow `firstName`, `lastName`, `jobTitle`, `description`, `emails`, and `urls`. Company updates only allow `name`, `description`, `urls`, and `industries`. New person creation allows those person fields plus `fullName`, `companies`, and `groups`. Arbitrary keys or custom fields are rejected.
+- **Pre-create duplicate & pre-update drift guards**: Before creating a new Folk contact, the tracker searches Folk by email and exact full name and flags any match into **Data Conflicts** (so a founder can click **Link This Contact** instead of creating a duplicate, or explicitly override with **Create New in Folk Anyway**). Before updating a Folk record, live Folk values are re-checked against `baseSnapshotJson`.
+- **Daily scheduled reconciliation**: `vercel.json` schedules `POST /api/folk/reconcile` daily at `07:00 Europe/London` (authorized fail-closed via `CRON_SECRET`) to catch external Folk edits and flag them into **Data Conflicts**.
+
 ## 2. Tech Stack & Environment Variables
 
 - **Framework**: Next.js 16 (App Router, TypeScript), Tailwind CSS v4

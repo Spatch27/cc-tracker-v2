@@ -1,0 +1,11 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "schedules": {
+    "folk-reconcile": {
+      "schedule": "0 7 * * *",
+      "timezone": "Europe/London",
+      "path": "/api/folk/reconcile",
+      "requestMethod": "POST"
+    }
+  }
+}

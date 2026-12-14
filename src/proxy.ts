@@ -11,6 +11,7 @@ const isPublicRoute = createRouteMatcher([
   "/api/mcp(.*)",
   "/api/proposals(.*)",
   "/api/messages(.*)",
+  "/api/folk/reconcile",
 ]);
 
 const clerkHandler = clerkMiddleware(async (auth, req) => {

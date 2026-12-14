@@ -46,6 +46,8 @@ export default async function BreakfastsPage() {
         depositPaid: ev.depositPaid,
         balancePaid: ev.balancePaid,
         inviteeCount: ev.inviteeCount,
+        invitedCount: ev.invitedCount,
+        notInvitedCount: ev.notInvitedCount,
         capacity: ev.capacity,
       }));
       dbReady = true;

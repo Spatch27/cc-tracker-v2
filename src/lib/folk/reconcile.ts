@@ -1,6 +1,19 @@
+import { timingSafeEqual } from "node:crypto";
 import type { FolkClientInterface, FolkCompany, FolkPerson } from "@/lib/folk/types";
 import { canonicalStringify, computeProposalHash, sha256Hex } from "@/lib/governance/hashing";
 import type { ProposalStore } from "@/lib/governance/proposals";
+
+export function isAuthorizedCronRequest(request: Request): boolean {
+  const cronSecret = process.env.CRON_SECRET?.trim();
+  if (!cronSecret) return false;
+  const auth = request.headers.get("authorization");
+  if (!auth) return false;
+  const expected = `Bearer ${cronSecret}`;
+  const authBuf = Buffer.from(auth);
+  const expectedBuf = Buffer.from(expected);
+  if (authBuf.length !== expectedBuf.length) return false;
+  return timingSafeEqual(authBuf, expectedBuf);
+}
 
 export interface LinkedPersonSnapshot {
   id: string;

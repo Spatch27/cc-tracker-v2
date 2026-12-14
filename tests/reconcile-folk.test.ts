@@ -1,6 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
-import { runFolkReconciliation } from "@/lib/folk/reconcile";
+import {
+  isAuthorizedCronRequest,
+  runFolkReconciliation,
+} from "@/lib/folk/reconcile";
 import type { FolkClientInterface, FolkCompany, FolkPerson } from "@/lib/folk/types";
 import type { ChangeProposalRecord, ProposalStore } from "@/lib/governance/proposals";
 
@@ -251,5 +254,53 @@ describe("Folk reconciliation engine (Phase 4)", () => {
     expect(failedSummary.status).toBe("failed");
     expect(failedSummary.recordsChecked).toBe(0);
     expect(failedSummary.errors).toHaveLength(1);
+  });
+
+  it("enforces fail-closed timing-safe CRON_SECRET verification on reconcile route", () => {
+    const prevSecret = process.env.CRON_SECRET;
+    try {
+      delete process.env.CRON_SECRET;
+      expect(
+        isAuthorizedCronRequest(
+          new Request("https://example.com/api/folk/reconcile", {
+            method: "POST",
+            headers: { authorization: "Bearer anything" },
+          }),
+        ),
+      ).toBe(false);
+
+      process.env.CRON_SECRET = "super-secret-cron-token-1234";
+      expect(
+        isAuthorizedCronRequest(
+          new Request("https://example.com/api/folk/reconcile", {
+            method: "POST",
+          }),
+        ),
+      ).toBe(false);
+      expect(
+        isAuthorizedCronRequest(
+          new Request("https://example.com/api/folk/reconcile", {
+            method: "POST",
+            headers: { authorization: "Bearer wrong-token" },
+          }),
+        ),
+      ).toBe(false);
+      expect(
+        isAuthorizedCronRequest(
+          new Request("https://example.com/api/folk/reconcile", {
+            method: "POST",
+            headers: {
+              authorization: "Bearer super-secret-cron-token-1234",
+            },
+          }),
+        ),
+      ).toBe(true);
+    } finally {
+      if (prevSecret === undefined) {
+        delete process.env.CRON_SECRET;
+      } else {
+        process.env.CRON_SECRET = prevSecret;
+      }
+    }
   });
 });

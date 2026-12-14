@@ -289,7 +289,7 @@ export async function POST(request: Request) {
         const existing = await store.findByIdempotencyKey(idempotencyKey);
         if (existing) continue;
 
-        const targetSystem = flag.folkPersonId || flag.folkCompanyId ? "folk" : "tracker";
+        const targetSystem = "tracker" as const;
         const entityType = flag.folkPersonId ? "person" : "company";
         const entityId =
           flag.folkPersonId ??

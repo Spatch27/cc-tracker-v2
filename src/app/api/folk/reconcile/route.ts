@@ -3,18 +3,15 @@ import { getDb, isDatabaseConfigured, schema } from "@/db";
 import { errorResponse } from "@/lib/api-auth";
 import { requireFounderSession } from "@/lib/auth";
 import { createFolkClientFromEnv } from "@/lib/folk/client";
-import { runFolkReconciliation } from "@/lib/folk/reconcile";
+import {
+  isAuthorizedCronRequest,
+  runFolkReconciliation,
+} from "@/lib/folk/reconcile";
 import { recordAuditEvent } from "@/lib/governance/audit";
 import { createDrizzleProposalStore } from "@/lib/governance/proposals";
 
 export const dynamic = "force-dynamic";
-
-function isAuthorizedCronRequest(request: Request): boolean {
-  const cronSecret = process.env.CRON_SECRET?.trim();
-  if (!cronSecret) return false;
-  const auth = request.headers.get("authorization");
-  return auth === `Bearer ${cronSecret}`;
-}
+export const maxDuration = 60;
 
 export async function GET() {
   try {

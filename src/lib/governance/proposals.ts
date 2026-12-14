@@ -1,7 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { eq } from "drizzle-orm";
 import { getDb, schema } from "@/db";
-import type { FolkClientInterface, FolkCreatePersonInput } from "@/lib/folk/types";
+import { searchFolkPeople } from "@/lib/folk/client";
+import type {
+  FolkClientInterface,
+  FolkCreatePersonInput,
+  FolkUpdateCompanyInput,
+  FolkUpdatePersonInput,
+} from "@/lib/folk/types";
 import { canonicalStringify, computeProposalHash } from "./hashing";
 
 export type ProposalStatus =
@@ -83,6 +89,52 @@ export class ForbiddenGovernanceActionError extends Error {
   }
 }
 
+export class DisallowedFolkFieldError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "DisallowedFolkFieldError";
+  }
+}
+
+export const ALLOWED_FOLK_CREATE_PERSON_FIELDS = [
+  "firstName",
+  "lastName",
+  "fullName",
+  "jobTitle",
+  "description",
+  "emails",
+  "urls",
+  "companies",
+  "groups",
+] as const;
+
+export const ALLOWED_FOLK_UPDATE_PERSON_FIELDS = [
+  "firstName",
+  "lastName",
+  "jobTitle",
+  "description",
+  "emails",
+  "urls",
+] as const;
+
+export const ALLOWED_FOLK_UPDATE_COMPANY_FIELDS = [
+  "name",
+  "description",
+  "urls",
+  "industries",
+] as const;
+
+export interface DuplicateFolkMatch {
+  folkPersonId: string;
+  fullName: string;
+  email: string | null;
+  jobTitle: string | null;
+  folkCompanyId: string | null;
+  companyName: string | null;
+  linkedinUrl: string | null;
+  matchReason: "email" | "fullName";
+}
+
 export interface ConflictDetail {
   field: string;
   baseValue: unknown;
@@ -104,8 +156,111 @@ export interface ApplyProposalResult {
   proposal: ChangeProposalRecord;
   outcome: "applied" | "already_applied" | "conflict";
   conflicts?: ConflictDetail[];
+  duplicateMatches?: DuplicateFolkMatch[];
   createdFolkId?: string;
   trackerEffect?: unknown;
+}
+
+export function isCreatePersonProposal(params: {
+  entityType: string;
+  folkRecordId: string | null;
+  entityId: string;
+  proposedChangesJson: Record<string, unknown>;
+}): boolean {
+  return (
+    params.entityType === "person" &&
+    !params.folkRecordId &&
+    (params.entityId.startsWith("new:") ||
+      params.proposedChangesJson._operation === "create_person")
+  );
+}
+
+const STRING_OR_NULL_FOLK_FIELDS = new Set([
+  "firstName",
+  "lastName",
+  "fullName",
+  "jobTitle",
+  "description",
+  "name",
+]);
+const STRING_ARRAY_FOLK_FIELDS = new Set(["emails", "urls", "industries"]);
+const OBJECT_ARRAY_FOLK_FIELDS = new Set(["companies", "groups"]);
+
+export function validateFolkProposalChanges(params: {
+  entityType: ChangeProposalRecord["entityType"];
+  folkRecordId: string | null;
+  entityId: string;
+  proposedChangesJson: Record<string, unknown>;
+}): void {
+  if (params.entityType !== "person" && params.entityType !== "company") {
+    throw new DisallowedFolkFieldError(
+      `Folk proposals only support 'person' or 'company' entities (got '${params.entityType}').`,
+    );
+  }
+
+  const isCreate = isCreatePersonProposal(params);
+  const allowlist: readonly string[] = isCreate
+    ? ALLOWED_FOLK_CREATE_PERSON_FIELDS
+    : params.entityType === "person"
+      ? ALLOWED_FOLK_UPDATE_PERSON_FIELDS
+      : ALLOWED_FOLK_UPDATE_COMPANY_FIELDS;
+  const allowedSet = new Set(allowlist);
+
+  const publicEntries = Object.entries(params.proposedChangesJson).filter(
+    ([key]) => !key.startsWith("_"),
+  );
+
+  if (publicEntries.length === 0) {
+    throw new DisallowedFolkFieldError(
+      `Folk proposal must include at least one allowed field (${allowlist.join(", ")}).`,
+    );
+  }
+
+  const disallowedKeys = publicEntries
+    .map(([key]) => key)
+    .filter((key) => !allowedSet.has(key));
+
+  if (disallowedKeys.length > 0) {
+    throw new DisallowedFolkFieldError(
+      `Folk field(s) not allowed: ${disallowedKeys.join(", ")}. Allowed fields: ${allowlist.join(", ")}.`,
+    );
+  }
+
+  for (const [key, value] of publicEntries) {
+    if (STRING_OR_NULL_FOLK_FIELDS.has(key)) {
+      if (value !== null && typeof value !== "string") {
+        throw new DisallowedFolkFieldError(
+          `Folk field '${key}' must be a string or null.`,
+        );
+      }
+      if (key === "name" && (value === null || value.trim().length === 0)) {
+        throw new DisallowedFolkFieldError(
+          "Folk company field 'name' must be a non-empty string.",
+        );
+      }
+    } else if (STRING_ARRAY_FOLK_FIELDS.has(key)) {
+      if (
+        !Array.isArray(value) ||
+        !value.every((item) => typeof item === "string")
+      ) {
+        throw new DisallowedFolkFieldError(
+          `Folk field '${key}' must be an array of strings.`,
+        );
+      }
+    } else if (OBJECT_ARRAY_FOLK_FIELDS.has(key)) {
+      if (
+        !Array.isArray(value) ||
+        !value.every(
+          (item) =>
+            Boolean(item && typeof item === "object" && !Array.isArray(item)),
+        )
+      ) {
+        throw new DisallowedFolkFieldError(
+          `Folk field '${key}' must be an array of objects.`,
+        );
+      }
+    }
+  }
 }
 
 export function stripInternalProposalKeys(
@@ -120,15 +275,25 @@ export function stripInternalProposalKeys(
   return cleaned;
 }
 
-function buildFolkCreatePersonInput(
+export function buildFolkCreatePersonInput(
   proposed: Record<string, unknown>,
 ): FolkCreatePersonInput {
   const input: FolkCreatePersonInput = {};
-  if (typeof proposed.firstName === "string") input.firstName = proposed.firstName;
-  if (typeof proposed.lastName === "string") input.lastName = proposed.lastName;
-  if (typeof proposed.fullName === "string") input.fullName = proposed.fullName;
-  if (typeof proposed.jobTitle === "string") input.jobTitle = proposed.jobTitle;
-  if (typeof proposed.description === "string") input.description = proposed.description;
+  if (typeof proposed.firstName === "string" || proposed.firstName === null) {
+    input.firstName = proposed.firstName;
+  }
+  if (typeof proposed.lastName === "string" || proposed.lastName === null) {
+    input.lastName = proposed.lastName;
+  }
+  if (typeof proposed.fullName === "string" || proposed.fullName === null) {
+    input.fullName = proposed.fullName;
+  }
+  if (typeof proposed.jobTitle === "string" || proposed.jobTitle === null) {
+    input.jobTitle = proposed.jobTitle;
+  }
+  if (typeof proposed.description === "string" || proposed.description === null) {
+    input.description = proposed.description;
+  }
   if (Array.isArray(proposed.emails)) {
     input.emails = proposed.emails.filter((v): v is string => typeof v === "string");
   }
@@ -152,6 +317,153 @@ function buildFolkCreatePersonInput(
       .map((g) => ({ id: g.id }));
   }
   return input;
+}
+
+export function buildFolkUpdatePersonInput(
+  proposed: Record<string, unknown>,
+): FolkUpdatePersonInput {
+  validateFolkProposalChanges({
+    entityType: "person",
+    folkRecordId: "existing",
+    entityId: "existing",
+    proposedChangesJson: proposed,
+  });
+  const input: FolkUpdatePersonInput = {};
+  if (typeof proposed.firstName === "string" || proposed.firstName === null) {
+    input.firstName = proposed.firstName;
+  }
+  if (typeof proposed.lastName === "string" || proposed.lastName === null) {
+    input.lastName = proposed.lastName;
+  }
+  if (typeof proposed.jobTitle === "string" || proposed.jobTitle === null) {
+    input.jobTitle = proposed.jobTitle;
+  }
+  if (typeof proposed.description === "string" || proposed.description === null) {
+    input.description = proposed.description;
+  }
+  if (Array.isArray(proposed.emails)) {
+    input.emails = proposed.emails.filter((v): v is string => typeof v === "string");
+  }
+  if (Array.isArray(proposed.urls)) {
+    input.urls = proposed.urls.filter((v): v is string => typeof v === "string");
+  }
+  return input;
+}
+
+export function buildFolkUpdateCompanyInput(
+  proposed: Record<string, unknown>,
+): FolkUpdateCompanyInput {
+  validateFolkProposalChanges({
+    entityType: "company",
+    folkRecordId: "existing",
+    entityId: "existing",
+    proposedChangesJson: proposed,
+  });
+  const input: FolkUpdateCompanyInput = {};
+  if (typeof proposed.name === "string") {
+    input.name = proposed.name;
+  }
+  if (typeof proposed.description === "string" || proposed.description === null) {
+    input.description = proposed.description;
+  }
+  if (Array.isArray(proposed.urls)) {
+    input.urls = proposed.urls.filter((v): v is string => typeof v === "string");
+  }
+  if (Array.isArray(proposed.industries)) {
+    input.industries = proposed.industries.filter(
+      (v): v is string => typeof v === "string",
+    );
+  }
+  return input;
+}
+
+function normalizeFolkMatchName(value: string | null | undefined): string {
+  return (value ?? "").trim().replace(/\s+/g, " ").toLowerCase();
+}
+
+export async function findDuplicateFolkPeople(
+  folkClient: FolkClientInterface,
+  createInput: FolkCreatePersonInput,
+): Promise<DuplicateFolkMatch[]> {
+  const matchesById = new Map<string, DuplicateFolkMatch>();
+
+  const normalizedEmails = Array.from(
+    new Set(
+      (createInput.emails ?? [])
+        .map((e) => e.trim().toLowerCase())
+        .filter((e) => e.length > 0),
+    ),
+  );
+
+  for (const email of normalizedEmails) {
+    const res = await searchFolkPeople(folkClient, email, {
+      skipPaginatedFallback: true,
+    });
+    for (const person of res.items) {
+      const personEmails = (person.emails ?? []).map((e) =>
+        e.trim().toLowerCase(),
+      );
+      if (personEmails.includes(email) && !matchesById.has(person.id)) {
+        const displayName =
+          person.fullName?.trim() ||
+          [person.firstName, person.lastName].filter(Boolean).join(" ").trim() ||
+          email;
+        const primaryCompany = person.companies?.[0];
+        const linkedinUrl =
+          (person.urls ?? []).find((u) =>
+            u.toLowerCase().includes("linkedin.com"),
+          ) ?? null;
+        matchesById.set(person.id, {
+          folkPersonId: person.id,
+          fullName: displayName,
+          email: person.emails?.[0]?.trim() || null,
+          jobTitle: person.jobTitle?.trim() || null,
+          folkCompanyId: primaryCompany?.id ?? null,
+          companyName: primaryCompany?.name?.trim() || null,
+          linkedinUrl,
+          matchReason: "email",
+        });
+      }
+    }
+  }
+
+  const rawName = (
+    createInput.fullName?.trim() ||
+    [createInput.firstName, createInput.lastName].filter(Boolean).join(" ").trim()
+  );
+  const nameTokens = rawName.split(/\s+/).filter(Boolean);
+  const normalizedTargetName = normalizeFolkMatchName(rawName);
+
+  if (nameTokens.length >= 2 && normalizedTargetName) {
+    const res = await searchFolkPeople(folkClient, rawName, {
+      skipPaginatedFallback: true,
+    });
+    for (const person of res.items) {
+      if (matchesById.has(person.id)) continue;
+      const personName =
+        person.fullName?.trim() ||
+        [person.firstName, person.lastName].filter(Boolean).join(" ").trim();
+      if (normalizeFolkMatchName(personName) === normalizedTargetName) {
+        const primaryCompany = person.companies?.[0];
+        const linkedinUrl =
+          (person.urls ?? []).find((u) =>
+            u.toLowerCase().includes("linkedin.com"),
+          ) ?? null;
+        matchesById.set(person.id, {
+          folkPersonId: person.id,
+          fullName: personName,
+          email: person.emails?.[0]?.trim() || null,
+          jobTitle: person.jobTitle?.trim() || null,
+          folkCompanyId: primaryCompany?.id ?? null,
+          companyName: primaryCompany?.name?.trim() || null,
+          linkedinUrl,
+          matchReason: "fullName",
+        });
+      }
+    }
+  }
+
+  return Array.from(matchesById.values());
 }
 
 export function detectFolkFieldConflicts(params: {
@@ -254,6 +566,15 @@ export class ProposalGovernanceService {
     observedAt?: Date;
     idempotencyKey?: string | null;
   }): Promise<ChangeProposalRecord> {
+    if (input.targetSystem === "folk") {
+      validateFolkProposalChanges({
+        entityType: input.entityType,
+        folkRecordId: input.folkRecordId ?? null,
+        entityId: input.entityId,
+        proposedChangesJson: input.proposedChangesJson,
+      });
+    }
+
     if (input.idempotencyKey) {
       const existing = await this.store.findByIdempotencyKey(input.idempotencyKey);
       if (existing) return existing;
@@ -303,6 +624,14 @@ export class ProposalGovernanceService {
     }
 
     const nextChanges = updates.proposedChangesJson ?? existing.proposedChangesJson;
+    if (existing.targetSystem === "folk") {
+      validateFolkProposalChanges({
+        entityType: existing.entityType,
+        folkRecordId: existing.folkRecordId,
+        entityId: existing.entityId,
+        proposedChangesJson: nextChanges,
+      });
+    }
     const nextHash = computeProposalHash({
       targetSystem: existing.targetSystem,
       entityType: existing.entityType,
@@ -383,6 +712,7 @@ export class ProposalGovernanceService {
     proposalId: string;
     folkClient: FolkClientInterface;
     idempotencyKey?: string;
+    allowDuplicateCreate?: boolean;
     applyTrackerChange?: (proposal: ChangeProposalRecord) => Promise<unknown>;
   }): Promise<ApplyProposalResult> {
     const existing = await this.store.getById(params.proposalId);
@@ -419,14 +749,66 @@ export class ProposalGovernanceService {
     let createdFolkId: string | undefined;
 
     if (existing.targetSystem === "folk") {
-      const isCreatePerson =
-        existing.entityType === "person" &&
-        !existing.folkRecordId &&
-        (existing.entityId.startsWith("new:") ||
-          existing.proposedChangesJson._operation === "create_person");
+      try {
+        validateFolkProposalChanges({
+          entityType: existing.entityType,
+          folkRecordId: existing.folkRecordId,
+          entityId: existing.entityId,
+          proposedChangesJson: existing.proposedChangesJson,
+        });
+      } catch (err) {
+        if (err instanceof DisallowedFolkFieldError) {
+          await this.store.update(existing.id, {
+            status: "approved",
+            applyError: err.message,
+          });
+        }
+        throw err;
+      }
+
+      const isCreatePerson = isCreatePersonProposal(existing);
 
       if (isCreatePerson) {
         const createInput = buildFolkCreatePersonInput(existing.proposedChangesJson);
+
+        if (!params.allowDuplicateCreate) {
+          const duplicates = await findDuplicateFolkPeople(
+            params.folkClient,
+            createInput,
+          );
+          if (duplicates.length > 0) {
+            const summaryNames = duplicates
+              .map((d) =>
+                d.email
+                  ? `${d.fullName} (${d.email}, matched by ${d.matchReason})`
+                  : `${d.fullName} (matched by ${d.matchReason})`,
+              )
+              .join("; ");
+            const conflicted = await this.store.update(existing.id, {
+              status: "conflict",
+              applyError: `Possible existing Folk match found before create: ${summaryNames}`,
+            });
+            return {
+              proposal: conflicted,
+              outcome: "conflict",
+              conflicts: [
+                {
+                  field: "duplicateCheck",
+                  baseValue: null,
+                  liveFolkValue: duplicates.map((d) => ({
+                    folkPersonId: d.folkPersonId,
+                    fullName: d.fullName,
+                    email: d.email,
+                    matchReason: d.matchReason,
+                  })),
+                  proposedValue: createInput.fullName ?? createInput.emails ?? null,
+                },
+              ],
+              duplicateMatches: duplicates,
+            };
+          }
+        }
+
         const created = await params.folkClient.createPerson(createInput);
         await params.folkClient.getPerson(created.id);
         createdFolkId = created.id;
@@ -446,6 +828,7 @@ export class ProposalGovernanceService {
       const sanitizedChanges = stripInternalProposalKeys(existing.proposedChangesJson);
 
       if (existing.entityType === "person") {
+        const updateInput = buildFolkUpdatePersonInput(sanitizedChanges);
         const livePerson = await params.folkClient.getPerson(folkId);
         const conflicts = detectFolkFieldConflicts({
           proposedChanges: sanitizedChanges,
@@ -460,9 +843,10 @@ export class ProposalGovernanceService {
           return { proposal: conflicted, outcome: "conflict", conflicts };
         }
 
-        await params.folkClient.updatePerson(folkId, sanitizedChanges);
+        await params.folkClient.updatePerson(folkId, updateInput);
         await params.folkClient.getPerson(folkId);
       } else if (existing.entityType === "company") {
+        const updateInput = buildFolkUpdateCompanyInput(sanitizedChanges);
         const liveCompany = await params.folkClient.getCompany(folkId);
         const conflicts = detectFolkFieldConflicts({
           proposedChanges: sanitizedChanges,
@@ -477,7 +861,7 @@ export class ProposalGovernanceService {
           return { proposal: conflicted, outcome: "conflict", conflicts };
         }
 
-        await params.folkClient.updateCompany(folkId, sanitizedChanges);
+        await params.folkClient.updateCompany(folkId, updateInput);
         await params.folkClient.getCompany(folkId);
       }
     }
@@ -537,6 +921,7 @@ export class ProposalGovernanceService {
     folkClient: FolkClientInterface;
     reviewNote?: string | null;
     idempotencyKey?: string;
+    allowDuplicateCreate?: boolean;
     applyTrackerChange?: (proposal: ChangeProposalRecord) => Promise<unknown>;
   }): Promise<ApplyProposalResult> {
     if (params.actorType !== "human") {
@@ -555,6 +940,15 @@ export class ProposalGovernanceService {
       throw new ApprovalRequiredError(
         `Proposal cannot be resolved from status '${existing.status}'`,
       );
+    }
+
+    if (existing.targetSystem === "folk") {
+      validateFolkProposalChanges({
+        entityType: existing.entityType,
+        folkRecordId: existing.folkRecordId,
+        entityId: existing.entityId,
+        proposedChangesJson: params.resolvedChangesJson,
+      });
     }
 
     const nextHash = computeProposalHash({
@@ -580,6 +974,7 @@ export class ProposalGovernanceService {
       proposalId: existing.id,
       folkClient: params.folkClient,
       idempotencyKey: params.idempotencyKey,
+      allowDuplicateCreate: params.allowDuplicateCreate,
       applyTrackerChange: params.applyTrackerChange,
     });
   }

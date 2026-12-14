@@ -1,9 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
-import type { FolkClientInterface, FolkPerson } from "@/lib/folk/types";
+import type { FolkClientInterface, FolkCompany, FolkPerson } from "@/lib/folk/types";
 import {
   ApprovalRequiredError,
   ApprovalStaleError,
+  DisallowedFolkFieldError,
   ForbiddenGovernanceActionError,
   ProposalConflictError,
   ProposalGovernanceService,
@@ -49,16 +50,25 @@ function createInMemoryProposalStore(): ProposalStore {
   };
 }
 
-function createFakeFolkClient(person: FolkPerson): FolkClientInterface {
+function createFakeFolkClient(
+  person: FolkPerson,
+  overrides?: {
+    listPeople?: FolkClientInterface["listPeople"];
+    getCompany?: FolkClientInterface["getCompany"];
+    updateCompany?: FolkClientInterface["updateCompany"];
+  },
+): FolkClientInterface {
   let currentPerson = { ...person };
   return {
     listUsers: vi.fn(),
     listGroups: vi.fn(),
     listGroupCustomFields: vi.fn(),
-    listPeople: vi.fn(),
+    listPeople:
+      overrides?.listPeople ??
+      vi.fn(async () => ({ items: [], rawEnvelopeKeys: [] })),
     getPerson: vi.fn(async () => currentPerson),
     listCompanies: vi.fn(),
-    getCompany: vi.fn(),
+    getCompany: overrides?.getCompany ?? vi.fn(),
     listNotes: vi.fn(),
     listInteractions: vi.fn(),
     getInteraction: vi.fn(),
@@ -78,7 +88,16 @@ function createFakeFolkClient(person: FolkPerson): FolkClientInterface {
       currentPerson = { ...currentPerson, ...patch };
       return currentPerson;
     }),
-    updateCompany: vi.fn(),
+    updateCompany:
+      overrides?.updateCompany ??
+      vi.fn(async (id, patch) => ({
+        id,
+        name: patch.name ?? "Acme Ltd",
+        description: patch.description ?? null,
+        urls: patch.urls ?? [],
+        industries: patch.industries ?? [],
+        groups: [],
+      })),
     createNote: vi.fn(),
     createInteraction: vi.fn(),
   };
@@ -450,5 +469,263 @@ describe("proposal governance (Phase 1 exit check)", () => {
     expect(result.proposal.status).toBe("conflict");
     expect(result.proposal.applyError).toContain("Invitee changed since proposed");
     expect(result.conflicts?.[0]?.liveFolkValue).toBe("accepted");
+  });
+
+  it("blocks duplicate create_person by email and flags conflict with duplicateMatches", async () => {
+    const store = createInMemoryProposalStore();
+    const service = new ProposalGovernanceService(store);
+    const existingMatch: FolkPerson = {
+      ...basePerson,
+      id: "per_existing_email",
+      fullName: "Jane Doe",
+      emails: ["jane@acme.com"],
+      companies: [{ id: "cmp_1", name: "Acme Ltd" }],
+      urls: ["https://www.linkedin.com/in/janedoe"],
+    };
+    const folkClient = createFakeFolkClient(basePerson, {
+      listPeople: vi.fn(async () => ({
+        items: [existingMatch],
+        rawEnvelopeKeys: [],
+      })),
+    });
+
+    const proposal = await service.createProposal({
+      targetSystem: "folk",
+      entityType: "person",
+      entityId: "new:dup-email",
+      folkRecordId: null,
+      summary: "Create Jane Doe",
+      proposedChangesJson: {
+        _operation: "create_person",
+        fullName: "J. Doe",
+        emails: ["JANE@acme.com"],
+      },
+      baseSnapshotJson: {},
+    });
+
+    await service.approveProposal({
+      proposalId: proposal.id,
+      approverUserId: "founder_tim",
+      actorType: "human",
+    });
+
+    const result = await service.applyApprovedProposal({
+      proposalId: proposal.id,
+      folkClient,
+    });
+
+    expect(result.outcome).toBe("conflict");
+    expect(result.proposal.status).toBe("conflict");
+    expect(result.duplicateMatches).toHaveLength(1);
+    expect(result.duplicateMatches?.[0]).toMatchObject({
+      folkPersonId: "per_existing_email",
+      matchReason: "email",
+      companyName: "Acme Ltd",
+    });
+    expect(folkClient.createPerson).not.toHaveBeenCalled();
+  });
+
+  it("blocks duplicate create_person by full name unless allowDuplicateCreate is explicitly passed", async () => {
+    const store = createInMemoryProposalStore();
+    const service = new ProposalGovernanceService(store);
+    const existingMatch: FolkPerson = {
+      ...basePerson,
+      id: "per_existing_name",
+      fullName: "Alex Mercer",
+      emails: [],
+    };
+    const folkClient = createFakeFolkClient(basePerson, {
+      listPeople: vi.fn(async () => ({
+        items: [existingMatch],
+        rawEnvelopeKeys: [],
+      })),
+    });
+
+    const proposal = await service.createProposal({
+      targetSystem: "folk",
+      entityType: "person",
+      entityId: "new:dup-name",
+      folkRecordId: null,
+      summary: "Create Alex Mercer",
+      proposedChangesJson: {
+        _operation: "create_person",
+        fullName: "  alex   mercer ",
+        jobTitle: "CMO",
+      },
+      baseSnapshotJson: {},
+    });
+
+    await service.approveProposal({
+      proposalId: proposal.id,
+      approverUserId: "founder_ben",
+      actorType: "human",
+    });
+
+    const blocked = await service.applyApprovedProposal({
+      proposalId: proposal.id,
+      folkClient,
+    });
+    expect(blocked.outcome).toBe("conflict");
+    expect(blocked.duplicateMatches?.[0]?.matchReason).toBe("fullName");
+    expect(folkClient.createPerson).not.toHaveBeenCalled();
+
+    const overridden = await service.resolveConflictAndApply({
+      proposalId: proposal.id,
+      approverUserId: "founder_ben",
+      actorType: "human",
+      resolvedChangesJson: proposal.proposedChangesJson,
+      refreshedBaseSnapshotJson: {},
+      folkClient,
+      allowDuplicateCreate: true,
+    });
+    expect(overridden.outcome).toBe("applied");
+    expect(overridden.createdFolkId).toBe("per_created_999");
+    expect(folkClient.createPerson).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects disallowed Folk fields on createProposal, editProposal, and legacy approved records", async () => {
+    const store = createInMemoryProposalStore();
+    const service = new ProposalGovernanceService(store);
+    const folkClient = createFakeFolkClient(basePerson);
+
+    await expect(
+      service.createProposal({
+        targetSystem: "folk",
+        entityType: "person",
+        entityId: "per_123",
+        folkRecordId: "per_123",
+        summary: "Disallowed custom field",
+        proposedChangesJson: { customFieldValues: { tier: "Gold" } },
+        baseSnapshotJson: {},
+      }),
+    ).rejects.toBeInstanceOf(DisallowedFolkFieldError);
+
+    await expect(
+      service.createProposal({
+        targetSystem: "folk",
+        entityType: "company",
+        entityId: "cmp_1",
+        folkRecordId: "cmp_1",
+        summary: "Disallowed warning key",
+        proposedChangesJson: { sourceTab: "Tim ABM" },
+        baseSnapshotJson: {},
+      }),
+    ).rejects.toBeInstanceOf(DisallowedFolkFieldError);
+
+    const valid = await service.createProposal({
+      targetSystem: "folk",
+      entityType: "person",
+      entityId: "per_123",
+      folkRecordId: "per_123",
+      summary: "Valid title change",
+      proposedChangesJson: { jobTitle: "CMO" },
+      baseSnapshotJson: { jobTitle: "Head of Marketing" },
+    });
+
+    await expect(
+      service.editProposal(valid.id, {
+        proposedChangesJson: { customFieldValues: { sneaky: true } },
+      }),
+    ).rejects.toBeInstanceOf(DisallowedFolkFieldError);
+
+    // Simulate a pre-existing approved record bypassing create-time checks
+    const legacyBad = await store.create({
+      targetSystem: "folk",
+      entityType: "person",
+      entityId: "per_123",
+      folkRecordId: "per_123",
+      proposedByAgentId: "agent_1",
+      proposedByUserId: null,
+      summary: "Legacy invalid field",
+      proposedChangesJson: { customFieldValues: { bad: 1 } },
+      baseSnapshotJson: {},
+      payloadHash:
+        "badhash",
+      sourceUrl: null,
+      sourceNote: null,
+      factType: "verified",
+      evidenceDate: null,
+      observedAt: new Date(),
+      status: "approved",
+      idempotencyKey: null,
+    });
+    // Ensure hash check passes so validation check itself runs on apply
+    const editedForHash = {
+      ...legacyBad,
+      payloadHash: (
+        await import("@/lib/governance/hashing")
+      ).computeProposalHash({
+        targetSystem: "folk",
+        entityType: "person",
+        entityId: "per_123",
+        folkRecordId: "per_123",
+        proposedChangesJson: { customFieldValues: { bad: 1 } },
+      }),
+    };
+    await store.update(legacyBad.id, { payloadHash: editedForHash.payloadHash });
+
+    await expect(
+      service.applyApprovedProposal({
+        proposalId: legacyBad.id,
+        folkClient,
+      }),
+    ).rejects.toBeInstanceOf(DisallowedFolkFieldError);
+
+    expect(folkClient.updatePerson).not.toHaveBeenCalled();
+    expect(folkClient.updateCompany).not.toHaveBeenCalled();
+  });
+
+  it("allows valid Folk company updates with only allowlisted fields", async () => {
+    const store = createInMemoryProposalStore();
+    const service = new ProposalGovernanceService(store);
+    const liveCompany: FolkCompany = {
+      id: "cmp_55",
+      name: "Northwind Ltd",
+      description: "Old desc",
+      urls: ["https://northwind.test"],
+      industries: ["Retail"],
+      groups: [],
+    };
+    const updateCompany = vi.fn(async (_id, patch) => ({
+      ...liveCompany,
+      ...patch,
+    }));
+    const folkClient = createFakeFolkClient(basePerson, {
+      getCompany: vi.fn(async () => liveCompany),
+      updateCompany,
+    });
+
+    const proposal = await service.createProposal({
+      targetSystem: "folk",
+      entityType: "company",
+      entityId: "cmp_55",
+      folkRecordId: "cmp_55",
+      summary: "Update company industries and description",
+      proposedChangesJson: {
+        description: "Updated B2C group",
+        industries: ["Retail", "Consumer"],
+      },
+      baseSnapshotJson: {
+        description: "Old desc",
+        industries: ["Retail"],
+      },
+    });
+
+    await service.approveProposal({
+      proposalId: proposal.id,
+      approverUserId: "founder_tim",
+      actorType: "human",
+    });
+
+    const res = await service.applyApprovedProposal({
+      proposalId: proposal.id,
+      folkClient,
+    });
+
+    expect(res.outcome).toBe("applied");
+    expect(updateCompany).toHaveBeenCalledWith("cmp_55", {
+      description: "Updated B2C group",
+      industries: ["Retail", "Consumer"],
+    });
   });
 });

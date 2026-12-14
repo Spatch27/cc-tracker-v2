@@ -31,6 +31,8 @@ export interface BreakfastSummaryItem {
   depositPaid: boolean;
   balancePaid: boolean;
   inviteeCount: number;
+  invitedCount: number;
+  notInvitedCount: number;
   capacity: BreakfastCapacityMetrics;
 }
 
@@ -146,18 +148,30 @@ export function BreakfastsListClient({
           </div>
         </div>
 
-        <div className="flex items-center justify-between rounded-lg border border-border bg-surface-elevated p-3 text-xs">
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 rounded-lg border border-border bg-surface-elevated p-3 text-xs">
           <div>
-            <span className="text-muted block">Seats filled</span>
-            <span className="font-semibold text-foreground text-sm">
-              {ev.capacity.confirmedGuestCount} / {ev.capacity.guestCapacity}
-            </span>
-          </div>
-          <div className="text-right">
             <span className="text-muted block">Invitees</span>
-            <span className="inline-flex items-center gap-1 font-semibold text-foreground text-sm">
+            <span className="inline-flex items-center gap-1 font-semibold text-foreground text-sm tabular-nums">
               <Users className="h-3.5 w-3.5 text-muted" />
               {ev.inviteeCount}
+            </span>
+          </div>
+          <div>
+            <span className="text-muted block">Invited</span>
+            <span className="font-semibold text-foreground text-sm tabular-nums">
+              {ev.invitedCount ?? 0}
+            </span>
+          </div>
+          <div>
+            <span className="text-muted block">Not invited</span>
+            <span className="font-semibold text-foreground text-sm tabular-nums">
+              {ev.notInvitedCount ?? 0}
+            </span>
+          </div>
+          <div>
+            <span className="text-muted block">Seats filled</span>
+            <span className="font-semibold text-foreground text-sm tabular-nums">
+              {ev.capacity.confirmedGuestCount} / {ev.capacity.guestCapacity}
             </span>
           </div>
         </div>

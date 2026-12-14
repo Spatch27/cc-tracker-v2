@@ -434,7 +434,7 @@ async function tryFolkPeopleFilter(
 ): Promise<FolkPerson[]> {
   try {
     const res = await client.listPeople(params);
-    return res.items;
+    return Array.isArray(res?.items) ? res.items : [];
   } catch (err) {
     if (
       err instanceof FolkApiError &&

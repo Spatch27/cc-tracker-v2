@@ -5,6 +5,7 @@ import { authenticateFounderOrAgent, errorResponse } from "@/lib/api-auth";
 import { recordAuditEvent } from "@/lib/governance/audit";
 import {
   createDrizzleProposalStore,
+  DisallowedFolkFieldError,
   ProposalGovernanceService,
 } from "@/lib/governance/proposals";
 
@@ -39,6 +40,9 @@ export async function GET(request: Request) {
       .limit(100);
     return Response.json({ proposals });
   } catch (err) {
+    if (err instanceof DisallowedFolkFieldError) {
+      return Response.json({ error: err.message }, { status: 400 });
+    }
     return errorResponse(err);
   }
 }
@@ -88,6 +92,9 @@ export async function POST(request: Request) {
 
     return Response.json({ proposal }, { status: 201 });
   } catch (err) {
+    if (err instanceof DisallowedFolkFieldError) {
+      return Response.json({ error: err.message }, { status: 400 });
+    }
     return errorResponse(err);
   }
 }

@@ -8,6 +8,8 @@ import {
   ArrowLeft,
   CalendarDays,
   Check,
+  ChevronDown,
+  ChevronRight,
   Copy,
   CreditCard,
   History,
@@ -1735,9 +1737,20 @@ export function BreakfastWorkspaceClient({
                                   onClick={() =>
                                     setExpandedInvId(isExpanded ? null : inv.id)
                                   }
-                                  className="font-semibold text-foreground hover:text-accent text-left inline-flex items-center gap-1.5"
+                                  aria-expanded={isExpanded}
+                                  title={
+                                    isExpanded
+                                      ? "Hide details"
+                                      : "Show details (notes, carry-forward, history)"
+                                  }
+                                  className="group font-semibold text-foreground hover:text-accent text-left inline-flex items-center gap-1"
                                 >
-                                  <span>
+                                  {isExpanded ? (
+                                    <ChevronDown className="h-3.5 w-3.5 shrink-0 text-accent" />
+                                  ) : (
+                                    <ChevronRight className="h-3.5 w-3.5 shrink-0 text-muted group-hover:text-accent" />
+                                  )}
+                                  <span className="underline decoration-dotted decoration-muted/50 underline-offset-2 group-hover:decoration-accent">
                                     {inv.person?.fullName ?? "Unknown Contact"}
                                   </span>
                                 </button>

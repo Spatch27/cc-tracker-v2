@@ -3,8 +3,11 @@ import { errorResponse } from "@/lib/api-auth";
 import { requireFounderSession } from "@/lib/auth";
 import { createFolkClientFromEnv } from "@/lib/folk/client";
 import {
+  buildFolkCreatePersonInput,
   createDrizzleProposalStore,
   detectFolkFieldConflicts,
+  findDuplicateFolkPeople,
+  isCreatePersonProposal,
   stripInternalProposalKeys,
 } from "@/lib/governance/proposals";
 
@@ -39,11 +42,32 @@ export async function POST(
     }
 
     if (!proposal.folkRecordId) {
+      if (
+        proposal.targetSystem === "folk" &&
+        isCreatePersonProposal(proposal)
+      ) {
+        const duplicateMatches = await findDuplicateFolkPeople(
+          folkClient,
+          buildFolkCreatePersonInput(proposal.proposedChangesJson),
+        );
+        return Response.json({
+          liveRecord: null,
+          baseSnapshot: proposal.baseSnapshotJson,
+          proposedChanges: proposal.proposedChangesJson,
+          conflicts: [],
+          duplicateMatches,
+          note:
+            duplicateMatches.length > 0
+              ? `Found ${duplicateMatches.length} possible existing Folk match(es) by email or full name.`
+              : "No existing Folk contact matched this email or full name.",
+        });
+      }
       return Response.json({
         liveRecord: null,
         baseSnapshot: proposal.baseSnapshotJson,
         proposedChanges: proposal.proposedChangesJson,
         conflicts: [],
+        duplicateMatches: [],
         note: "No existing folkRecordId attached (new Folk record proposal).",
       });
     }

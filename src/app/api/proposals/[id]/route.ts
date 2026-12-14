@@ -5,6 +5,7 @@ import { requireFounderSession } from "@/lib/auth";
 import { recordAuditEvent } from "@/lib/governance/audit";
 import {
   createDrizzleProposalStore,
+  DisallowedFolkFieldError,
   ProposalGovernanceService,
 } from "@/lib/governance/proposals";
 
@@ -39,6 +40,9 @@ export async function GET(
 
     return Response.json({ proposal });
   } catch (err) {
+    if (err instanceof DisallowedFolkFieldError) {
+      return Response.json({ error: err.message }, { status: 400 });
+    }
     return errorResponse(err);
   }
 }
@@ -79,6 +83,9 @@ export async function PATCH(
 
     return Response.json({ proposal });
   } catch (err) {
+    if (err instanceof DisallowedFolkFieldError) {
+      return Response.json({ error: err.message }, { status: 400 });
+    }
     return errorResponse(err);
   }
 }

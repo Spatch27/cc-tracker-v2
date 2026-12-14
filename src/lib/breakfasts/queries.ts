@@ -471,6 +471,10 @@ export async function listBreakfastsSummary(db: AppDatabase) {
   const enrichedEvents = events.map((ev) => {
     const evHosts = hostsByEvent.get(ev.id) ?? [];
     const evInvites = invitesByEvent.get(ev.id) ?? [];
+    const notInvitedCount = evInvites.filter(
+      (inv) => inv.responseStatus === "provisional",
+    ).length;
+    const invitedCount = evInvites.length - notInvitedCount;
     const capacity = calculateBreakfastCapacity({
       totalCapacity: ev.totalCapacity,
       attendingHostCount: evHosts.filter((h) => h.attending).length,
@@ -480,6 +484,8 @@ export async function listBreakfastsSummary(db: AppDatabase) {
       ...ev,
       hosts: evHosts,
       inviteeCount: evInvites.length,
+      invitedCount,
+      notInvitedCount,
       capacity,
     };
   });

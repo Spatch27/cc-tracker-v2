@@ -14,6 +14,7 @@ import {
   RefreshCw,
   Search,
   ShieldAlert,
+  ShieldCheck,
   UserPlus,
   X,
 } from "lucide-react";
@@ -26,6 +27,10 @@ interface ExistingFolkPersonOption {
   folkCompanyId: string | null;
   companyName: string | null;
   linkedinUrl: string | null;
+}
+
+interface DuplicateFolkMatchOption extends ExistingFolkPersonOption {
+  matchReason: "email" | "fullName";
 }
 
 export interface SerializedProposal {
@@ -116,6 +121,9 @@ export function ReviewsClient({
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [recheckById, setRecheckById] = useState<Record<string, RecheckState>>({});
+  const [duplicateMatchesById, setDuplicateMatchesById] = useState<
+    Record<string, DuplicateFolkMatchOption[]>
+  >({});
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editSummary, setEditSummary] = useState("");
   const [editChangesText, setEditChangesText] = useState("");
@@ -225,6 +233,12 @@ export function ReviewsClient({
           note: data.note,
         },
       }));
+      if (Array.isArray(data.duplicateMatches)) {
+        setDuplicateMatchesById((prev) => ({
+          ...prev,
+          [proposalId]: data.duplicateMatches,
+        }));
+      }
     } catch {
       setError("Network error checking live Folk record");
     } finally {
@@ -244,6 +258,7 @@ export function ReviewsClient({
     extra?: {
       resolvedChangesJson?: Record<string, unknown>;
       refreshedBaseSnapshotJson?: Record<string, unknown>;
+      allowDuplicateCreate?: boolean;
     },
   ) {
     setError(null);
@@ -263,6 +278,12 @@ export function ReviewsClient({
       const data = await res.json();
       if (data.proposal) {
         updateProposalInList(data.proposal);
+      }
+      if (Array.isArray(data.duplicateMatches)) {
+        setDuplicateMatchesById((prev) => ({
+          ...prev,
+          [proposal.id]: data.duplicateMatches,
+        }));
       }
       if (!res.ok) {
         if (data.outcome === "conflict") {
@@ -381,6 +402,12 @@ export function ReviewsClient({
         updateProposalInList(data.proposal);
       }
       setLinkingProposalId(null);
+      setDuplicateMatchesById((prev) => {
+        if (!(proposal.id in prev)) return prev;
+        const next = { ...prev };
+        delete next[proposal.id];
+        return next;
+      });
       setNotice(
         `Linked to existing Folk contact ${person.fullName} (and added to target breakfast if attached).`,
       );
@@ -556,6 +583,44 @@ export function ReviewsClient({
         </div>
       </div>
 
+      {/* Collapsible Folk Safety Rules summary */}
+      <details className="rounded-xl border border-border bg-surface p-4 text-xs">
+        <summary className="cursor-pointer select-none font-medium text-foreground flex items-center gap-2">
+          <ShieldCheck className="h-4 w-4 text-accent shrink-0" />
+          <span>Folk Safety Rules — When &amp; how the tracker can change Folk</span>
+        </summary>
+        <div className="mt-3 grid gap-3 sm:grid-cols-2 text-muted leading-relaxed">
+          <div className="space-y-1.5">
+            <p className="font-semibold text-foreground">Only 2 places can write to Folk (zero deletes ever)</p>
+            <ul className="list-disc pl-4 space-y-1">
+              <li>
+                <strong>Review Queue approvals:</strong> creating a new person or updating allowlisted person/company fields (only after a founder clicks Approve &amp; Apply).
+              </li>
+              <li>
+                <strong>Gold List opt-in logging:</strong> appending an interaction note when a founder explicitly ticks <em>Also log to Folk</em>.
+              </li>
+              <li>
+                <strong>Never writes to Folk:</strong> Breakfasts edits/imports, Do Not Contact flags, Sync Checks, and AI agents (agents can only queue proposals here).
+              </li>
+            </ul>
+          </div>
+          <div className="space-y-1.5">
+            <p className="font-semibold text-foreground">Automated safety guards</p>
+            <ul className="list-disc pl-4 space-y-1">
+              <li>
+                <strong>Founder allowlist &amp; SHA-256 lock:</strong> agents cannot approve proposals, and edits invalidate prior approvals.
+              </li>
+              <li>
+                <strong>Pre-create duplicate guard:</strong> new-contact proposals check Folk by email &amp; full name right before creating so duplicates move to Data Conflicts.
+              </li>
+              <li>
+                <strong>Pre-update drift check &amp; daily reconciliation:</strong> field updates abort on live Folk changes; daily 07:00 UK reconciliation flags external Folk edits.
+              </li>
+            </ul>
+          </div>
+        </div>
+      </details>
+
       {error && (
         <div className="rounded-xl border border-danger/40 bg-danger/10 p-3.5 text-xs text-danger">
           {error}
@@ -625,6 +690,7 @@ export function ReviewsClient({
         <div className="space-y-4">
           {visibleProposals.map((p) => {
             const recheck = recheckById[p.id];
+            const duplicateMatches = duplicateMatchesById[p.id] ?? [];
             const isEditing = editingId === p.id;
             const displayFields = Array.from(
               new Set([
@@ -863,6 +929,49 @@ export function ReviewsClient({
                   <p className="text-xs text-muted">{recheck.note}</p>
                 )}
 
+                {duplicateMatches.length > 0 && (
+                  <div className="rounded-lg border border-warning/40 bg-warning/10 p-3.5 space-y-2.5">
+                    <div className="flex items-center gap-2 text-xs font-semibold text-warning">
+                      <AlertTriangle className="h-4 w-4 shrink-0" />
+                      <span>
+                        Possible existing Folk contact{duplicateMatches.length > 1 ? "s" : ""} found — link one to avoid creating a duplicate
+                      </span>
+                    </div>
+                    <div className="divide-y divide-border rounded-lg border border-border bg-surface">
+                      {duplicateMatches.map((match) => (
+                        <div
+                          key={match.folkPersonId}
+                          className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-3 py-2 text-xs"
+                        >
+                          <div className="min-w-0 space-y-0.5">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="font-medium text-foreground">
+                                {match.fullName}
+                                {match.companyName ? ` — ${match.companyName}` : ""}
+                              </span>
+                              <span className="rounded bg-warning/15 px-1.5 py-0.5 text-[10px] font-mono text-warning">
+                                matched by {match.matchReason}
+                              </span>
+                            </div>
+                            <p className="text-[11px] text-muted truncate">
+                              {[match.jobTitle, match.email].filter(Boolean).join(" · ") ||
+                                match.folkPersonId}
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={busyId === p.id}
+                            onClick={() => handleLinkExistingFolk(p, match)}
+                            className="shrink-0 rounded-md border border-accent/40 bg-accent/15 px-2.5 py-1 text-[11px] font-medium text-accent hover:bg-accent/25"
+                          >
+                            Link This Contact
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
                 {["pending_review", "conflict", "approved"].includes(p.status) && (
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
                     <input
@@ -879,14 +988,27 @@ export function ReviewsClient({
                     />
 
                     <div className="flex flex-wrap items-center gap-2">
-                      {p.folkRecordId && p.targetSystem === "folk" && (
+                      {p.targetSystem === "folk" &&
+                        (p.folkRecordId || (isCreatePerson && folkConfigured)) && (
+                          <button
+                            type="button"
+                            disabled={busyId === p.id}
+                            onClick={() => handleRecheck(p.id)}
+                            className="rounded-lg border border-border px-3 py-1.5 text-xs text-muted hover:text-foreground"
+                          >
+                            Check Live Folk
+                          </button>
+                        )}
+
+                      {isCreatePerson && folkConfigured && (
                         <button
                           type="button"
                           disabled={busyId === p.id}
-                          onClick={() => handleRecheck(p.id)}
-                          className="rounded-lg border border-border px-3 py-1.5 text-xs text-muted hover:text-foreground"
+                          onClick={() => openLinkExistingPicker(p)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-accent/40 bg-accent/10 px-3 py-1.5 text-xs font-medium text-accent hover:bg-accent/20"
                         >
-                          Check Live Folk
+                          <Link2 className="h-3 w-3" />
+                          Pick Existing Folk Record
                         </button>
                       )}
 
@@ -914,17 +1036,6 @@ export function ReviewsClient({
                               Approve
                             </button>
                           )}
-                          {isCreatePerson && folkConfigured && (
-                            <button
-                              type="button"
-                              disabled={busyId === p.id}
-                              onClick={() => openLinkExistingPicker(p)}
-                              className="inline-flex items-center gap-1 rounded-lg border border-accent/40 bg-accent/10 px-3 py-1.5 text-xs font-medium text-accent hover:bg-accent/20"
-                            >
-                              <Link2 className="h-3 w-3" />
-                              Pick Existing Folk Record
-                            </button>
-                          )}
                           <button
                             type="button"
                             disabled={busyId === p.id}
@@ -939,6 +1050,25 @@ export function ReviewsClient({
                           </button>
                         </>
                       )}
+
+                      {p.status === "conflict" &&
+                        p.targetSystem === "folk" &&
+                        isCreatePerson && (
+                          <button
+                            type="button"
+                            disabled={busyId === p.id}
+                            onClick={() =>
+                              handleDecision(p, "resolve_conflict_apply", {
+                                resolvedChangesJson: p.proposedChangesJson,
+                                refreshedBaseSnapshotJson: p.baseSnapshotJson,
+                                allowDuplicateCreate: true,
+                              })
+                            }
+                            className="inline-flex items-center gap-1 rounded-lg bg-accent px-3 py-1.5 text-xs font-semibold text-accent-foreground hover:opacity-90"
+                          >
+                            Create New in Folk Anyway
+                          </button>
+                        )}
 
                       {p.status === "approved" && (
                         <button

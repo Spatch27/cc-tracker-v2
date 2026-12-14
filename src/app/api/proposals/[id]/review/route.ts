@@ -20,6 +20,7 @@ import {
   ApprovalRequiredError,
   ApprovalStaleError,
   createDrizzleProposalStore,
+  DisallowedFolkFieldError,
   ForbiddenGovernanceActionError,
   ProposalConflictError,
   ProposalGovernanceService,
@@ -44,6 +45,7 @@ const reviewSchema = z.object({
   idempotencyKey: z.string().optional(),
   resolvedChangesJson: z.record(z.unknown()).optional(),
   refreshedBaseSnapshotJson: z.record(z.unknown()).optional(),
+  allowDuplicateCreate: z.boolean().optional(),
   existingFolkPerson: z
     .object({
       folkPersonId: z.string().min(1),
@@ -413,7 +415,11 @@ export async function POST(
       if (!existing) {
         return Response.json({ error: "Proposal not found" }, { status: 404 });
       }
-      if (existing.status !== "pending_review" && existing.status !== "approved") {
+      if (
+        existing.status !== "pending_review" &&
+        existing.status !== "approved" &&
+        existing.status !== "conflict"
+      ) {
         return Response.json(
           { error: `Cannot link existing Folk record from status '${existing.status}'` },
           { status: 409 },
@@ -635,6 +641,7 @@ export async function POST(
         folkClient: folkClient!,
         reviewNote: body.reviewNote ?? null,
         idempotencyKey: body.idempotencyKey,
+        allowDuplicateCreate: body.allowDuplicateCreate,
         applyTrackerChange: (proposal) =>
           applyTrackerProposalMutation({
             proposal,
@@ -726,7 +733,11 @@ export async function POST(
     } catch (applyErr) {
       const latestProposal = await store.getById(approved.id);
       const statusCode =
-        applyErr instanceof BreakfastRuleError ? applyErr.status : 409;
+        applyErr instanceof BreakfastRuleError
+          ? applyErr.status
+          : applyErr instanceof DisallowedFolkFieldError
+            ? 400
+            : 409;
       return Response.json(
         {
           proposal: latestProposal ?? approved,
@@ -759,6 +770,9 @@ export async function POST(
       outcome: result.outcome === "conflict" ? "failed" : "succeeded",
       metadata: {
         ...(result.conflicts ? { conflicts: result.conflicts } : {}),
+        ...(result.duplicateMatches?.length
+          ? { duplicateMatches: result.duplicateMatches }
+          : {}),
         ...(result.createdFolkId ? { createdFolkId: result.createdFolkId } : {}),
       },
     });
@@ -767,6 +781,9 @@ export async function POST(
       status: result.outcome === "conflict" ? 409 : 200,
     });
   } catch (err) {
+    if (err instanceof DisallowedFolkFieldError) {
+      return Response.json({ error: err.message }, { status: 400 });
+    }
     if (err instanceof BreakfastRuleError) {
       return Response.json({ error: err.message }, { status: err.status });
     }
