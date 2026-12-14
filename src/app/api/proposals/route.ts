@@ -1,4 +1,4 @@
-import { desc } from "drizzle-orm";
+import { desc, inArray } from "drizzle-orm";
 import { z } from "zod";
 import { getDb, isDatabaseConfigured, schema } from "@/db";
 import { authenticateFounderOrAgent, errorResponse } from "@/lib/api-auth";
@@ -33,11 +33,34 @@ export async function GET(request: Request) {
       return Response.json({ proposals: [], databaseConfigured: false });
     }
     const db = getDb();
-    const proposals = await db
-      .select()
-      .from(schema.changeProposals)
-      .orderBy(desc(schema.changeProposals.createdAt))
-      .limit(100);
+    const [activeRows, historyRows] = await Promise.all([
+      db
+        .select()
+        .from(schema.changeProposals)
+        .where(
+          inArray(schema.changeProposals.status, [
+            "pending_review",
+            "conflict",
+            "approved",
+          ]),
+        )
+        .orderBy(desc(schema.changeProposals.createdAt)),
+      db
+        .select()
+        .from(schema.changeProposals)
+        .where(
+          inArray(schema.changeProposals.status, [
+            "applied",
+            "rejected",
+            "failed",
+          ]),
+        )
+        .orderBy(desc(schema.changeProposals.createdAt))
+        .limit(100),
+    ]);
+    const proposals = [...activeRows, ...historyRows].sort(
+      (a, b) => b.createdAt.getTime() - a.createdAt.getTime(),
+    );
     return Response.json({ proposals });
   } catch (err) {
     if (err instanceof DisallowedFolkFieldError) {

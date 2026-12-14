@@ -1,4 +1,4 @@
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, inArray } from "drizzle-orm";
 import { redirect } from "next/navigation";
 import { AppShell } from "@/components/app-shell";
 import {
@@ -26,10 +26,28 @@ export default async function ReviewsPage() {
   if (isDatabaseConfigured()) {
     try {
       const db = getDb();
-      const [proposalRows, [reconcileRow]] = await Promise.all([
+      const [activeRows, historyRows, [reconcileRow]] = await Promise.all([
         db
           .select()
           .from(schema.changeProposals)
+          .where(
+            inArray(schema.changeProposals.status, [
+              "pending_review",
+              "conflict",
+              "approved",
+            ]),
+          )
+          .orderBy(desc(schema.changeProposals.createdAt)),
+        db
+          .select()
+          .from(schema.changeProposals)
+          .where(
+            inArray(schema.changeProposals.status, [
+              "applied",
+              "rejected",
+              "failed",
+            ]),
+          )
           .orderBy(desc(schema.changeProposals.createdAt))
           .limit(100),
         db
@@ -39,6 +57,9 @@ export default async function ReviewsPage() {
           .orderBy(desc(schema.syncRuns.startedAt))
           .limit(1),
       ]);
+      const proposalRows = [...activeRows, ...historyRows].sort(
+        (a, b) => b.createdAt.getTime() - a.createdAt.getTime(),
+      );
       dbReady = true;
       proposals = proposalRows.map((p) => ({
         ...p,
