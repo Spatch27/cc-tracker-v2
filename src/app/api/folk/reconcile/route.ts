@@ -1,4 +1,4 @@
-import { desc, eq } from "drizzle-orm";
+import { desc, eq, ne } from "drizzle-orm";
 import { getDb, isDatabaseConfigured, schema } from "@/db";
 import { errorResponse } from "@/lib/api-auth";
 import { requireFounderSession } from "@/lib/auth";
@@ -68,8 +68,14 @@ export async function POST(request: Request) {
       .returning();
 
     const [peopleLinks, companyLinks] = await Promise.all([
-      db.select().from(schema.folkPeopleLink),
-      db.select().from(schema.folkCompaniesLink),
+      db
+        .select()
+        .from(schema.folkPeopleLink)
+        .where(ne(schema.folkPeopleLink.syncStatus, "unlinked")),
+      db
+        .select()
+        .from(schema.folkCompaniesLink)
+        .where(ne(schema.folkCompaniesLink.syncStatus, "unlinked")),
     ]);
 
     const summary = await runFolkReconciliation({

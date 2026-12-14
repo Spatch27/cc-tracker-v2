@@ -33,6 +33,13 @@ interface DuplicateFolkMatchOption extends ExistingFolkPersonOption {
   matchReason: "email" | "fullName";
 }
 
+interface ExistingFolkCompanyOption {
+  folkCompanyId: string;
+  name: string;
+  domain: string | null;
+  industries: string[];
+}
+
 export interface SerializedProposal {
   id: string;
   targetSystem: "folk" | "tracker";
@@ -80,6 +87,7 @@ export interface SerializedSyncRun {
 
 interface RecheckState {
   liveRecord: Record<string, unknown> | null;
+  notFoundInFolk?: boolean;
   conflicts: Array<{
     field: string;
     baseValue: unknown;
@@ -89,12 +97,247 @@ interface RecheckState {
   note?: string;
 }
 
+interface StructuredEditForm {
+  firstName: string;
+  lastName: string;
+  fullName: string;
+  email: string;
+  jobTitle: string;
+  linkedinUrl: string;
+  description: string;
+  companyName: string;
+  companyUrl: string;
+  companyIndustries: string;
+}
+
+const EMPTY_STRUCTURED_FORM: StructuredEditForm = {
+  firstName: "",
+  lastName: "",
+  fullName: "",
+  email: "",
+  jobTitle: "",
+  linkedinUrl: "",
+  description: "",
+  companyName: "",
+  companyUrl: "",
+  companyIndustries: "",
+};
+
 type FilterTab = "pending_review" | "conflict" | "approved" | "history";
 
-function formatValue(val: unknown): string {
+const FIELD_LABELS: Record<string, string> = {
+  fullName: "Full Name",
+  firstName: "First Name",
+  lastName: "Last Name",
+  email: "Email",
+  emails: "Email",
+  jobTitle: "Job Title",
+  linkedinUrl: "LinkedIn URL",
+  urls: "URLs",
+  description: "Notes / Description",
+  name: "Company Name",
+  domain: "Website Domain",
+  industries: "Industries",
+  responseStatus: "Invite Status",
+  carryForwardReason: "Carry-Forward Reason",
+  carryForwardLocales: "Carry-Forward Cities",
+};
+
+const RESPONSE_STATUS_LABELS: Record<string, string> = {
+  provisional: "Not invited yet",
+  no_response: "Invited (no reply)",
+  accepted: "Accepted",
+  maybe: "Maybe",
+  interested_next_time: "Interested – next time",
+  declined: "Declined",
+};
+
+function formatFieldLabel(field: string): string {
+  return FIELD_LABELS[field] ?? field;
+}
+
+function formatFriendlyValue(field: string, val: unknown): string {
   if (val === null || val === undefined) return "—";
-  if (typeof val === "string") return val || "—";
+  if (field === "responseStatus" && typeof val === "string") {
+    return RESPONSE_STATUS_LABELS[val] ?? val;
+  }
+  if (Array.isArray(val)) {
+    const items = val
+      .map((item) => (typeof item === "string" ? item.trim() : JSON.stringify(item)))
+      .filter(Boolean);
+    return items.length > 0 ? items.join(", ") : "—";
+  }
+  if (typeof val === "string") return val.trim() || "—";
   return JSON.stringify(val);
+}
+
+function isDataIssueProposal(p: SerializedProposal): boolean {
+  return (
+    "warningOrGap" in p.proposedChangesJson ||
+    p.proposedChangesJson._operation === "data_warning"
+  );
+}
+
+function isBrokenFolkLinkProposal(p: SerializedProposal): boolean {
+  return p.proposedChangesJson._operation === "broken_folk_link";
+}
+
+function isCreatePersonProposal(p: SerializedProposal): boolean {
+  return (
+    p.targetSystem === "folk" &&
+    p.entityType === "person" &&
+    !p.folkRecordId &&
+    (p.entityId.startsWith("new:") ||
+      p.proposedChangesJson._operation === "create_person")
+  );
+}
+
+function isBreakfastStatusChangeProposal(p: SerializedProposal): boolean {
+  return (
+    p.targetSystem === "tracker" &&
+    p.proposedChangesJson._operation === "update_breakfast_invitation_status"
+  );
+}
+
+function isFolkDriftProposal(p: SerializedProposal): boolean {
+  return (
+    p.status === "conflict" &&
+    p.targetSystem === "tracker" &&
+    !isBreakfastStatusChangeProposal(p) &&
+    !isBrokenFolkLinkProposal(p) &&
+    !isDataIssueProposal(p)
+  );
+}
+
+function getProposalCategoryMeta(p: SerializedProposal): {
+  label: string;
+  className: string;
+} {
+  if (isBrokenFolkLinkProposal(p)) {
+    return {
+      label: "Broken Folk Link",
+      className: "border-danger/40 bg-danger/10 text-danger",
+    };
+  }
+  if (isDataIssueProposal(p)) {
+    return {
+      label: "Data Issue",
+      className: "border-warning/40 bg-warning/10 text-warning",
+    };
+  }
+  if (isFolkDriftProposal(p)) {
+    return {
+      label: "Folk Drift",
+      className: "border-danger/40 bg-danger/10 text-danger",
+    };
+  }
+  if (isBreakfastStatusChangeProposal(p)) {
+    return {
+      label: "Breakfast Status",
+      className: "border-accent/40 bg-accent/10 text-accent",
+    };
+  }
+  if (isCreatePersonProposal(p)) {
+    return {
+      label: "New Folk Contact",
+      className: "border-accent/40 bg-accent/10 text-accent",
+    };
+  }
+  if (p.targetSystem === "folk") {
+    return {
+      label: "Folk Update",
+      className: "border-accent/40 bg-accent/10 text-accent",
+    };
+  }
+  return {
+    label: "Tracker Update",
+    className: "border-border bg-surface-elevated text-muted",
+  };
+}
+
+function getHistoryStatusMeta(status: SerializedProposal["status"]): {
+  label: string;
+  className: string;
+} {
+  if (status === "applied") {
+    return {
+      label: "Applied",
+      className: "border-success/40 bg-success/10 text-success",
+    };
+  }
+  if (status === "rejected") {
+    return {
+      label: "Dismissed",
+      className: "border-border bg-surface-elevated text-muted",
+    };
+  }
+  return {
+    label: status === "failed" ? "Failed" : status,
+    className: "border-danger/40 bg-danger/10 text-danger",
+  };
+}
+
+function extractLiveUrls(record: Record<string, unknown> | null | undefined): string[] {
+  if (!record || !Array.isArray(record.urls)) return [];
+  return record.urls.filter((u): u is string => typeof u === "string" && u.trim().length > 0);
+}
+
+function extractStructuredFormFromRecord(
+  p: SerializedProposal,
+  sourceRecord: Record<string, unknown> | null | undefined,
+  mode: "proposal" | "fix_in_folk",
+): { form: StructuredEditForm; liveUrls: string[] } {
+  const merged =
+    mode === "fix_in_folk"
+      ? { ...(p.baseSnapshotJson ?? {}), ...(sourceRecord ?? {}) }
+      : { ...(p.baseSnapshotJson ?? {}), ...(p.proposedChangesJson ?? {}) };
+
+  const emails = Array.isArray(merged.emails)
+    ? merged.emails.filter((v): v is string => typeof v === "string" && v.trim().length > 0)
+    : [];
+  const urls = Array.isArray(merged.urls)
+    ? merged.urls.filter((v): v is string => typeof v === "string" && v.trim().length > 0)
+    : [];
+  const industries = Array.isArray(merged.industries)
+    ? merged.industries.filter((v): v is string => typeof v === "string" && v.trim().length > 0)
+    : [];
+
+  const linkedinFromUrls =
+    urls.find((u) => u.toLowerCase().includes("linkedin.com")) ?? "";
+  const websiteFromUrls =
+    urls.find((u) => !u.toLowerCase().includes("linkedin.com")) ?? "";
+
+  const form: StructuredEditForm = {
+    firstName: typeof merged.firstName === "string" ? merged.firstName : "",
+    lastName: typeof merged.lastName === "string" ? merged.lastName : "",
+    fullName: typeof merged.fullName === "string" ? merged.fullName : "",
+    email:
+      emails[0] ??
+      (typeof merged.email === "string" ? merged.email : ""),
+    jobTitle: typeof merged.jobTitle === "string" ? merged.jobTitle : "",
+    linkedinUrl:
+      linkedinFromUrls ||
+      (typeof merged.linkedinUrl === "string" ? merged.linkedinUrl : ""),
+    description:
+      typeof merged.description === "string" ? merged.description : "",
+    companyName:
+      typeof merged.name === "string"
+        ? merged.name
+        : typeof merged.companyName === "string"
+          ? merged.companyName
+          : "",
+    companyUrl:
+      websiteFromUrls ||
+      (typeof merged.domain === "string" && merged.domain.trim()
+        ? merged.domain.trim()
+        : ""),
+    companyIndustries: industries.join(", "),
+  };
+
+  return {
+    form,
+    liveUrls: extractLiveUrls(sourceRecord ?? merged),
+  };
 }
 
 export function ReviewsClient({
@@ -118,23 +361,39 @@ export function ReviewsClient({
   const [targetFilter, setTargetFilter] = useState<"all" | "folk" | "tracker">("all");
   const [busyId, setBusyId] = useState<string | null>(null);
   const [reconciling, setReconciling] = useState(false);
+  const [bulkAcceptProgress, setBulkAcceptProgress] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [recheckById, setRecheckById] = useState<Record<string, RecheckState>>({});
   const [duplicateMatchesById, setDuplicateMatchesById] = useState<
     Record<string, DuplicateFolkMatchOption[]>
   >({});
+
+  // Structured / JSON edit state
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [editMode, setEditMode] = useState<"proposal" | "fix_in_folk">("proposal");
   const [editSummary, setEditSummary] = useState("");
   const [editChangesText, setEditChangesText] = useState("");
+  const [editForm, setEditForm] = useState<StructuredEditForm>(EMPTY_STRUCTURED_FORM);
+  const [editInitialForm, setEditInitialForm] =
+    useState<StructuredEditForm>(EMPTY_STRUCTURED_FORM);
+  const [editLiveUrls, setEditLiveUrls] = useState<string[]>([]);
+  const [showRawJsonEditor, setShowRawJsonEditor] = useState(false);
+
   const [reviewNotes, setReviewNotes] = useState<Record<string, string>>({});
 
-  // Pick existing Folk record state
+  // Pick existing / replacement Folk record state
   const [linkingProposalId, setLinkingProposalId] = useState<string | null>(null);
+  const [linkingMode, setLinkingMode] = useState<
+    "create_duplicate" | "broken_person" | "broken_company"
+  >("create_duplicate");
   const [folkSearchQuery, setFolkSearchQuery] = useState("");
   const [folkSearchLoading, setFolkSearchLoading] = useState(false);
   const [folkSearchResults, setFolkSearchResults] = useState<
     ExistingFolkPersonOption[]
+  >([]);
+  const [folkCompanyResults, setFolkCompanyResults] = useState<
+    ExistingFolkCompanyOption[]
   >([]);
 
   // Create new Folk person / proposal modal
@@ -171,12 +430,15 @@ export function ReviewsClient({
       p.folkRecordId,
       p.sourceNote,
       JSON.stringify(p.proposedChangesJson),
+      JSON.stringify(p.baseSnapshotJson),
     ]
       .filter(Boolean)
       .join(" ")
       .toLowerCase();
     return hay.includes(qLower);
   });
+
+  const visibleFolkDrift = visibleProposals.filter(isFolkDriftProposal);
 
   function updateProposalInList(updated: SerializedProposal) {
     setProposals((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
@@ -213,7 +475,9 @@ export function ReviewsClient({
     }
   }
 
-  async function handleRecheck(proposalId: string) {
+  async function handleRecheck(
+    proposalId: string,
+  ): Promise<RecheckState | null> {
     setError(null);
     setBusyId(proposalId);
     try {
@@ -223,15 +487,17 @@ export function ReviewsClient({
       const data = await res.json();
       if (!res.ok) {
         setError(data.error ?? "Failed to fetch live Folk record");
-        return;
+        return null;
       }
+      const nextState: RecheckState = {
+        liveRecord: data.liveRecord,
+        notFoundInFolk: Boolean(data.notFoundInFolk),
+        conflicts: data.conflicts ?? [],
+        note: data.note,
+      };
       setRecheckById((prev) => ({
         ...prev,
-        [proposalId]: {
-          liveRecord: data.liveRecord,
-          conflicts: data.conflicts ?? [],
-          note: data.note,
-        },
+        [proposalId]: nextState,
       }));
       if (Array.isArray(data.duplicateMatches)) {
         setDuplicateMatchesById((prev) => ({
@@ -239,8 +505,10 @@ export function ReviewsClient({
           [proposalId]: data.duplicateMatches,
         }));
       }
+      return nextState;
     } catch {
       setError("Network error checking live Folk record");
+      return null;
     } finally {
       setBusyId(null);
     }
@@ -254,13 +522,17 @@ export function ReviewsClient({
       | "approve_and_apply"
       | "apply"
       | "resolve_conflict_apply"
-      | "accept_live_folk_to_tracker",
+      | "accept_live_folk_to_tracker"
+      | "fix_in_folk"
+      | "mark_resolved"
+      | "unlink_broken_folk_link",
     extra?: {
       resolvedChangesJson?: Record<string, unknown>;
       refreshedBaseSnapshotJson?: Record<string, unknown>;
       allowDuplicateCreate?: boolean;
+      folkPatch?: Record<string, unknown>;
     },
-  ) {
+  ): Promise<boolean> {
     setError(null);
     setNotice(null);
     setBusyId(proposal.id);
@@ -295,11 +567,27 @@ export function ReviewsClient({
         } else {
           setError(data.error ?? "Failed to process proposal action");
         }
-        return;
+        return false;
       }
       if (data.createdFolkId) {
         setNotice(
           `Created Folk record (${data.createdFolkId}) and synced link to Tracker.`,
+        );
+      } else if (decision === "fix_in_folk") {
+        setNotice("Updated contact in Folk CRM and synced to Tracker.");
+      } else if (decision === "mark_resolved") {
+        setNotice("Marked data issue as resolved.");
+      } else if (decision === "unlink_broken_folk_link") {
+        setNotice("Broken Folk link ignored and marked unlinked.");
+      } else if (decision === "accept_live_folk_to_tracker") {
+        setNotice("Updated Tracker with live Folk values.");
+      } else if (decision === "reject") {
+        setNotice(
+          isFolkDriftProposal(proposal)
+            ? "Kept existing Tracker value and dismissed conflict."
+            : isBreakfastStatusChangeProposal(proposal) && proposal.status === "conflict"
+              ? "Kept current breakfast invite status."
+              : "Item dismissed.",
         );
       } else if (data.trackerEffect?.carryForward) {
         const cf = data.trackerEffect.carryForward as {
@@ -319,38 +607,268 @@ export function ReviewsClient({
         if (removedQueued.length > 0) parts.push(`Cleared queued carry-forward for: ${removedQueued.join(", ")}.`);
         setNotice(parts.join(" "));
       } else {
-        setNotice(`Proposal updated (${data.proposal?.status ?? decision}).`);
+        setNotice("Done.");
       }
       router.refresh();
+      return true;
     } catch {
       setError("Network error updating proposal");
+      return false;
     } finally {
       setBusyId(null);
     }
   }
 
-  function startEdit(proposal: SerializedProposal) {
+  async function handleAcceptAllLiveFolk() {
+    if (visibleFolkDrift.length === 0) return;
+    setError(null);
+    setNotice(null);
+    let appliedCount = 0;
+    const total = visibleFolkDrift.length;
+
+    for (let i = 0; i < total; i += 1) {
+      const target = visibleFolkDrift[i];
+      setBulkAcceptProgress(`Applying ${i + 1}/${total}...`);
+      setBusyId(target.id);
+      try {
+        const res = await fetch(`/api/proposals/${target.id}/review`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            decision: "accept_live_folk_to_tracker",
+            expectedPayloadHash: target.payloadHash,
+            reviewNote: reviewNotes[target.id] || null,
+          }),
+        });
+        const data = await res.json();
+        if (data.proposal) {
+          updateProposalInList(data.proposal);
+        }
+        if (!res.ok) {
+          setError(
+            data.error ??
+              `Stopped after ${appliedCount} of ${total}: failed on ${target.summary}`,
+          );
+          break;
+        }
+        appliedCount += 1;
+      } catch {
+        setError(`Network error after applying ${appliedCount} of ${total}.`);
+        break;
+      }
+    }
+
+    setBusyId(null);
+    setBulkAcceptProgress(null);
+    if (appliedCount > 0) {
+      setNotice(
+        `Updated Tracker from live Folk for ${appliedCount} of ${total} conflict(s).`,
+      );
+      router.refresh();
+    }
+  }
+
+  async function startEdit(
+    proposal: SerializedProposal,
+    mode: "proposal" | "fix_in_folk" = "proposal",
+  ) {
     setLinkingProposalId(null);
+    setError(null);
+
+    let liveRec = recheckById[proposal.id]?.liveRecord ?? null;
+    if (
+      mode === "fix_in_folk" &&
+      proposal.folkRecordId &&
+      !recheckById[proposal.id]
+    ) {
+      const checked = await handleRecheck(proposal.id);
+      if (checked?.notFoundInFolk) {
+        return;
+      }
+      liveRec = checked?.liveRecord ?? null;
+    }
+
+    const { form, liveUrls } = extractStructuredFormFromRecord(
+      proposal,
+      liveRec,
+      mode,
+    );
+    setEditMode(mode);
     setEditingId(proposal.id);
     setEditSummary(proposal.summary);
     setEditChangesText(JSON.stringify(proposal.proposedChangesJson, null, 2));
+    setEditForm(form);
+    setEditInitialForm(form);
+    setEditLiveUrls(liveUrls);
+    setShowRawJsonEditor(proposal.targetSystem !== "folk" && mode === "proposal");
   }
 
-  async function searchExistingFolk(queryText: string) {
+  function buildFolkChangesFromForm(
+    p: SerializedProposal,
+    mode: "proposal" | "fix_in_folk",
+  ): Record<string, unknown> {
+    if (mode === "fix_in_folk") {
+      const patch: Record<string, unknown> = {};
+      if (p.entityType === "person") {
+        if (editForm.firstName.trim() !== editInitialForm.firstName.trim()) {
+          patch.firstName = editForm.firstName.trim() || null;
+        }
+        if (editForm.lastName.trim() !== editInitialForm.lastName.trim()) {
+          patch.lastName = editForm.lastName.trim() || null;
+        }
+        if (editForm.email.trim() !== editInitialForm.email.trim()) {
+          patch.emails = editForm.email.trim() ? [editForm.email.trim()] : [];
+        }
+        if (editForm.jobTitle.trim() !== editInitialForm.jobTitle.trim()) {
+          patch.jobTitle = editForm.jobTitle.trim() || null;
+        }
+        if (editForm.linkedinUrl.trim() !== editInitialForm.linkedinUrl.trim()) {
+          const nonLinkedin = editLiveUrls.filter(
+            (u) => !u.toLowerCase().includes("linkedin.com"),
+          );
+          patch.urls = editForm.linkedinUrl.trim()
+            ? [editForm.linkedinUrl.trim(), ...nonLinkedin]
+            : nonLinkedin;
+        }
+        if (editForm.description.trim() !== editInitialForm.description.trim()) {
+          patch.description = editForm.description.trim() || null;
+        }
+      } else if (p.entityType === "company") {
+        if (editForm.companyName.trim() !== editInitialForm.companyName.trim()) {
+          patch.name = editForm.companyName.trim();
+        }
+        if (editForm.companyUrl.trim() !== editInitialForm.companyUrl.trim()) {
+          const linkedinOnly = editLiveUrls.filter((u) =>
+            u.toLowerCase().includes("linkedin.com"),
+          );
+          const rawUrl = editForm.companyUrl.trim();
+          const normalizedUrl =
+            rawUrl && !/^https?:\/\//i.test(rawUrl) ? `https://${rawUrl}` : rawUrl;
+          patch.urls = normalizedUrl
+            ? [normalizedUrl, ...linkedinOnly]
+            : linkedinOnly;
+        }
+        if (
+          editForm.companyIndustries.trim() !==
+          editInitialForm.companyIndustries.trim()
+        ) {
+          patch.industries = editForm.companyIndustries
+            .split(",")
+            .map((s) => s.trim())
+            .filter(Boolean);
+        }
+        if (editForm.description.trim() !== editInitialForm.description.trim()) {
+          patch.description = editForm.description.trim() || null;
+        }
+      }
+      return patch;
+    }
+
+    // Proposal edit / conflict resolution (preserve internal _ keys)
+    const next: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(p.proposedChangesJson ?? {})) {
+      if (k.startsWith("_")) {
+        next[k] = v;
+      }
+    }
+
+    if (p.entityType === "person") {
+      if (isCreatePersonProposal(p)) {
+        if (editForm.fullName.trim()) next.fullName = editForm.fullName.trim();
+        if (editForm.firstName.trim()) next.firstName = editForm.firstName.trim();
+        if (editForm.lastName.trim()) next.lastName = editForm.lastName.trim();
+        if (Array.isArray(p.proposedChangesJson.companies)) {
+          next.companies = p.proposedChangesJson.companies;
+        }
+        if (Array.isArray(p.proposedChangesJson.groups)) {
+          next.groups = p.proposedChangesJson.groups;
+        }
+      } else {
+        if (editForm.firstName.trim() || "firstName" in p.proposedChangesJson) {
+          next.firstName = editForm.firstName.trim() || null;
+        }
+        if (editForm.lastName.trim() || "lastName" in p.proposedChangesJson) {
+          next.lastName = editForm.lastName.trim() || null;
+        }
+      }
+
+      if (editForm.email.trim() || "emails" in p.proposedChangesJson) {
+        next.emails = editForm.email.trim() ? [editForm.email.trim()] : [];
+      }
+      if (editForm.jobTitle.trim() || "jobTitle" in p.proposedChangesJson) {
+        next.jobTitle = editForm.jobTitle.trim() || null;
+      }
+      if (editForm.linkedinUrl.trim() || "urls" in p.proposedChangesJson) {
+        const nonLinkedin = editLiveUrls.filter(
+          (u) => !u.toLowerCase().includes("linkedin.com"),
+        );
+        next.urls = editForm.linkedinUrl.trim()
+          ? [editForm.linkedinUrl.trim(), ...nonLinkedin]
+          : nonLinkedin;
+      }
+      if (editForm.description.trim() || "description" in p.proposedChangesJson) {
+        next.description = editForm.description.trim() || null;
+      }
+    } else if (p.entityType === "company") {
+      if (editForm.companyName.trim()) next.name = editForm.companyName.trim();
+      if (editForm.companyUrl.trim() || "urls" in p.proposedChangesJson) {
+        const linkedinOnly = editLiveUrls.filter((u) =>
+          u.toLowerCase().includes("linkedin.com"),
+        );
+        const rawUrl = editForm.companyUrl.trim();
+        const normalizedUrl =
+          rawUrl && !/^https?:\/\//i.test(rawUrl) ? `https://${rawUrl}` : rawUrl;
+        next.urls = normalizedUrl
+          ? [normalizedUrl, ...linkedinOnly]
+          : linkedinOnly;
+      }
+      if (
+        editForm.companyIndustries.trim() ||
+        "industries" in p.proposedChangesJson
+      ) {
+        next.industries = editForm.companyIndustries
+          .split(",")
+          .map((s) => s.trim())
+          .filter(Boolean);
+      }
+      if (editForm.description.trim() || "description" in p.proposedChangesJson) {
+        next.description = editForm.description.trim() || null;
+      }
+    }
+
+    return next;
+  }
+
+  async function searchExistingFolk(
+    queryText: string,
+    mode: "create_duplicate" | "broken_person" | "broken_company" = linkingMode,
+  ) {
     setError(null);
     setFolkSearchLoading(true);
     try {
-      const res = await fetch(
-        `/api/folk/people?q=${encodeURIComponent(queryText.trim())}`,
-      );
-      const data = await res.json();
-      if (!res.ok) {
-        setError(data.error ?? "Failed to search Folk contacts");
-        return;
+      if (mode === "broken_company") {
+        const res = await fetch(
+          `/api/folk/companies?q=${encodeURIComponent(queryText.trim())}`,
+        );
+        const data = await res.json();
+        if (!res.ok) {
+          setError(data.error ?? "Failed to search Folk companies");
+          return;
+        }
+        setFolkCompanyResults(data.companies ?? []);
+      } else {
+        const res = await fetch(
+          `/api/folk/people?q=${encodeURIComponent(queryText.trim())}`,
+        );
+        const data = await res.json();
+        if (!res.ok) {
+          setError(data.error ?? "Failed to search Folk contacts");
+          return;
+        }
+        setFolkSearchResults(data.people ?? []);
       }
-      setFolkSearchResults(data.people ?? []);
     } catch {
-      setError("Network error searching Folk contacts");
+      setError("Network error searching Folk CRM");
     } finally {
       setFolkSearchLoading(false);
     }
@@ -362,22 +880,43 @@ export function ReviewsClient({
       return;
     }
     setEditingId(null);
+    const broken = isBrokenFolkLinkProposal(proposal);
+    const nextMode: "create_duplicate" | "broken_person" | "broken_company" = broken
+      ? proposal.entityType === "company"
+        ? "broken_company"
+        : "broken_person"
+      : "create_duplicate";
+
     setLinkingProposalId(proposal.id);
-    const rawName =
-      typeof proposal.proposedChangesJson.fullName === "string"
-        ? proposal.proposedChangesJson.fullName.trim()
-        : "";
-    const tokens = rawName.split(/\s+/).filter(Boolean);
-    const defaultQuery =
-      tokens.length >= 2 ? tokens[tokens.length - 1] : rawName;
+    setLinkingMode(nextMode);
+
+    let defaultQuery = "";
+    if (nextMode === "broken_company") {
+      defaultQuery =
+        typeof proposal.baseSnapshotJson.name === "string"
+          ? proposal.baseSnapshotJson.name.trim()
+          : "";
+    } else {
+      const rawName =
+        typeof proposal.proposedChangesJson.fullName === "string"
+          ? proposal.proposedChangesJson.fullName.trim()
+          : typeof proposal.baseSnapshotJson.fullName === "string"
+            ? proposal.baseSnapshotJson.fullName.trim()
+            : "";
+      const tokens = rawName.split(/\s+/).filter(Boolean);
+      defaultQuery = tokens.length >= 2 ? tokens[tokens.length - 1] : rawName;
+    }
+
     setFolkSearchQuery(defaultQuery);
     setFolkSearchResults([]);
-    await searchExistingFolk(defaultQuery);
+    setFolkCompanyResults([]);
+    await searchExistingFolk(defaultQuery, nextMode);
   }
 
   async function handleLinkExistingFolk(
     proposal: SerializedProposal,
     person: ExistingFolkPersonOption,
+    decision: "link_existing_folk_person" | "relink_broken_folk_link" = "link_existing_folk_person",
   ) {
     setError(null);
     setNotice(null);
@@ -387,7 +926,7 @@ export function ReviewsClient({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          decision: "link_existing_folk_person",
+          decision,
           expectedPayloadHash: proposal.payloadHash,
           reviewNote: reviewNotes[proposal.id] || null,
           existingFolkPerson: person,
@@ -409,7 +948,9 @@ export function ReviewsClient({
         return next;
       });
       setNotice(
-        `Linked to existing Folk contact ${person.fullName} (and added to target breakfast if attached).`,
+        decision === "relink_broken_folk_link"
+          ? `Relinked broken record to Folk contact ${person.fullName}.`
+          : `Linked to existing Folk contact ${person.fullName} (and added to target breakfast if attached).`,
       );
       router.refresh();
     } catch {
@@ -419,12 +960,70 @@ export function ReviewsClient({
     }
   }
 
-  async function handleSaveEdit(proposalId: string) {
+  async function handleRelinkBrokenCompany(
+    proposal: SerializedProposal,
+    company: ExistingFolkCompanyOption,
+  ) {
     setError(null);
-    setBusyId(proposalId);
+    setNotice(null);
+    setBusyId(proposal.id);
     try {
-      const parsedChanges = JSON.parse(editChangesText) as Record<string, unknown>;
-      const res = await fetch(`/api/proposals/${proposalId}`, {
+      const res = await fetch(`/api/proposals/${proposal.id}/review`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          decision: "relink_broken_folk_link",
+          expectedPayloadHash: proposal.payloadHash,
+          reviewNote: reviewNotes[proposal.id] || null,
+          existingFolkCompany: {
+            folkCompanyId: company.folkCompanyId,
+            name: company.name,
+            domain: company.domain,
+          },
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setError(data.error ?? "Failed to relink Folk company");
+        return;
+      }
+      if (data.proposal) {
+        updateProposalInList(data.proposal);
+      }
+      setLinkingProposalId(null);
+      setNotice(`Relinked broken company to ${company.name} in Folk.`);
+      router.refresh();
+    } catch {
+      setError("Network error relinking Folk company");
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function handleSaveEdit(proposal: SerializedProposal) {
+    setError(null);
+    setBusyId(proposal.id);
+    try {
+      const parsedChanges = showRawJsonEditor
+        ? (JSON.parse(editChangesText) as Record<string, unknown>)
+        : buildFolkChangesFromForm(proposal, editMode);
+
+      if (editMode === "fix_in_folk") {
+        if (Object.keys(parsedChanges).length === 0) {
+          setError("Change at least one field before saving to Folk.");
+          setBusyId(null);
+          return;
+        }
+        const ok = await handleDecision(proposal, "fix_in_folk", {
+          folkPatch: parsedChanges,
+        });
+        if (ok) {
+          setEditingId(null);
+        }
+        return;
+      }
+
+      const res = await fetch(`/api/proposals/${proposal.id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -439,7 +1038,7 @@ export function ReviewsClient({
       }
       updateProposalInList(data.proposal);
       setEditingId(null);
-      setNotice("Proposal updated; approval status reset to pending_review if changed.");
+      setNotice("Saved changes.");
       router.refresh();
     } catch (err) {
       setError(
@@ -633,28 +1232,47 @@ export function ReviewsClient({
         </div>
       )}
 
-      <div className="flex flex-wrap gap-2">
-        {(
-          [
-            ["pending_review", "Pending Proposals"],
-            ["conflict", "Data Conflicts"],
-            ["approved", "Approved (Ready to Apply)"],
-            ["history", "History"],
-          ] as Array<[FilterTab, string]>
-        ).map(([key, label]) => (
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap gap-2">
+          {(
+            [
+              ["pending_review", "Pending Review"],
+              ["conflict", "Data Conflicts"],
+              ...(counts.approved > 0 || tab === "approved"
+                ? ([["approved", "Approved (Ready to Apply)"]] as Array<
+                    [FilterTab, string]
+                  >)
+                : []),
+              ["history", "History"],
+            ] as Array<[FilterTab, string]>
+          ).map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              onClick={() => setTab(key)}
+              className={`rounded-full px-3.5 py-1.5 text-xs font-medium border transition-colors ${
+                tab === key
+                  ? "border-accent bg-accent/15 text-accent"
+                  : "border-border bg-surface text-muted hover:text-foreground"
+              }`}
+            >
+              {label} ({counts[key]})
+            </button>
+          ))}
+        </div>
+
+        {tab === "conflict" && visibleFolkDrift.length >= 2 && (
           <button
-            key={key}
             type="button"
-            onClick={() => setTab(key)}
-            className={`rounded-full px-3.5 py-1.5 text-xs font-medium border transition-colors ${
-              tab === key
-                ? "border-accent bg-accent/15 text-accent"
-                : "border-border bg-surface text-muted hover:text-foreground"
-            }`}
+            disabled={bulkAcceptProgress !== null || busyId !== null}
+            onClick={handleAcceptAllLiveFolk}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-3.5 py-1.5 text-xs font-semibold text-accent-foreground hover:opacity-90 disabled:opacity-40"
           >
-            {label} ({counts[key]})
+            <CheckCircle2 className="h-3.5 w-3.5" />
+            {bulkAcceptProgress ??
+              `Accept All Live Folk Changes (${visibleFolkDrift.length})`}
           </button>
-        ))}
+        )}
       </div>
 
       <div className="flex flex-col sm:flex-row gap-2 text-xs">
@@ -664,7 +1282,7 @@ export function ReviewsClient({
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search proposals by name, company, field, or summary..."
+            placeholder="Search by name, company, field, or note..."
             className="w-full rounded-lg border border-border bg-surface-elevated pl-8 pr-3 py-1.5"
           />
         </div>
@@ -676,9 +1294,9 @@ export function ReviewsClient({
           }
           className="rounded-lg border border-border bg-surface-elevated px-3 py-1.5"
         >
-          <option value="all">All Targets</option>
+          <option value="all">All Categories</option>
           <option value="folk">Folk Updates &amp; New Contacts</option>
-          <option value="tracker">Tracker Updates &amp; Conflicts</option>
+          <option value="tracker">Data Issues, Drift &amp; Breakfast Status</option>
         </select>
       </div>
 
@@ -692,6 +1310,17 @@ export function ReviewsClient({
             const recheck = recheckById[p.id];
             const duplicateMatches = duplicateMatchesById[p.id] ?? [];
             const isEditing = editingId === p.id;
+            const isDataIssue = isDataIssueProposal(p);
+            const isBrokenLink = isBrokenFolkLinkProposal(p);
+            const isCreatePerson = isCreatePersonProposal(p);
+            const isBreakfastStatusChange = isBreakfastStatusChangeProposal(p);
+            const isFolkDrift = isFolkDriftProposal(p);
+            const categoryMeta = getProposalCategoryMeta(p);
+            const historyMeta = getHistoryStatusMeta(p.status);
+            const canAct = ["pending_review", "conflict", "approved"].includes(
+              p.status,
+            );
+
             const displayFields = Array.from(
               new Set([
                 ...Object.keys(p.baseSnapshotJson ?? {}),
@@ -699,15 +1328,28 @@ export function ReviewsClient({
               ]),
             ).filter((k) => !k.startsWith("_"));
 
-            const isCreatePerson =
-              p.targetSystem === "folk" &&
-              p.entityType === "person" &&
-              !p.folkRecordId &&
-              (p.entityId.startsWith("new:") ||
-                p.proposedChangesJson._operation === "create_person");
-            const isBreakfastStatusChange =
-              p.targetSystem === "tracker" &&
-              p.proposedChangesJson._operation === "update_breakfast_invitation_status";
+            const warningSourceMeta = [
+              typeof p.proposedChangesJson.sourceTab === "string"
+                ? p.proposedChangesJson.sourceTab
+                : null,
+              typeof p.proposedChangesJson.companyName === "string"
+                ? p.proposedChangesJson.companyName
+                : null,
+            ].filter(Boolean);
+
+            const warningText =
+              typeof p.proposedChangesJson.warningOrGap === "string"
+                ? p.proposedChangesJson.warningOrGap
+                : null;
+
+            const livePersonCompany =
+              recheck?.liveRecord &&
+              Array.isArray(recheck.liveRecord.companies) &&
+              recheck.liveRecord.companies[0] &&
+              typeof recheck.liveRecord.companies[0] === "object"
+                ? (recheck.liveRecord.companies[0] as { name?: string }).name ??
+                  null
+                : null;
 
             return (
               <div
@@ -718,36 +1360,22 @@ export function ReviewsClient({
                   <div className="space-y-1">
                     <div className="flex flex-wrap items-center gap-2">
                       <span
-                        className={`rounded-full px-2.5 py-0.5 text-[11px] font-mono border ${
-                          p.status === "conflict"
-                            ? "border-danger/40 bg-danger/10 text-danger"
-                            : p.status === "pending_review"
-                              ? "border-warning/40 bg-warning/10 text-warning"
-                              : p.status === "approved"
-                                ? "border-accent/40 bg-accent/15 text-accent"
-                                : p.status === "applied"
-                                  ? "border-success/40 bg-success/10 text-success"
-                                  : "border-border bg-surface-elevated text-muted"
-                        }`}
+                        className={`rounded-full px-2.5 py-0.5 text-[11px] font-medium border ${categoryMeta.className}`}
                       >
-                        {p.status}
+                        {categoryMeta.label}
                       </span>
-                      <span className="rounded-md border border-border bg-surface-elevated px-2 py-0.5 text-[11px] font-mono text-muted">
-                        {p.targetSystem} · {p.entityType}
-                      </span>
-                      {isCreatePerson && (
-                        <span className="rounded-md border border-accent/30 bg-accent/10 px-2 py-0.5 text-[11px] text-accent">
-                          New Folk Contact
+                      {tab === "history" && (
+                        <span
+                          className={`rounded-full px-2.5 py-0.5 text-[11px] font-medium border ${historyMeta.className}`}
+                        >
+                          {historyMeta.label}
                         </span>
                       )}
-                      {isBreakfastStatusChange && (
-                        <span className="rounded-md border border-accent/30 bg-accent/10 px-2 py-0.5 text-[11px] text-accent">
-                          Breakfast Status Change
+                      {warningSourceMeta.length > 0 && (
+                        <span className="text-[11px] text-muted">
+                          {warningSourceMeta.join(" · ")}
                         </span>
                       )}
-                      <span className="rounded-md border border-border bg-surface-elevated px-2 py-0.5 text-[11px] text-muted">
-                        {p.factType}
-                      </span>
                     </div>
 
                     <h2 className="text-base font-semibold text-foreground">
@@ -757,7 +1385,7 @@ export function ReviewsClient({
                     <div className="flex flex-wrap items-center gap-3 text-xs text-muted">
                       {p.evidenceDate && (
                         <span>
-                          Evidence:{" "}
+                          Flagged:{" "}
                           {new Date(p.evidenceDate).toLocaleDateString("en-GB")}
                         </span>
                       )}
@@ -766,8 +1394,9 @@ export function ReviewsClient({
                           Technical details
                         </summary>
                         <span className="ml-2 font-mono">
-                          Record: {p.folkRecordId ?? p.entityId} · Hash:{" "}
-                          {p.payloadHash.slice(0, 12)}
+                          Status: {p.status} · {p.targetSystem}/{p.entityType} (
+                          {p.factType}) · Record: {p.folkRecordId ?? p.entityId}{" "}
+                          · Hash: {p.payloadHash.slice(0, 12)}
                         </span>
                       </details>
                     </div>
@@ -785,9 +1414,11 @@ export function ReviewsClient({
                   )}
                 </div>
 
-                {p.sourceNote && (
-                  <p className="text-xs text-muted bg-surface-elevated rounded-lg px-3 py-2 border border-border">
-                    {p.sourceNote}
+                {(p.sourceNote || warningText) && (
+                  <p className="text-xs text-foreground/90 bg-surface-elevated rounded-lg px-3 py-2 border border-border">
+                    {warningText && !p.sourceNote?.includes(warningText)
+                      ? warningText
+                      : p.sourceNote ?? warningText}
                   </p>
                 )}
 
@@ -799,52 +1430,266 @@ export function ReviewsClient({
                 )}
 
                 {isEditing ? (
-                  <div className="space-y-3 rounded-lg border border-border bg-surface-elevated p-4">
-                    <div className="space-y-1">
-                      <label className="text-xs text-muted block">Summary</label>
-                      <input
-                        type="text"
-                        value={editSummary}
-                        onChange={(e) => setEditSummary(e.target.value)}
-                        className="w-full rounded-lg border border-border bg-surface px-3 py-1.5 text-xs text-foreground"
-                      />
+                  <div className="space-y-3 rounded-lg border border-accent/40 bg-surface-elevated p-4">
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-xs font-semibold text-foreground">
+                        {editMode === "fix_in_folk"
+                          ? `Update ${p.entityType === "company" ? "Company" : "Contact"} Directly in Folk CRM`
+                          : p.status === "conflict"
+                            ? "Resolve Values Before Applying"
+                            : "Edit Proposed Changes"}
+                      </p>
+                      {(p.targetSystem === "folk" || editMode === "fix_in_folk") && (
+                        <button
+                          type="button"
+                          onClick={() => setShowRawJsonEditor((prev) => !prev)}
+                          className="text-[11px] text-muted hover:text-foreground underline"
+                        >
+                          {showRawJsonEditor ? "Use Simple Form" : "Advanced: Edit raw JSON"}
+                        </button>
+                      )}
                     </div>
-                    <div className="space-y-1">
-                      <label className="text-xs text-muted block">
-                        {p.status === "conflict"
-                          ? "Resolved Values (JSON)"
-                          : "Proposed Changes (JSON)"}
-                      </label>
-                      <textarea
-                        rows={5}
-                        value={editChangesText}
-                        onChange={(e) => setEditChangesText(e.target.value)}
-                        className="w-full rounded-lg border border-border bg-surface px-3 py-2 text-xs font-mono text-foreground"
-                      />
-                    </div>
+
+                    {editMode === "proposal" && (
+                      <div className="space-y-1">
+                        <label className="text-xs text-muted block">Summary</label>
+                        <input
+                          type="text"
+                          value={editSummary}
+                          onChange={(e) => setEditSummary(e.target.value)}
+                          className="w-full rounded-lg border border-border bg-surface px-3 py-1.5 text-xs text-foreground"
+                        />
+                      </div>
+                    )}
+
+                    {showRawJsonEditor ? (
+                      <div className="space-y-1">
+                        <label className="text-xs text-muted block">
+                          {p.status === "conflict"
+                            ? "Resolved Values (JSON)"
+                            : "Proposed Changes (JSON)"}
+                        </label>
+                        <textarea
+                          rows={5}
+                          value={editChangesText}
+                          onChange={(e) => setEditChangesText(e.target.value)}
+                          className="w-full rounded-lg border border-border bg-surface px-3 py-2 text-xs font-mono text-foreground"
+                        />
+                      </div>
+                    ) : p.entityType === "company" ? (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div className="space-y-1">
+                          <label className="text-xs text-muted block">Company Name</label>
+                          <input
+                            type="text"
+                            value={editForm.companyName}
+                            onChange={(e) =>
+                              setEditForm((prev) => ({
+                                ...prev,
+                                companyName: e.target.value,
+                              }))
+                            }
+                            className="w-full rounded-lg border border-border bg-surface px-3 py-1.5 text-xs text-foreground"
+                          />
+                        </div>
+                        <div className="space-y-1">
+                          <label className="text-xs text-muted block">Website URL</label>
+                          <input
+                            type="text"
+                            value={editForm.companyUrl}
+                            onChange={(e) =>
+                              setEditForm((prev) => ({
+                                ...prev,
+                                companyUrl: e.target.value,
+                              }))
+                            }
+                            placeholder="https://example.com"
+                            className="w-full rounded-lg border border-border bg-surface px-3 py-1.5 text-xs text-foreground"
+                          />
+                        </div>
+                        <div className="space-y-1 sm:col-span-2">
+                          <label className="text-xs text-muted block">
+                            Industries (comma-separated)
+                          </label>
+                          <input
+                            type="text"
+                            value={editForm.companyIndustries}
+                            onChange={(e) =>
+                              setEditForm((prev) => ({
+                                ...prev,
+                                companyIndustries: e.target.value,
+                              }))
+                            }
+                            className="w-full rounded-lg border border-border bg-surface px-3 py-1.5 text-xs text-foreground"
+                          />
+                        </div>
+                        <div className="space-y-1 sm:col-span-2">
+                          <label className="text-xs text-muted block">
+                            Notes / Description
+                          </label>
+                          <textarea
+                            rows={2}
+                            value={editForm.description}
+                            onChange={(e) =>
+                              setEditForm((prev) => ({
+                                ...prev,
+                                description: e.target.value,
+                              }))
+                            }
+                            className="w-full rounded-lg border border-border bg-surface px-3 py-1.5 text-xs text-foreground"
+                          />
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        {isCreatePerson && editMode === "proposal" ? (
+                          <div className="space-y-1 sm:col-span-2">
+                            <label className="text-xs text-muted block">Full Name</label>
+                            <input
+                              type="text"
+                              value={editForm.fullName}
+                              onChange={(e) =>
+                                setEditForm((prev) => ({
+                                  ...prev,
+                                  fullName: e.target.value,
+                                }))
+                              }
+                              className="w-full rounded-lg border border-border bg-surface px-3 py-1.5 text-xs text-foreground"
+                            />
+                          </div>
+                        ) : (
+                          <>
+                            <div className="space-y-1">
+                              <label className="text-xs text-muted block">First Name</label>
+                              <input
+                                type="text"
+                                value={editForm.firstName}
+                                onChange={(e) =>
+                                  setEditForm((prev) => ({
+                                    ...prev,
+                                    firstName: e.target.value,
+                                  }))
+                                }
+                                className="w-full rounded-lg border border-border bg-surface px-3 py-1.5 text-xs text-foreground"
+                              />
+                            </div>
+                            <div className="space-y-1">
+                              <label className="text-xs text-muted block">Last Name</label>
+                              <input
+                                type="text"
+                                value={editForm.lastName}
+                                onChange={(e) =>
+                                  setEditForm((prev) => ({
+                                    ...prev,
+                                    lastName: e.target.value,
+                                  }))
+                                }
+                                className="w-full rounded-lg border border-border bg-surface px-3 py-1.5 text-xs text-foreground"
+                              />
+                            </div>
+                          </>
+                        )}
+                        <div className="space-y-1">
+                          <label className="text-xs text-muted block">Email</label>
+                          <input
+                            type="email"
+                            value={editForm.email}
+                            onChange={(e) =>
+                              setEditForm((prev) => ({
+                                ...prev,
+                                email: e.target.value,
+                              }))
+                            }
+                            placeholder="name@company.com"
+                            className="w-full rounded-lg border border-border bg-surface px-3 py-1.5 text-xs text-foreground"
+                          />
+                        </div>
+                        <div className="space-y-1">
+                          <label className="text-xs text-muted block">Job Title</label>
+                          <input
+                            type="text"
+                            value={editForm.jobTitle}
+                            onChange={(e) =>
+                              setEditForm((prev) => ({
+                                ...prev,
+                                jobTitle: e.target.value,
+                              }))
+                            }
+                            className="w-full rounded-lg border border-border bg-surface px-3 py-1.5 text-xs text-foreground"
+                          />
+                        </div>
+                        <div className="space-y-1 sm:col-span-2">
+                          <label className="text-xs text-muted block">LinkedIn URL</label>
+                          <input
+                            type="url"
+                            value={editForm.linkedinUrl}
+                            onChange={(e) =>
+                              setEditForm((prev) => ({
+                                ...prev,
+                                linkedinUrl: e.target.value,
+                              }))
+                            }
+                            placeholder="https://www.linkedin.com/in/..."
+                            className="w-full rounded-lg border border-border bg-surface px-3 py-1.5 text-xs text-foreground"
+                          />
+                        </div>
+                        <div className="space-y-1 sm:col-span-2">
+                          <label className="text-xs text-muted block">
+                            Notes / Description
+                          </label>
+                          <textarea
+                            rows={2}
+                            value={editForm.description}
+                            onChange={(e) =>
+                              setEditForm((prev) => ({
+                                ...prev,
+                                description: e.target.value,
+                              }))
+                            }
+                            className="w-full rounded-lg border border-border bg-surface px-3 py-1.5 text-xs text-foreground"
+                          />
+                        </div>
+                      </div>
+                    )}
+
                     <div className="flex flex-wrap gap-2">
-                      {p.status === "conflict" && p.targetSystem === "folk" ? (
+                      {editMode === "fix_in_folk" ? (
+                        <button
+                          type="button"
+                          disabled={busyId === p.id}
+                          onClick={() => handleSaveEdit(p)}
+                          className="rounded-lg bg-accent px-3.5 py-1.5 text-xs font-semibold text-accent-foreground hover:opacity-90"
+                        >
+                          Save Update to Folk
+                        </button>
+                      ) : p.status === "conflict" && p.targetSystem === "folk" ? (
                         <button
                           type="button"
                           disabled={busyId === p.id}
                           onClick={async () => {
                             try {
-                              const resolved = JSON.parse(editChangesText) as Record<
-                                string,
-                                unknown
-                              >;
+                              const resolved = showRawJsonEditor
+                                ? (JSON.parse(editChangesText) as Record<
+                                    string,
+                                    unknown
+                                  >)
+                                : buildFolkChangesFromForm(p, "proposal");
                               const refreshedBase =
                                 recheck?.liveRecord ?? p.baseSnapshotJson;
-                              await handleDecision(p, "resolve_conflict_apply", {
-                                resolvedChangesJson: resolved,
-                                refreshedBaseSnapshotJson: refreshedBase,
-                              });
-                              setEditingId(null);
+                              const ok = await handleDecision(
+                                p,
+                                "resolve_conflict_apply",
+                                {
+                                  resolvedChangesJson: resolved,
+                                  refreshedBaseSnapshotJson: refreshedBase,
+                                },
+                              );
+                              if (ok) setEditingId(null);
                             } catch {
-                              setError("Resolved values JSON is invalid");
+                              setError("Resolved values are invalid");
                             }
                           }}
-                          className="rounded-lg bg-accent px-3 py-1.5 text-xs font-semibold text-accent-foreground"
+                          className="rounded-lg bg-accent px-3.5 py-1.5 text-xs font-semibold text-accent-foreground hover:opacity-90"
                         >
                           Resolve &amp; Apply to Folk
                         </button>
@@ -852,10 +1697,10 @@ export function ReviewsClient({
                         <button
                           type="button"
                           disabled={busyId === p.id}
-                          onClick={() => handleSaveEdit(p.id)}
-                          className="rounded-lg bg-accent px-3 py-1.5 text-xs font-semibold text-accent-foreground"
+                          onClick={() => handleSaveEdit(p)}
+                          className="rounded-lg bg-accent px-3.5 py-1.5 text-xs font-semibold text-accent-foreground hover:opacity-90"
                         >
-                          Save Proposal Edits
+                          Save Changes
                         </button>
                       )}
                       <button
@@ -867,6 +1712,67 @@ export function ReviewsClient({
                       </button>
                     </div>
                   </div>
+                ) : isDataIssue ? (
+                  recheck?.liveRecord ? (
+                    <div className="rounded-lg border border-border bg-surface-elevated p-3 text-xs space-y-1.5">
+                      <p className="font-medium text-accent">
+                        Current Live Folk Profile
+                      </p>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1 text-muted">
+                        <div>
+                          Email:{" "}
+                          <span className="text-foreground">
+                            {formatFriendlyValue(
+                              "emails",
+                              recheck.liveRecord.emails,
+                            )}
+                          </span>
+                        </div>
+                        <div>
+                          Job Title:{" "}
+                          <span className="text-foreground">
+                            {formatFriendlyValue(
+                              "jobTitle",
+                              recheck.liveRecord.jobTitle,
+                            )}
+                          </span>
+                        </div>
+                        {livePersonCompany && (
+                          <div>
+                            Company:{" "}
+                            <span className="text-foreground">
+                              {livePersonCompany}
+                            </span>
+                          </div>
+                        )}
+                        <div>
+                          URLs:{" "}
+                          <span className="text-foreground break-all">
+                            {formatFriendlyValue("urls", recheck.liveRecord.urls)}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  ) : null
+                ) : isBrokenLink ? (
+                  <div className="rounded-lg border border-border bg-surface-elevated p-3 text-xs space-y-1.5">
+                    <p className="font-medium text-foreground">
+                      Stored Tracker Details (Folk link missing — HTTP 404)
+                    </p>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1 text-muted">
+                      {displayFields.map((field) => (
+                        <div key={field} className="break-all">
+                          {formatFieldLabel(field)}:{" "}
+                          <span className="text-foreground">
+                            {formatFriendlyValue(
+                              field,
+                              p.baseSnapshotJson?.[field],
+                            )}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
                 ) : (
                   <div className="overflow-x-auto rounded-lg border border-border">
                     <table className="w-full text-left text-xs">
@@ -874,14 +1780,14 @@ export function ReviewsClient({
                         <tr>
                           <th className="px-3 py-2 font-medium">Field</th>
                           <th className="px-3 py-2 font-medium">
-                            {p.targetSystem === "tracker"
-                              ? "Tracker Current"
-                              : "Base Snapshot"}
+                            {isFolkDrift
+                              ? "In Tracker"
+                              : isBreakfastStatusChange
+                                ? "Current Status"
+                                : "Before"}
                           </th>
                           <th className="px-3 py-2 font-medium">
-                            {p.targetSystem === "tracker" && !isBreakfastStatusChange
-                              ? "Live Folk Value"
-                              : "Proposed Change"}
+                            {isFolkDrift ? "In Folk (Live)" : "Proposed"}
                           </th>
                           {recheck?.liveRecord && (
                             <th className="px-3 py-2 font-medium text-accent">
@@ -897,14 +1803,20 @@ export function ReviewsClient({
                           );
                           return (
                             <tr key={field}>
-                              <td className="px-3 py-2 font-mono text-foreground">
-                                {field}
+                              <td className="px-3 py-2 font-medium text-foreground">
+                                {formatFieldLabel(field)}
                               </td>
                               <td className="px-3 py-2 text-muted break-all">
-                                {formatValue(p.baseSnapshotJson?.[field])}
+                                {formatFriendlyValue(
+                                  field,
+                                  p.baseSnapshotJson?.[field],
+                                )}
                               </td>
                               <td className="px-3 py-2 text-foreground font-medium break-all">
-                                {formatValue(p.proposedChangesJson?.[field])}
+                                {formatFriendlyValue(
+                                  field,
+                                  p.proposedChangesJson?.[field],
+                                )}
                               </td>
                               {recheck?.liveRecord && (
                                 <td
@@ -914,7 +1826,10 @@ export function ReviewsClient({
                                       : "text-success"
                                   }`}
                                 >
-                                  {formatValue(recheck.liveRecord[field])}
+                                  {formatFriendlyValue(
+                                    field,
+                                    recheck.liveRecord[field],
+                                  )}
                                 </td>
                               )}
                             </tr>
@@ -926,7 +1841,13 @@ export function ReviewsClient({
                 )}
 
                 {recheck?.note && (
-                  <p className="text-xs text-muted">{recheck.note}</p>
+                  <p
+                    className={`text-xs ${
+                      recheck.notFoundInFolk ? "text-danger font-medium" : "text-muted"
+                    }`}
+                  >
+                    {recheck.note}
+                  </p>
                 )}
 
                 {duplicateMatches.length > 0 && (
@@ -972,7 +1893,7 @@ export function ReviewsClient({
                   </div>
                 )}
 
-                {["pending_review", "conflict", "approved"].includes(p.status) && (
+                {canAct && (
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
                     <input
                       type="text"
@@ -983,145 +1904,201 @@ export function ReviewsClient({
                           [p.id]: e.target.value,
                         }))
                       }
-                      placeholder="Optional review note..."
+                      placeholder="Optional note (only if helpful)..."
                       className="flex-1 rounded-lg border border-border bg-surface-elevated px-3 py-1.5 text-xs text-foreground"
                     />
 
                     <div className="flex flex-wrap items-center gap-2">
-                      {p.targetSystem === "folk" &&
-                        (p.folkRecordId || (isCreatePerson && folkConfigured)) && (
-                          <button
-                            type="button"
-                            disabled={busyId === p.id}
-                            onClick={() => handleRecheck(p.id)}
-                            className="rounded-lg border border-border px-3 py-1.5 text-xs text-muted hover:text-foreground"
-                          >
-                            Check Live Folk
-                          </button>
-                        )}
-
-                      {isCreatePerson && folkConfigured && (
-                        <button
-                          type="button"
-                          disabled={busyId === p.id}
-                          onClick={() => openLinkExistingPicker(p)}
-                          className="inline-flex items-center gap-1 rounded-lg border border-accent/40 bg-accent/10 px-3 py-1.5 text-xs font-medium text-accent hover:bg-accent/20"
-                        >
-                          <Link2 className="h-3 w-3" />
-                          Pick Existing Folk Record
-                        </button>
-                      )}
-
-                      {!isEditing && (
-                        <button
-                          type="button"
-                          onClick={() => startEdit(p)}
-                          className="inline-flex items-center gap-1 rounded-lg border border-border px-3 py-1.5 text-xs text-muted hover:text-foreground"
-                        >
-                          <Edit3 className="h-3 w-3" />
-                          {p.status === "conflict" ? "Resolve Fields" : "Edit"}
-                        </button>
-                      )}
-
-                      {p.status === "pending_review" && (
+                      {isDataIssue ? (
                         <>
-                          {!isCreatePerson && !isBreakfastStatusChange && (
+                          {p.folkRecordId && folkConfigured && !isEditing && (
                             <button
                               type="button"
                               disabled={busyId === p.id}
-                              onClick={() => handleDecision(p, "approve")}
-                              className="inline-flex items-center gap-1 rounded-lg border border-accent/40 bg-accent/15 px-3 py-1.5 text-xs font-medium text-accent hover:bg-accent/25"
+                              onClick={() => startEdit(p, "fix_in_folk")}
+                              className="inline-flex items-center gap-1 rounded-lg bg-accent px-3 py-1.5 text-xs font-semibold text-accent-foreground hover:opacity-90"
                             >
-                              <Check className="h-3 w-3" />
-                              Approve
+                              <Edit3 className="h-3 w-3" />
+                              Fix in Folk…
+                            </button>
+                          )}
+                          {p.folkRecordId && folkConfigured && (
+                            <button
+                              type="button"
+                              disabled={busyId === p.id}
+                              onClick={() => handleRecheck(p.id)}
+                              className="rounded-lg border border-border px-3 py-1.5 text-xs text-muted hover:text-foreground"
+                            >
+                              Check Live Folk
                             </button>
                           )}
                           <button
                             type="button"
                             disabled={busyId === p.id}
-                            onClick={() => handleDecision(p, "approve_and_apply")}
-                            className="inline-flex items-center gap-1 rounded-lg bg-accent px-3 py-1.5 text-xs font-semibold text-accent-foreground hover:opacity-90"
+                            onClick={() => handleDecision(p, "mark_resolved")}
+                            className="inline-flex items-center gap-1 rounded-lg border border-success/40 bg-success/10 px-3 py-1.5 text-xs font-medium text-success hover:bg-success/20"
                           >
-                            {isCreatePerson
-                              ? "Approve & Add to Folk"
-                              : p.targetSystem === "folk"
-                                ? "Approve & Apply to Folk"
-                                : "Approve & Apply"}
+                            <Check className="h-3 w-3" />
+                            Mark Resolved
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busyId === p.id}
+                            onClick={() => handleDecision(p, "reject")}
+                            className="rounded-lg border border-danger/40 bg-danger/10 px-3 py-1.5 text-xs text-danger hover:bg-danger/20"
+                          >
+                            Dismiss
+                          </button>
+                        </>
+                      ) : isBrokenLink ? (
+                        <>
+                          {folkConfigured && (
+                            <button
+                              type="button"
+                              disabled={busyId === p.id}
+                              onClick={() => openLinkExistingPicker(p)}
+                              className="inline-flex items-center gap-1 rounded-lg bg-accent px-3 py-1.5 text-xs font-semibold text-accent-foreground hover:opacity-90"
+                            >
+                              <Link2 className="h-3 w-3" />
+                              Pick Replacement Folk Record
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            disabled={busyId === p.id}
+                            onClick={() =>
+                              handleDecision(p, "unlink_broken_folk_link")
+                            }
+                            className="rounded-lg border border-danger/40 bg-danger/10 px-3 py-1.5 text-xs text-danger hover:bg-danger/20"
+                          >
+                            Ignore &amp; Unlink
+                          </button>
+                        </>
+                      ) : (
+                        <>
+                          {p.targetSystem === "folk" &&
+                            (p.folkRecordId || (isCreatePerson && folkConfigured)) && (
+                              <button
+                                type="button"
+                                disabled={busyId === p.id}
+                                onClick={() => handleRecheck(p.id)}
+                                className="rounded-lg border border-border px-3 py-1.5 text-xs text-muted hover:text-foreground"
+                              >
+                                Check Live Folk
+                              </button>
+                            )}
+
+                          {isCreatePerson && folkConfigured && (
+                            <button
+                              type="button"
+                              disabled={busyId === p.id}
+                              onClick={() => openLinkExistingPicker(p)}
+                              className="inline-flex items-center gap-1 rounded-lg border border-accent/40 bg-accent/10 px-3 py-1.5 text-xs font-medium text-accent hover:bg-accent/20"
+                            >
+                              <Link2 className="h-3 w-3" />
+                              Pick Existing Folk Record
+                            </button>
+                          )}
+
+                          {!isEditing && !isFolkDrift && (
+                            <button
+                              type="button"
+                              onClick={() => startEdit(p, "proposal")}
+                              className="inline-flex items-center gap-1 rounded-lg border border-border px-3 py-1.5 text-xs text-muted hover:text-foreground"
+                            >
+                              <Edit3 className="h-3 w-3" />
+                              {p.status === "conflict" ? "Resolve Fields" : "Edit"}
+                            </button>
+                          )}
+
+                          {p.status === "pending_review" && (
+                            <button
+                              type="button"
+                              disabled={busyId === p.id}
+                              onClick={() => handleDecision(p, "approve_and_apply")}
+                              className="inline-flex items-center gap-1 rounded-lg bg-accent px-3 py-1.5 text-xs font-semibold text-accent-foreground hover:opacity-90"
+                            >
+                              {isCreatePerson
+                                ? "Approve & Add to Folk"
+                                : p.targetSystem === "folk"
+                                  ? "Approve & Apply to Folk"
+                                  : "Approve & Apply"}
+                            </button>
+                          )}
+
+                          {p.status === "conflict" &&
+                            p.targetSystem === "folk" &&
+                            isCreatePerson && (
+                              <button
+                                type="button"
+                                disabled={busyId === p.id}
+                                onClick={() =>
+                                  handleDecision(p, "resolve_conflict_apply", {
+                                    resolvedChangesJson: p.proposedChangesJson,
+                                    refreshedBaseSnapshotJson: p.baseSnapshotJson,
+                                    allowDuplicateCreate: true,
+                                  })
+                                }
+                                className="inline-flex items-center gap-1 rounded-lg bg-accent px-3 py-1.5 text-xs font-semibold text-accent-foreground hover:opacity-90"
+                              >
+                                Create New in Folk Anyway
+                              </button>
+                            )}
+
+                          {p.status === "approved" && (
+                            <button
+                              type="button"
+                              disabled={busyId === p.id}
+                              onClick={() => handleDecision(p, "apply")}
+                              className="inline-flex items-center gap-1 rounded-lg bg-accent px-3 py-1.5 text-xs font-semibold text-accent-foreground hover:opacity-90"
+                            >
+                              {isCreatePerson ? "Add to Folk Now" : "Apply Now"}
+                            </button>
+                          )}
+
+                          {p.status === "conflict" &&
+                            p.targetSystem === "tracker" &&
+                            (isBreakfastStatusChange ? (
+                              <button
+                                type="button"
+                                disabled={busyId === p.id}
+                                onClick={() =>
+                                  handleDecision(p, "resolve_conflict_apply", {
+                                    resolvedChangesJson: p.proposedChangesJson,
+                                    refreshedBaseSnapshotJson: p.baseSnapshotJson,
+                                  })
+                                }
+                                className="inline-flex items-center gap-1 rounded-lg bg-accent px-3 py-1.5 text-xs font-semibold text-accent-foreground hover:opacity-90"
+                              >
+                                Apply Anyway
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={busyId === p.id}
+                                onClick={() =>
+                                  handleDecision(p, "accept_live_folk_to_tracker")
+                                }
+                                className="inline-flex items-center gap-1 rounded-lg bg-accent px-3 py-1.5 text-xs font-semibold text-accent-foreground hover:opacity-90"
+                              >
+                                Use Folk Value
+                              </button>
+                            ))}
+
+                          <button
+                            type="button"
+                            disabled={busyId === p.id}
+                            onClick={() => handleDecision(p, "reject")}
+                            className="rounded-lg border border-danger/40 bg-danger/10 px-3 py-1.5 text-xs text-danger hover:bg-danger/20"
+                          >
+                            {p.status === "conflict" && p.targetSystem === "tracker"
+                              ? isBreakfastStatusChange
+                                ? "Keep Current Status"
+                                : "Keep Tracker Value"
+                              : "Reject"}
                           </button>
                         </>
                       )}
-
-                      {p.status === "conflict" &&
-                        p.targetSystem === "folk" &&
-                        isCreatePerson && (
-                          <button
-                            type="button"
-                            disabled={busyId === p.id}
-                            onClick={() =>
-                              handleDecision(p, "resolve_conflict_apply", {
-                                resolvedChangesJson: p.proposedChangesJson,
-                                refreshedBaseSnapshotJson: p.baseSnapshotJson,
-                                allowDuplicateCreate: true,
-                              })
-                            }
-                            className="inline-flex items-center gap-1 rounded-lg bg-accent px-3 py-1.5 text-xs font-semibold text-accent-foreground hover:opacity-90"
-                          >
-                            Create New in Folk Anyway
-                          </button>
-                        )}
-
-                      {p.status === "approved" && (
-                        <button
-                          type="button"
-                          disabled={busyId === p.id}
-                          onClick={() => handleDecision(p, "apply")}
-                          className="inline-flex items-center gap-1 rounded-lg bg-accent px-3 py-1.5 text-xs font-semibold text-accent-foreground hover:opacity-90"
-                        >
-                          {isCreatePerson ? "Add to Folk Now" : "Apply Now"}
-                        </button>
-                      )}
-
-                      {p.status === "conflict" &&
-                        p.targetSystem === "tracker" &&
-                        (isBreakfastStatusChange ? (
-                          <button
-                            type="button"
-                            disabled={busyId === p.id}
-                            onClick={() =>
-                              handleDecision(p, "resolve_conflict_apply", {
-                                resolvedChangesJson: p.proposedChangesJson,
-                                refreshedBaseSnapshotJson: p.baseSnapshotJson,
-                              })
-                            }
-                            className="inline-flex items-center gap-1 rounded-lg bg-accent px-3 py-1.5 text-xs font-semibold text-accent-foreground hover:opacity-90"
-                          >
-                            Apply Anyway
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            disabled={busyId === p.id}
-                            onClick={() =>
-                              handleDecision(p, "accept_live_folk_to_tracker")
-                            }
-                            className="inline-flex items-center gap-1 rounded-lg bg-accent px-3 py-1.5 text-xs font-semibold text-accent-foreground hover:opacity-90"
-                          >
-                            Accept Live Folk → Update Tracker
-                          </button>
-                        ))}
-
-                      <button
-                        type="button"
-                        disabled={busyId === p.id}
-                        onClick={() => handleDecision(p, "reject")}
-                        className="rounded-lg border border-danger/40 bg-danger/10 px-3 py-1.5 text-xs text-danger hover:bg-danger/20"
-                      >
-                        {p.status === "conflict" && p.targetSystem === "tracker"
-                          ? isBreakfastStatusChange
-                            ? "Keep Current Status"
-                            : "Keep Tracker Value"
-                          : "Reject"}
-                      </button>
                     </div>
                   </div>
                 )}
@@ -1130,8 +2107,11 @@ export function ReviewsClient({
                   <div className="rounded-lg border border-accent/40 bg-surface-elevated p-4 space-y-3">
                     <div className="flex items-center justify-between gap-2">
                       <p className="text-xs font-semibold text-foreground">
-                        Link to an Existing Folk Record (adds them to the breakfast
-                        without creating a duplicate in Folk)
+                        {linkingMode === "broken_company"
+                          ? "Pick Replacement Folk Company"
+                          : linkingMode === "broken_person"
+                            ? "Pick Replacement Folk Contact (re-links all breakfasts & Gold List references)"
+                            : "Link to an Existing Folk Record (adds them without creating a duplicate)"}
                       </p>
                       <button
                         type="button"
@@ -1150,16 +2130,20 @@ export function ReviewsClient({
                         onKeyDown={(e) => {
                           if (e.key === "Enter") {
                             e.preventDefault();
-                            void searchExistingFolk(folkSearchQuery);
+                            void searchExistingFolk(folkSearchQuery, linkingMode);
                           }
                         }}
-                        placeholder="Search Folk by name, email, or company..."
+                        placeholder={
+                          linkingMode === "broken_company"
+                            ? "Search Folk companies by name or domain..."
+                            : "Search Folk by name, email, or company..."
+                        }
                         className="flex-1 rounded-lg border border-border bg-surface px-3 py-1.5 text-xs text-foreground"
                       />
                       <button
                         type="button"
                         disabled={folkSearchLoading}
-                        onClick={() => searchExistingFolk(folkSearchQuery)}
+                        onClick={() => searchExistingFolk(folkSearchQuery, linkingMode)}
                         className="inline-flex items-center gap-1 rounded-lg bg-accent px-3 py-1.5 text-xs font-semibold text-accent-foreground disabled:opacity-40"
                       >
                         <Search className="h-3 w-3" />
@@ -1169,14 +2153,46 @@ export function ReviewsClient({
 
                     {folkSearchLoading ? (
                       <p className="text-xs text-muted">
-                        Searching all Folk CRM records (this can take a few
-                        seconds)...
+                        Searching Folk CRM records...
                       </p>
+                    ) : linkingMode === "broken_company" ? (
+                      folkCompanyResults.length === 0 ? (
+                        <p className="text-xs text-muted">
+                          No Folk companies matched &ldquo;{folkSearchQuery}&rdquo;.
+                        </p>
+                      ) : (
+                        <div className="max-h-56 overflow-y-auto divide-y divide-border rounded-lg border border-border bg-surface">
+                          {folkCompanyResults.map((company) => (
+                            <div
+                              key={company.folkCompanyId}
+                              className="flex items-center justify-between gap-3 px-3 py-2 text-xs"
+                            >
+                              <div className="min-w-0">
+                                <p className="font-medium text-foreground truncate">
+                                  {company.name}
+                                </p>
+                                <p className="text-[11px] text-muted truncate">
+                                  {[company.domain, company.industries.join(", ")]
+                                    .filter(Boolean)
+                                    .join(" · ") || company.folkCompanyId}
+                                </p>
+                              </div>
+                              <button
+                                type="button"
+                                disabled={busyId === p.id}
+                                onClick={() => handleRelinkBrokenCompany(p, company)}
+                                className="shrink-0 rounded-md border border-accent/40 bg-accent/15 px-2.5 py-1 text-[11px] font-medium text-accent hover:bg-accent/25"
+                              >
+                                Link This Company
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )
                     ) : folkSearchResults.length === 0 ? (
                       <p className="text-xs text-muted">
                         No Folk contacts matched &ldquo;{folkSearchQuery}&rdquo;. Try a
-                        shorter name, company, or click{" "}
-                        <strong>Approve &amp; Add to Folk</strong> above.
+                        shorter name or company.
                       </p>
                     ) : (
                       <div className="max-h-56 overflow-y-auto divide-y divide-border rounded-lg border border-border bg-surface">
@@ -1201,7 +2217,15 @@ export function ReviewsClient({
                             <button
                               type="button"
                               disabled={busyId === p.id}
-                              onClick={() => handleLinkExistingFolk(p, person)}
+                              onClick={() =>
+                                handleLinkExistingFolk(
+                                  p,
+                                  person,
+                                  linkingMode === "broken_person"
+                                    ? "relink_broken_folk_link"
+                                    : "link_existing_folk_person",
+                                )
+                              }
                               className="shrink-0 rounded-md border border-accent/40 bg-accent/15 px-2.5 py-1 text-[11px] font-medium text-accent hover:bg-accent/25"
                             >
                               Link This Contact

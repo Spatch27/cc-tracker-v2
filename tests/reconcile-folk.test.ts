@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
+import { FolkApiError } from "@/lib/folk/client";
 import {
   isAuthorizedCronRequest,
   runFolkReconciliation,
@@ -302,5 +303,146 @@ describe("Folk reconciliation engine (Phase 4)", () => {
         process.env.CRON_SECRET = prevSecret;
       }
     }
+  });
+
+  it("creates a deduplicated broken_folk_link conflict when Folk returns HTTP 404", async () => {
+    const { store, rows } = createInMemoryProposalStore();
+    const folkClient = makeFakeFolkClient({
+      getPerson: vi.fn(async (id) => {
+        if (id === "per_deleted") {
+          throw new FolkApiError(
+            "Folk API GET /people/per_deleted failed with HTTP 404",
+            404,
+            "/people/per_deleted",
+          );
+        }
+        return {
+          id,
+          fullName: "Ok Person",
+          emails: ["ok@co.uk"],
+          phones: [],
+          jobTitle: "CMO",
+          urls: [],
+          companies: [],
+          groups: [],
+        };
+      }),
+    });
+
+    const deps = {
+      peopleLinks: [
+        {
+          id: "link_ok",
+          folkPersonId: "per_ok",
+          fullName: "Ok Person",
+          email: "ok@co.uk",
+          jobTitle: "CMO",
+          linkedinUrl: null,
+        },
+        {
+          id: "link_deleted",
+          folkPersonId: "per_deleted",
+          fullName: "Chris Doe",
+          email: "chris.doe@pilgrimseurope.com",
+          jobTitle: "CMO",
+          linkedinUrl: null,
+        },
+      ],
+      companyLinks: [],
+      folkClient,
+      proposalStore: store,
+    };
+
+    const first = await runFolkReconciliation(deps);
+    expect(first.status).toBe("partial");
+    expect(first.recordsChecked).toBe(1);
+    expect(first.conflictsCreated).toBe(1);
+    expect(first.errors).toHaveLength(1);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      status: "conflict",
+      targetSystem: "tracker",
+      entityType: "person",
+      entityId: "link_deleted",
+      folkRecordId: "per_deleted",
+      proposedChangesJson: {
+        _operation: "broken_folk_link",
+        folkRecordId: "per_deleted",
+      },
+      baseSnapshotJson: {
+        fullName: "Chris Doe",
+        email: "chris.doe@pilgrimseurope.com",
+      },
+    });
+
+    const second = await runFolkReconciliation(deps);
+    expect(second.conflictsCreated).toBe(0);
+    expect(second.conflictsAlreadyOpen).toBe(1);
+    expect(rows).toHaveLength(1);
+  });
+
+  it("reconciles multiple people and companies cleanly with bounded concurrency", async () => {
+    const { store, rows } = createInMemoryProposalStore();
+    let inFlight = 0;
+    let maxInFlight = 0;
+
+    const folkClient = makeFakeFolkClient({
+      getPerson: vi.fn(async (id) => {
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        await new Promise((r) => setTimeout(r, 15));
+        inFlight -= 1;
+        return {
+          id,
+          fullName: `Person ${id}`,
+          emails: [`${id}@co.uk`],
+          phones: [],
+          jobTitle: "CMO",
+          urls: [],
+          companies: [],
+          groups: [],
+        };
+      }),
+      getCompany: vi.fn(async (id) => {
+        await new Promise((r) => setTimeout(r, 10));
+        return {
+          id,
+          name: `Company ${id}`,
+          urls: [],
+          industries: [],
+          groups: [],
+        };
+      }),
+    });
+
+    const peopleLinks = Array.from({ length: 8 }, (_, idx) => ({
+      id: `link_${idx}`,
+      folkPersonId: `per_${idx}`,
+      fullName: `Person per_${idx}`,
+      email: `per_${idx}@co.uk`,
+      jobTitle: "CMO",
+      linkedinUrl: null,
+    }));
+    const companyLinks = Array.from({ length: 4 }, (_, idx) => ({
+      id: `cmp_link_${idx}`,
+      folkCompanyId: `cmp_${idx}`,
+      name: `Company cmp_${idx}`,
+      domain: null,
+    }));
+
+    const summary = await runFolkReconciliation({
+      peopleLinks,
+      companyLinks,
+      folkClient,
+      proposalStore: store,
+      concurrency: 3,
+    });
+
+    expect(summary.status).toBe("succeeded");
+    expect(summary.recordsChecked).toBe(12);
+    expect(summary.conflictsCreated).toBe(0);
+    expect(rows).toHaveLength(0);
+    expect(maxInFlight).toBeGreaterThan(1);
+    expect(maxInFlight).toBeLessThanOrEqual(3);
   });
 });

@@ -15,15 +15,19 @@ import {
   type ResponseStatus,
 } from "@/lib/breakfasts/rules";
 import { createFolkClientFromEnv } from "@/lib/folk/client";
+import { extractPrimaryDomain } from "@/lib/folk/reconcile";
 import { recordAuditEvent } from "@/lib/governance/audit";
 import {
   ApprovalRequiredError,
   ApprovalStaleError,
+  buildFolkUpdateCompanyInput,
+  buildFolkUpdatePersonInput,
   createDrizzleProposalStore,
   DisallowedFolkFieldError,
   ForbiddenGovernanceActionError,
   ProposalConflictError,
   ProposalGovernanceService,
+  validateFolkProposalChanges,
   type ApplyProposalResult,
   type ChangeProposalRecord,
 } from "@/lib/governance/proposals";
@@ -39,6 +43,10 @@ const reviewSchema = z.object({
     "resolve_conflict_apply",
     "accept_live_folk_to_tracker",
     "link_existing_folk_person",
+    "fix_in_folk",
+    "mark_resolved",
+    "relink_broken_folk_link",
+    "unlink_broken_folk_link",
   ]),
   expectedPayloadHash: z.string().optional(),
   reviewNote: z.string().nullable().optional(),
@@ -46,6 +54,7 @@ const reviewSchema = z.object({
   resolvedChangesJson: z.record(z.unknown()).optional(),
   refreshedBaseSnapshotJson: z.record(z.unknown()).optional(),
   allowDuplicateCreate: z.boolean().optional(),
+  folkPatch: z.record(z.unknown()).optional(),
   existingFolkPerson: z
     .object({
       folkPersonId: z.string().min(1),
@@ -55,6 +64,13 @@ const reviewSchema = z.object({
       folkCompanyId: z.string().nullable().optional(),
       companyName: z.string().nullable().optional(),
       linkedinUrl: z.string().nullable().optional(),
+    })
+    .optional(),
+  existingFolkCompany: z
+    .object({
+      folkCompanyId: z.string().min(1),
+      name: z.string().min(1),
+      domain: z.string().nullable().optional(),
     })
     .optional(),
 });
@@ -401,6 +417,651 @@ export async function POST(
       });
 
       return Response.json({ proposal });
+    }
+
+    if (body.decision === "mark_resolved") {
+      const existing = await store.getById(id);
+      if (!existing) {
+        return Response.json({ error: "Proposal not found" }, { status: 404 });
+      }
+      if (
+        existing.status !== "pending_review" &&
+        existing.status !== "conflict" &&
+        existing.status !== "approved"
+      ) {
+        return Response.json(
+          { error: `Cannot resolve item from status '${existing.status}'` },
+          { status: 409 },
+        );
+      }
+
+      const now = new Date();
+      const applied = await store.update(existing.id, {
+        status: "applied",
+        reviewedByUserId: founder.userId,
+        reviewedAt: now,
+        appliedAt: now,
+        reviewNote: body.reviewNote || "Marked resolved by founder",
+        applyError: null,
+      });
+
+      await recordAuditEvent({
+        actorType: "human",
+        actorUserId: founder.userId,
+        action: "proposal_marked_resolved",
+        entityType: "change_proposal",
+        entityId: applied.id,
+        outcome: "succeeded",
+      });
+
+      return Response.json({ proposal: applied, outcome: "applied" });
+    }
+
+    if (body.decision === "fix_in_folk") {
+      const existing = await store.getById(id);
+      if (!existing) {
+        return Response.json({ error: "Proposal not found" }, { status: 404 });
+      }
+      if (
+        existing.status !== "pending_review" &&
+        existing.status !== "conflict" &&
+        existing.status !== "approved"
+      ) {
+        return Response.json(
+          { error: `Cannot fix Folk record from status '${existing.status}'` },
+          { status: 409 },
+        );
+      }
+      if (!existing.folkRecordId) {
+        return Response.json(
+          { error: "This item does not have a linked Folk record ID." },
+          { status: 400 },
+        );
+      }
+      if (!body.folkPatch || Object.keys(body.folkPatch).length === 0) {
+        return Response.json(
+          { error: "At least one updated Folk field is required." },
+          { status: 400 },
+        );
+      }
+
+      const folkClient = createFolkClientFromEnv();
+      if (!folkClient) {
+        return Response.json(
+          { error: "FOLK_API_KEY is not configured" },
+          { status: 503 },
+        );
+      }
+
+      validateFolkProposalChanges({
+        entityType: existing.entityType,
+        folkRecordId: existing.folkRecordId,
+        entityId: existing.entityId,
+        proposedChangesJson: body.folkPatch,
+      });
+
+      const db = getDb();
+      const now = new Date();
+      if (existing.entityType === "person") {
+        const updateInput = buildFolkUpdatePersonInput(body.folkPatch);
+        await folkClient.updatePerson(existing.folkRecordId, updateInput);
+        const live = await folkClient.getPerson(existing.folkRecordId);
+        const liveFullName =
+          live.fullName?.trim() ||
+          [live.firstName, live.lastName].filter(Boolean).join(" ").trim();
+        const liveEmail = live.emails?.[0]?.trim() || null;
+        const liveJobTitle = live.jobTitle?.trim() || null;
+        const liveLinkedin =
+          (live.urls ?? []).find((u) => u.toLowerCase().includes("linkedin.com")) ??
+          null;
+
+        await db
+          .update(schema.folkPeopleLink)
+          .set({
+            ...(liveFullName ? { fullName: liveFullName } : {}),
+            email: liveEmail,
+            jobTitle: liveJobTitle,
+            linkedinUrl: liveLinkedin,
+            lastSyncedAt: now,
+            syncStatus: "linked",
+            syncError: null,
+            updatedAt: now,
+          })
+          .where(eq(schema.folkPeopleLink.folkPersonId, existing.folkRecordId));
+      } else if (existing.entityType === "company") {
+        const updateInput = buildFolkUpdateCompanyInput(body.folkPatch);
+        await folkClient.updateCompany(existing.folkRecordId, updateInput);
+        const live = await folkClient.getCompany(existing.folkRecordId);
+        await db
+          .update(schema.folkCompaniesLink)
+          .set({
+            name: live.name.trim(),
+            domain: extractPrimaryDomain(live.urls ?? []),
+            lastSyncedAt: now,
+            syncStatus: "linked",
+            syncError: null,
+            updatedAt: now,
+          })
+          .where(eq(schema.folkCompaniesLink.folkCompanyId, existing.folkRecordId));
+      } else {
+        return Response.json(
+          { error: "Unsupported entityType for Folk update" },
+          { status: 400 },
+        );
+      }
+
+      const applied = await store.update(existing.id, {
+        status: "applied",
+        reviewedByUserId: founder.userId,
+        reviewedAt: now,
+        appliedAt: now,
+        reviewNote: body.reviewNote || "Updated directly in Folk by founder",
+        applyError: null,
+      });
+
+      await recordAuditEvent({
+        actorType: "human",
+        actorUserId: founder.userId,
+        action: "proposal_fixed_in_folk",
+        entityType: "change_proposal",
+        entityId: applied.id,
+        newValue: body.folkPatch,
+        outcome: "succeeded",
+      });
+
+      return Response.json({ proposal: applied, outcome: "applied" });
+    }
+
+    if (body.decision === "unlink_broken_folk_link") {
+      const existing = await store.getById(id);
+      if (!existing) {
+        return Response.json({ error: "Proposal not found" }, { status: 404 });
+      }
+      if (
+        existing.status !== "conflict" &&
+        existing.status !== "pending_review" &&
+        existing.status !== "approved"
+      ) {
+        return Response.json(
+          { error: `Cannot unlink from status '${existing.status}'` },
+          { status: 409 },
+        );
+      }
+
+      const db = getDb();
+      const now = new Date();
+      if (existing.entityType === "person") {
+        await db
+          .update(schema.folkPeopleLink)
+          .set({
+            syncStatus: "unlinked",
+            syncError: "Unlinked by founder (not found in Folk)",
+            updatedAt: now,
+          })
+          .where(
+            UUID_REGEX.test(existing.entityId)
+              ? eq(schema.folkPeopleLink.id, existing.entityId)
+              : eq(
+                  schema.folkPeopleLink.folkPersonId,
+                  existing.folkRecordId ?? existing.entityId,
+                ),
+          );
+      } else if (existing.entityType === "company") {
+        await db
+          .update(schema.folkCompaniesLink)
+          .set({
+            syncStatus: "unlinked",
+            syncError: "Unlinked by founder (not found in Folk)",
+            updatedAt: now,
+          })
+          .where(
+            UUID_REGEX.test(existing.entityId)
+              ? eq(schema.folkCompaniesLink.id, existing.entityId)
+              : eq(
+                  schema.folkCompaniesLink.folkCompanyId,
+                  existing.folkRecordId ?? existing.entityId,
+                ),
+          );
+      }
+
+      const applied = await store.update(existing.id, {
+        status: "applied",
+        reviewedByUserId: founder.userId,
+        reviewedAt: now,
+        appliedAt: now,
+        reviewNote:
+          body.reviewNote || "Marked unlinked (deleted or merged in Folk)",
+        applyError: null,
+      });
+
+      await recordAuditEvent({
+        actorType: "human",
+        actorUserId: founder.userId,
+        action: "broken_folk_link_unlinked",
+        entityType: "change_proposal",
+        entityId: applied.id,
+        outcome: "succeeded",
+      });
+
+      return Response.json({ proposal: applied, outcome: "applied" });
+    }
+
+    if (body.decision === "relink_broken_folk_link") {
+      const existing = await store.getById(id);
+      if (!existing) {
+        return Response.json({ error: "Proposal not found" }, { status: 404 });
+      }
+      if (
+        existing.status !== "conflict" &&
+        existing.status !== "pending_review" &&
+        existing.status !== "approved"
+      ) {
+        return Response.json(
+          { error: `Cannot relink from status '${existing.status}'` },
+          { status: 409 },
+        );
+      }
+
+      const db = getDb();
+      const now = new Date();
+      let newFolkRecordId: string;
+
+      if (existing.entityType === "person") {
+        if (!body.existingFolkPerson) {
+          return Response.json(
+            { error: "Replacement Folk contact selection is required" },
+            { status: 400 },
+          );
+        }
+        const picked = body.existingFolkPerson;
+        newFolkRecordId = picked.folkPersonId;
+
+        let folkCompanyLinkId: string | null = null;
+        if (picked.folkCompanyId && picked.companyName) {
+          const [companyRow] = await db
+            .insert(schema.folkCompaniesLink)
+            .values({
+              folkCompanyId: picked.folkCompanyId,
+              name: picked.companyName,
+              lastSyncedAt: now,
+              syncStatus: "linked",
+            })
+            .onConflictDoUpdate({
+              target: schema.folkCompaniesLink.folkCompanyId,
+              set: {
+                name: picked.companyName,
+                lastSyncedAt: now,
+                syncStatus: "linked",
+                syncError: null,
+                updatedAt: now,
+              },
+            })
+            .returning({ id: schema.folkCompaniesLink.id });
+          folkCompanyLinkId = companyRow?.id ?? null;
+        }
+
+        const [brokenRow] = await db
+          .select()
+          .from(schema.folkPeopleLink)
+          .where(
+            UUID_REGEX.test(existing.entityId)
+              ? eq(schema.folkPeopleLink.id, existing.entityId)
+              : eq(
+                  schema.folkPeopleLink.folkPersonId,
+                  existing.folkRecordId ?? existing.entityId,
+                ),
+          )
+          .limit(1);
+
+        const [existingTarget] = await db
+          .select()
+          .from(schema.folkPeopleLink)
+          .where(eq(schema.folkPeopleLink.folkPersonId, picked.folkPersonId))
+          .limit(1);
+
+        if (brokenRow && (!existingTarget || existingTarget.id === brokenRow.id)) {
+          await db
+            .update(schema.folkPeopleLink)
+            .set({
+              folkPersonId: picked.folkPersonId,
+              ...(folkCompanyLinkId ? { folkCompanyLinkId } : {}),
+              fullName: picked.fullName,
+              email: picked.email ?? null,
+              jobTitle: picked.jobTitle ?? null,
+              linkedinUrl: picked.linkedinUrl ?? null,
+              lastSyncedAt: now,
+              syncStatus: "linked",
+              syncError: null,
+              updatedAt: now,
+            })
+            .where(eq(schema.folkPeopleLink.id, brokenRow.id));
+        } else {
+          const [targetRow] = existingTarget
+            ? await db
+                .update(schema.folkPeopleLink)
+                .set({
+                  ...(folkCompanyLinkId ? { folkCompanyLinkId } : {}),
+                  fullName: picked.fullName,
+                  email: picked.email ?? null,
+                  jobTitle: picked.jobTitle ?? null,
+                  linkedinUrl: picked.linkedinUrl ?? null,
+                  lastSyncedAt: now,
+                  syncStatus: "linked",
+                  syncError: null,
+                  updatedAt: now,
+                })
+                .where(eq(schema.folkPeopleLink.id, existingTarget.id))
+                .returning()
+            : await db
+                .insert(schema.folkPeopleLink)
+                .values({
+                  folkPersonId: picked.folkPersonId,
+                  folkCompanyLinkId,
+                  fullName: picked.fullName,
+                  email: picked.email ?? null,
+                  jobTitle: picked.jobTitle ?? null,
+                  linkedinUrl: picked.linkedinUrl ?? null,
+                  lastSyncedAt: now,
+                  syncStatus: "linked",
+                })
+                .returning();
+
+          if (brokenRow && targetRow && brokenRow.id !== targetRow.id) {
+            const oldInvites = await db
+              .select({
+                id: schema.breakfastInvitations.id,
+                eventId: schema.breakfastInvitations.eventId,
+                responseStatus: schema.breakfastInvitations.responseStatus,
+              })
+              .from(schema.breakfastInvitations)
+              .where(eq(schema.breakfastInvitations.folkPersonLinkId, brokenRow.id));
+
+            for (const inv of oldInvites) {
+              const [alreadyOnEvent] = await db
+                .select({ id: schema.breakfastInvitations.id })
+                .from(schema.breakfastInvitations)
+                .where(
+                  and(
+                    eq(schema.breakfastInvitations.eventId, inv.eventId),
+                    eq(schema.breakfastInvitations.folkPersonLinkId, targetRow.id),
+                  ),
+                )
+                .limit(1);
+
+              if (alreadyOnEvent) {
+                if (inv.responseStatus === "provisional") {
+                  await db
+                    .delete(schema.breakfastInvitations)
+                    .where(eq(schema.breakfastInvitations.id, inv.id));
+                }
+              } else {
+                await db
+                  .update(schema.breakfastInvitations)
+                  .set({ folkPersonLinkId: targetRow.id, updatedAt: now })
+                  .where(eq(schema.breakfastInvitations.id, inv.id));
+              }
+            }
+
+            const oldQueue = await db
+              .select()
+              .from(schema.localeCarryForwardQueue)
+              .where(eq(schema.localeCarryForwardQueue.folkPersonLinkId, brokenRow.id));
+
+            for (const qRow of oldQueue) {
+              const [dupQueue] = await db
+                .select({ id: schema.localeCarryForwardQueue.id })
+                .from(schema.localeCarryForwardQueue)
+                .where(
+                  and(
+                    eq(schema.localeCarryForwardQueue.locale, qRow.locale),
+                    eq(schema.localeCarryForwardQueue.folkPersonLinkId, targetRow.id),
+                    eq(schema.localeCarryForwardQueue.sourceEventId, qRow.sourceEventId),
+                  ),
+                )
+                .limit(1);
+
+              if (dupQueue) {
+                await db
+                  .delete(schema.localeCarryForwardQueue)
+                  .where(eq(schema.localeCarryForwardQueue.id, qRow.id));
+              } else {
+                await db
+                  .update(schema.localeCarryForwardQueue)
+                  .set({ folkPersonLinkId: targetRow.id })
+                  .where(eq(schema.localeCarryForwardQueue.id, qRow.id));
+              }
+            }
+
+            const oldContacts = await db
+              .select()
+              .from(schema.goldAccountContacts)
+              .where(eq(schema.goldAccountContacts.folkPersonLinkId, brokenRow.id));
+
+            for (const gc of oldContacts) {
+              const [dupContact] = await db
+                .select({ id: schema.goldAccountContacts.id })
+                .from(schema.goldAccountContacts)
+                .where(
+                  and(
+                    eq(schema.goldAccountContacts.goldAccountId, gc.goldAccountId),
+                    eq(schema.goldAccountContacts.folkPersonLinkId, targetRow.id),
+                  ),
+                )
+                .limit(1);
+
+              if (dupContact) {
+                await db
+                  .delete(schema.goldAccountContacts)
+                  .where(eq(schema.goldAccountContacts.id, gc.id));
+              } else {
+                await db
+                  .update(schema.goldAccountContacts)
+                  .set({ folkPersonLinkId: targetRow.id, updatedAt: now })
+                  .where(eq(schema.goldAccountContacts.id, gc.id));
+              }
+            }
+
+            await Promise.all([
+              db
+                .update(schema.outreachActivities)
+                .set({ folkPersonLinkId: targetRow.id })
+                .where(eq(schema.outreachActivities.folkPersonLinkId, brokenRow.id)),
+              db
+                .update(schema.followUpActions)
+                .set({ folkPersonLinkId: targetRow.id, updatedAt: now })
+                .where(eq(schema.followUpActions.folkPersonLinkId, brokenRow.id)),
+              db
+                .update(schema.messageApprovals)
+                .set({ folkPersonLinkId: targetRow.id, updatedAt: now })
+                .where(eq(schema.messageApprovals.folkPersonLinkId, brokenRow.id)),
+              db
+                .update(schema.breakfastReferrals)
+                .set({ referredByFolkPersonLinkId: targetRow.id, updatedAt: now })
+                .where(
+                  eq(schema.breakfastReferrals.referredByFolkPersonLinkId, brokenRow.id),
+                ),
+            ]);
+
+            await db
+              .update(schema.folkPeopleLink)
+              .set({
+                syncStatus: "unlinked",
+                syncError: `Merged into ${picked.folkPersonId}`,
+                updatedAt: now,
+              })
+              .where(eq(schema.folkPeopleLink.id, brokenRow.id));
+          }
+        }
+      } else if (existing.entityType === "company") {
+        if (!body.existingFolkCompany) {
+          return Response.json(
+            { error: "Replacement Folk company selection is required" },
+            { status: 400 },
+          );
+        }
+        const picked = body.existingFolkCompany;
+        newFolkRecordId = picked.folkCompanyId;
+
+        const [brokenCompany] = await db
+          .select()
+          .from(schema.folkCompaniesLink)
+          .where(
+            UUID_REGEX.test(existing.entityId)
+              ? eq(schema.folkCompaniesLink.id, existing.entityId)
+              : eq(
+                  schema.folkCompaniesLink.folkCompanyId,
+                  existing.folkRecordId ?? existing.entityId,
+                ),
+          )
+          .limit(1);
+
+        const [existingTarget] = await db
+          .select()
+          .from(schema.folkCompaniesLink)
+          .where(eq(schema.folkCompaniesLink.folkCompanyId, picked.folkCompanyId))
+          .limit(1);
+
+        if (
+          brokenCompany &&
+          (!existingTarget || existingTarget.id === brokenCompany.id)
+        ) {
+          await db
+            .update(schema.folkCompaniesLink)
+            .set({
+              folkCompanyId: picked.folkCompanyId,
+              name: picked.name,
+              domain: picked.domain ?? null,
+              lastSyncedAt: now,
+              syncStatus: "linked",
+              syncError: null,
+              updatedAt: now,
+            })
+            .where(eq(schema.folkCompaniesLink.id, brokenCompany.id));
+        } else {
+          const [targetCompany] = existingTarget
+            ? await db
+                .update(schema.folkCompaniesLink)
+                .set({
+                  name: picked.name,
+                  domain: picked.domain ?? null,
+                  lastSyncedAt: now,
+                  syncStatus: "linked",
+                  syncError: null,
+                  updatedAt: now,
+                })
+                .where(eq(schema.folkCompaniesLink.id, existingTarget.id))
+                .returning()
+            : await db
+                .insert(schema.folkCompaniesLink)
+                .values({
+                  folkCompanyId: picked.folkCompanyId,
+                  name: picked.name,
+                  domain: picked.domain ?? null,
+                  lastSyncedAt: now,
+                  syncStatus: "linked",
+                })
+                .returning();
+
+          if (brokenCompany && targetCompany && brokenCompany.id !== targetCompany.id) {
+            await db
+              .update(schema.folkPeopleLink)
+              .set({ folkCompanyLinkId: targetCompany.id, updatedAt: now })
+              .where(eq(schema.folkPeopleLink.folkCompanyLinkId, brokenCompany.id));
+
+            const [brokenGa] = await db
+              .select()
+              .from(schema.goldAccounts)
+              .where(eq(schema.goldAccounts.folkCompanyLinkId, brokenCompany.id))
+              .limit(1);
+
+            if (brokenGa) {
+              const [targetGa] = await db
+                .select()
+                .from(schema.goldAccounts)
+                .where(eq(schema.goldAccounts.folkCompanyLinkId, targetCompany.id))
+                .limit(1);
+
+              if (!targetGa) {
+                await db
+                  .update(schema.goldAccounts)
+                  .set({ folkCompanyLinkId: targetCompany.id, updatedAt: now })
+                  .where(eq(schema.goldAccounts.id, brokenGa.id));
+              } else {
+                await Promise.all([
+                  db
+                    .update(schema.goldAccountContacts)
+                    .set({ goldAccountId: targetGa.id, updatedAt: now })
+                    .where(eq(schema.goldAccountContacts.goldAccountId, brokenGa.id)),
+                  db
+                    .update(schema.accountIntelligence)
+                    .set({ goldAccountId: targetGa.id })
+                    .where(eq(schema.accountIntelligence.goldAccountId, brokenGa.id)),
+                  db
+                    .update(schema.buyingSignals)
+                    .set({ goldAccountId: targetGa.id })
+                    .where(eq(schema.buyingSignals.goldAccountId, brokenGa.id)),
+                  db
+                    .update(schema.outreachActivities)
+                    .set({ goldAccountId: targetGa.id })
+                    .where(eq(schema.outreachActivities.goldAccountId, brokenGa.id)),
+                  db
+                    .update(schema.followUpActions)
+                    .set({ goldAccountId: targetGa.id, updatedAt: now })
+                    .where(eq(schema.followUpActions.goldAccountId, brokenGa.id)),
+                  db
+                    .update(schema.messageApprovals)
+                    .set({ goldAccountId: targetGa.id, updatedAt: now })
+                    .where(eq(schema.messageApprovals.goldAccountId, brokenGa.id)),
+                ]);
+                await db
+                  .delete(schema.goldAccounts)
+                  .where(eq(schema.goldAccounts.id, brokenGa.id));
+              }
+            }
+
+            await db
+              .update(schema.folkCompaniesLink)
+              .set({
+                syncStatus: "unlinked",
+                syncError: `Merged into ${picked.folkCompanyId}`,
+                updatedAt: now,
+              })
+              .where(eq(schema.folkCompaniesLink.id, brokenCompany.id));
+          }
+        }
+      } else {
+        return Response.json(
+          { error: "Unsupported entityType for broken Folk relink" },
+          { status: 400 },
+        );
+      }
+
+      const applied = await store.update(existing.id, {
+        status: "applied",
+        folkRecordId: newFolkRecordId,
+        reviewedByUserId: founder.userId,
+        reviewedAt: now,
+        appliedAt: now,
+        reviewNote:
+          body.reviewNote || `Relinked broken Folk record to ${newFolkRecordId}`,
+        applyError: null,
+      });
+
+      await recordAuditEvent({
+        actorType: "human",
+        actorUserId: founder.userId,
+        action: "broken_folk_link_relinked",
+        entityType: "change_proposal",
+        entityId: applied.id,
+        newValue: { folkRecordId: newFolkRecordId },
+        outcome: "succeeded",
+      });
+
+      return Response.json({
+        proposal: applied,
+        outcome: "applied",
+        linkedFolkId: newFolkRecordId,
+      });
     }
 
     if (body.decision === "link_existing_folk_person") {

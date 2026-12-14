@@ -1,7 +1,7 @@
 import { isDatabaseConfigured } from "@/db";
 import { errorResponse } from "@/lib/api-auth";
 import { requireFounderSession } from "@/lib/auth";
-import { createFolkClientFromEnv } from "@/lib/folk/client";
+import { createFolkClientFromEnv, FolkApiError } from "@/lib/folk/client";
 import {
   buildFolkCreatePersonInput,
   createDrizzleProposalStore,
@@ -73,14 +73,31 @@ export async function POST(
     }
 
     let liveRecord: Record<string, unknown>;
-    if (proposal.entityType === "company") {
-      liveRecord = (await folkClient.getCompany(
-        proposal.folkRecordId,
-      )) as unknown as Record<string, unknown>;
-    } else {
-      liveRecord = (await folkClient.getPerson(
-        proposal.folkRecordId,
-      )) as unknown as Record<string, unknown>;
+    try {
+      if (proposal.entityType === "company") {
+        liveRecord = (await folkClient.getCompany(
+          proposal.folkRecordId,
+        )) as unknown as Record<string, unknown>;
+      } else {
+        liveRecord = (await folkClient.getPerson(
+          proposal.folkRecordId,
+        )) as unknown as Record<string, unknown>;
+      }
+    } catch (fetchErr) {
+      if (
+        (fetchErr instanceof FolkApiError && fetchErr.status === 404) ||
+        (fetchErr instanceof Error && /\bHTTP 404\b/i.test(fetchErr.message))
+      ) {
+        return Response.json({
+          liveRecord: null,
+          notFoundInFolk: true,
+          baseSnapshot: proposal.baseSnapshotJson,
+          proposedChanges: proposal.proposedChangesJson,
+          conflicts: [],
+          note: "Record no longer exists in Folk (HTTP 404). Relink to its replacement in Folk or ignore/unlink it.",
+        });
+      }
+      throw fetchErr;
     }
 
     const conflicts = detectFolkFieldConflicts({
