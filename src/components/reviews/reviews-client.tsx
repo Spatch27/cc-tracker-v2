@@ -7,6 +7,8 @@ import type { ProposalContext } from "@/lib/governance/review-context";
 import {
   getProposalDiffRows,
   getSnapshotDisplayFields,
+  hasRealFolkRecordId,
+  isCreatePersonProposalRecord,
 } from "@/lib/governance/review-diff";
 import {
   AlertTriangle,
@@ -244,13 +246,7 @@ function isBrokenFolkLinkProposal(p: SerializedProposal): boolean {
 }
 
 function isCreatePersonProposal(p: SerializedProposal): boolean {
-  return (
-    p.targetSystem === "folk" &&
-    p.entityType === "person" &&
-    !p.folkRecordId &&
-    (p.entityId.startsWith("new:") ||
-      p.proposedChangesJson._operation === "create_person")
-  );
+  return isCreatePersonProposalRecord(p);
 }
 
 function isBreakfastStatusChangeProposal(p: SerializedProposal): boolean {
@@ -2398,7 +2394,8 @@ export function ReviewsClient({
                       ) : (
                         <>
                           {p.targetSystem === "folk" &&
-                            (p.folkRecordId || (isCreatePerson && folkConfigured)) && (
+                            (hasRealFolkRecordId(p.folkRecordId) ||
+                              (isCreatePerson && folkConfigured)) && (
                               <button
                                 type="button"
                                 disabled={busyId === p.id}

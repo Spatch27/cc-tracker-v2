@@ -2,6 +2,9 @@ import { describe, expect, it } from "vitest";
 import {
   getProposalDiffRows,
   getSnapshotDisplayFields,
+  hasRealFolkRecordId,
+  isCreatePersonProposalRecord,
+  isNewPlaceholderId,
 } from "@/lib/governance/review-diff";
 
 describe("Review Queue diff helper", () => {
@@ -124,5 +127,50 @@ describe("Review Queue diff helper", () => {
         isClearingValue: false,
       },
     ]);
+  });
+
+  it("recognizes placeholder IDs like 'new', 'new:slug', 'new_person', and '_operation: create_person'", () => {
+    expect(isNewPlaceholderId("new")).toBe(true);
+    expect(isNewPlaceholderId("NEW")).toBe(true);
+    expect(isNewPlaceholderId("new:alex-robertson")).toBe(true);
+    expect(isNewPlaceholderId("new_person")).toBe(true);
+    expect(isNewPlaceholderId("new-1")).toBe(true);
+    expect(isNewPlaceholderId("create")).toBe(true);
+    expect(isNewPlaceholderId("per_123")).toBe(false);
+    expect(isNewPlaceholderId(null)).toBe(false);
+
+    expect(hasRealFolkRecordId("per_123")).toBe(true);
+    expect(hasRealFolkRecordId("new")).toBe(false);
+    expect(hasRealFolkRecordId(null)).toBe(false);
+
+    expect(
+      isCreatePersonProposalRecord({
+        targetSystem: "folk",
+        entityType: "person",
+        folkRecordId: null,
+        entityId: "new",
+        proposedChangesJson: { fullName: "New CMO" },
+      }),
+    ).toBe(true);
+
+    expect(
+      isCreatePersonProposalRecord({
+        targetSystem: "folk",
+        entityType: "person",
+        folkRecordId: "new",
+        entityId: "new",
+        proposedChangesJson: { fullName: "New CMO" },
+      }),
+    ).toBe(true);
+
+    expect(
+      isCreatePersonProposalRecord({
+        targetSystem: "folk",
+        entityType: "person",
+        folkRecordId: "per_123",
+        entityId: "per_123",
+        proposedChangesJson: { _operation: "create_person", fullName: "Existing" },
+      }),
+    ).toBe(false);
   });
 });

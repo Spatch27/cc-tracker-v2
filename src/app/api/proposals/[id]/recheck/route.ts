@@ -7,6 +7,7 @@ import {
   createDrizzleProposalStore,
   detectFolkFieldConflicts,
   findDuplicateFolkPeople,
+  hasRealFolkRecordId,
   isCreatePersonProposal,
   stripInternalProposalKeys,
 } from "@/lib/governance/proposals";
@@ -41,7 +42,7 @@ export async function POST(
       );
     }
 
-    if (!proposal.folkRecordId) {
+    if (!hasRealFolkRecordId(proposal.folkRecordId)) {
       if (
         proposal.targetSystem === "folk" &&
         isCreatePersonProposal(proposal)

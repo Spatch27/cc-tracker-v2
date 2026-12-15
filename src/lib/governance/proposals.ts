@@ -9,6 +9,12 @@ import type {
   FolkUpdatePersonInput,
 } from "@/lib/folk/types";
 import { canonicalStringify, computeProposalHash } from "./hashing";
+import {
+  hasRealFolkRecordId,
+  isCreatePersonProposalRecord,
+} from "./review-diff";
+
+export { hasRealFolkRecordId };
 
 export type ProposalStatus =
   | "pending_review"
@@ -192,12 +198,7 @@ export function isCreatePersonProposal(params: {
   entityId: string;
   proposedChangesJson: Record<string, unknown>;
 }): boolean {
-  return (
-    params.entityType === "person" &&
-    !params.folkRecordId &&
-    (params.entityId.startsWith("new:") ||
-      params.proposedChangesJson._operation === "create_person")
-  );
+  return isCreatePersonProposalRecord(params);
 }
 
 const STRING_OR_NULL_FOLK_FIELDS = new Set([
@@ -612,10 +613,14 @@ export class ProposalGovernanceService {
     observedAt?: Date;
     idempotencyKey?: string | null;
   }): Promise<ChangeProposalRecord> {
+    const normalizedFolkRecordId = hasRealFolkRecordId(input.folkRecordId)
+      ? input.folkRecordId!.trim()
+      : null;
+
     if (input.targetSystem === "folk") {
       validateFolkProposalChanges({
         entityType: input.entityType,
-        folkRecordId: input.folkRecordId ?? null,
+        folkRecordId: normalizedFolkRecordId,
         entityId: input.entityId,
         proposedChangesJson: input.proposedChangesJson,
       });
@@ -630,7 +635,7 @@ export class ProposalGovernanceService {
       targetSystem: input.targetSystem,
       entityType: input.entityType,
       entityId: input.entityId,
-      folkRecordId: input.folkRecordId ?? null,
+      folkRecordId: normalizedFolkRecordId,
       proposedChangesJson: input.proposedChangesJson,
     });
 
@@ -638,7 +643,7 @@ export class ProposalGovernanceService {
       targetSystem: input.targetSystem,
       entityType: input.entityType,
       entityId: input.entityId,
-      folkRecordId: input.folkRecordId ?? null,
+      folkRecordId: normalizedFolkRecordId,
       proposedByAgentId: input.proposedByAgentId ?? null,
       proposedByUserId: input.proposedByUserId ?? null,
       summary: input.summary,
@@ -870,7 +875,9 @@ export class ProposalGovernanceService {
         return { proposal: applied, outcome: "applied", createdFolkId };
       }
 
-      const folkId = existing.folkRecordId ?? existing.entityId;
+      const folkId = hasRealFolkRecordId(existing.folkRecordId)
+        ? existing.folkRecordId!.trim()
+        : existing.entityId.trim();
       const sanitizedChanges = stripInternalProposalKeys(existing.proposedChangesJson);
 
       if (existing.entityType === "person") {

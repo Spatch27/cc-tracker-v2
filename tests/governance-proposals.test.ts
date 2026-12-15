@@ -8,6 +8,7 @@ import {
   detectFolkFieldConflicts,
   DisallowedFolkFieldError,
   ForbiddenGovernanceActionError,
+  isCreatePersonProposal,
   ProposalConflictError,
   ProposalGovernanceService,
   UnsupportedTrackerProposalError,
@@ -999,5 +1000,51 @@ describe("proposal governance (Phase 1 exit check)", () => {
     expect(conflictFolkClient.updatePerson).toHaveBeenCalledWith("per_123", {
       description: "Existing Folk note\n\nNew note",
     });
+  });
+
+  it("treats entityId 'new' and placeholder folkRecordId 'new' as create-person proposals instead of calling GET /people/new", async () => {
+    const store = createInMemoryProposalStore();
+    const service = new ProposalGovernanceService(store);
+    const folkClient = createFakeFolkClient(basePerson);
+
+    const proposal = await service.createProposal({
+      targetSystem: "folk",
+      entityType: "person",
+      entityId: "new",
+      folkRecordId: "new",
+      summary: "Create Niki Ratcliffe at N Brown Group",
+      proposedChangesJson: {
+        fullName: "Niki Ratcliffe",
+        jobTitle: "CMO",
+        emails: ["niki@nbrowngroup.co.uk"],
+        companies: [{ id: "cmp_nbrown", name: "N Brown Group" }],
+      },
+      baseSnapshotJson: {},
+    });
+
+    expect(proposal.folkRecordId).toBeNull();
+    expect(isCreatePersonProposal(proposal)).toBe(true);
+
+    await service.approveProposal({
+      proposalId: proposal.id,
+      approverUserId: "founder_tim",
+      actorType: "human",
+    });
+
+    const applied = await service.applyApprovedProposal({
+      proposalId: proposal.id,
+      folkClient,
+    });
+
+    expect(applied.outcome).toBe("applied");
+    expect(applied.createdFolkId).toBe("per_created_999");
+    expect(folkClient.createPerson).toHaveBeenCalledWith({
+      fullName: "Niki Ratcliffe",
+      jobTitle: "CMO",
+      emails: ["niki@nbrowngroup.co.uk"],
+      companies: [{ id: "cmp_nbrown", name: "N Brown Group" }],
+    });
+    expect(folkClient.getPerson).not.toHaveBeenCalledWith("new");
+    expect(folkClient.getPerson).toHaveBeenCalledWith("per_created_999");
   });
 });
