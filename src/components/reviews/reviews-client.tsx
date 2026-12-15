@@ -2410,6 +2410,26 @@ export function ReviewsClient({
                               </button>
                             )}
 
+                          {p.status === "conflict" &&
+                            p.targetSystem === "folk" &&
+                            !isCreatePerson &&
+                            !recheck?.notFoundInFolk &&
+                            !(recheck && recheck.conflicts.length > 0) && (
+                              <button
+                                type="button"
+                                disabled={busyId === p.id}
+                                onClick={() =>
+                                  handleDecision(p, "resolve_conflict_apply", {
+                                    resolvedChangesJson: p.proposedChangesJson,
+                                    refreshedBaseSnapshotJson: p.baseSnapshotJson,
+                                  })
+                                }
+                                className="inline-flex items-center gap-1 rounded-lg bg-accent px-3 py-1.5 text-xs font-semibold text-accent-foreground hover:opacity-90"
+                              >
+                                {recheck ? "Apply to Folk" : "Retry Apply to Folk"}
+                              </button>
+                            )}
+
                           {p.status === "approved" && (
                             <button
                               type="button"

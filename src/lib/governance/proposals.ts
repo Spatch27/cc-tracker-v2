@@ -473,6 +473,24 @@ export async function findDuplicateFolkPeople(
   return Array.from(matchesById.values());
 }
 
+function normalizeFolkFieldForDrift(value: unknown): unknown {
+  if (value === null || value === undefined) return null;
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    return trimmed.length > 0 ? trimmed : null;
+  }
+  if (Array.isArray(value)) {
+    if (value.every((item) => typeof item === "string")) {
+      const cleaned = value
+        .map((item) => item.trim())
+        .filter((item) => item.length > 0);
+      return cleaned.length > 0 ? cleaned : null;
+    }
+    return value.length > 0 ? value : null;
+  }
+  return value;
+}
+
 export function detectFolkFieldConflicts(params: {
   proposedChanges: Record<string, unknown>;
   baseSnapshot: Record<string, unknown>;
@@ -483,7 +501,10 @@ export function detectFolkFieldConflicts(params: {
     if (field.startsWith("_")) continue;
     const baseValue = params.baseSnapshot[field];
     const liveFolkValue = params.liveRecord[field];
-    if (canonicalStringify(baseValue ?? null) !== canonicalStringify(liveFolkValue ?? null)) {
+    if (
+      canonicalStringify(normalizeFolkFieldForDrift(baseValue)) !==
+      canonicalStringify(normalizeFolkFieldForDrift(liveFolkValue))
+    ) {
       conflicts.push({
         field,
         baseValue: baseValue ?? null,

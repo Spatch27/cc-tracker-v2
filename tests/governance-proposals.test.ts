@@ -5,6 +5,7 @@ import type { FolkClientInterface, FolkCompany, FolkPerson } from "@/lib/folk/ty
 import {
   ApprovalRequiredError,
   ApprovalStaleError,
+  detectFolkFieldConflicts,
   DisallowedFolkFieldError,
   ForbiddenGovernanceActionError,
   ProposalConflictError,
@@ -872,5 +873,110 @@ describe("proposal governance (Phase 1 exit check)", () => {
         founderUserId: "founder_ben",
       }),
     ).rejects.toBeInstanceOf(UnsupportedTrackerProposalError);
+  });
+
+  it("treats equivalent empty values and whitespace as no drift, while still catching real Folk notes", async () => {
+    // 1. missing/null description in baseSnapshot vs empty/whitespace string in live Folk -> 0 conflicts
+    expect(
+      detectFolkFieldConflicts({
+        proposedChanges: { description: "New note from Grok Bot" },
+        baseSnapshot: {},
+        liveRecord: { description: "   " },
+      }),
+    ).toEqual([]);
+
+    expect(
+      detectFolkFieldConflicts({
+        proposedChanges: { description: "New note from Grok Bot" },
+        baseSnapshot: { description: null },
+        liveRecord: { description: "" },
+      }),
+    ).toEqual([]);
+
+    // 2. missing/null emails vs empty array [] in live Folk -> 0 conflicts
+    expect(
+      detectFolkFieldConflicts({
+        proposedChanges: { emails: ["new@example.com"] },
+        baseSnapshot: {},
+        liveRecord: { emails: [] },
+      }),
+    ).toEqual([]);
+
+    expect(
+      detectFolkFieldConflicts({
+        proposedChanges: { emails: ["new@example.com"] },
+        baseSnapshot: { emails: null },
+        liveRecord: { emails: [] },
+      }),
+    ).toEqual([]);
+
+    // 3. trailing whitespace differences -> 0 conflicts
+    expect(
+      detectFolkFieldConflicts({
+        proposedChanges: { jobTitle: "CMO" },
+        baseSnapshot: { jobTitle: "Head of Marketing" },
+        liveRecord: { jobTitle: "Head of Marketing " },
+      }),
+    ).toEqual([]);
+
+    // 4. End-to-end applyApprovedProposal succeeds when snapshot omitted empty description vs live Folk ""
+    const store = createInMemoryProposalStore();
+    const service = new ProposalGovernanceService(store);
+    const emptyDescPerson: FolkPerson = {
+      ...basePerson,
+      description: "",
+    };
+    const folkClient = createFakeFolkClient(emptyDescPerson);
+
+    const cleanProposal = await service.createProposal({
+      targetSystem: "folk",
+      entityType: "person",
+      entityId: "per_123",
+      folkRecordId: "per_123",
+      summary: "Jo Monro note update",
+      proposedChangesJson: { description: "15 Dec 2026: Head of Marketing" },
+      baseSnapshotJson: { fullName: "Jo Monro", jobTitle: "Head of Marketing" },
+    });
+    await service.approveProposal({
+      proposalId: cleanProposal.id,
+      approverUserId: "founder_tim",
+      actorType: "human",
+    });
+    const applied = await service.applyApprovedProposal({
+      proposalId: cleanProposal.id,
+      folkClient,
+    });
+    expect(applied.outcome).toBe("applied");
+    expect(folkClient.updatePerson).toHaveBeenCalledWith("per_123", {
+      description: "15 Dec 2026: Head of Marketing",
+    });
+
+    // 5. Real drift (non-empty note in Folk) still flags a conflict and does not overwrite Folk
+    const existingNotePerson: FolkPerson = {
+      ...basePerson,
+      description: "Existing Folk note",
+    };
+    const conflictFolkClient = createFakeFolkClient(existingNotePerson);
+    const conflictProposal = await service.createProposal({
+      targetSystem: "folk",
+      entityType: "person",
+      entityId: "per_123",
+      folkRecordId: "per_123",
+      summary: "Note update when Folk already has a note",
+      proposedChangesJson: { description: "New note" },
+      baseSnapshotJson: {},
+    });
+    await service.approveProposal({
+      proposalId: conflictProposal.id,
+      approverUserId: "founder_tim",
+      actorType: "human",
+    });
+    const conflicted = await service.applyApprovedProposal({
+      proposalId: conflictProposal.id,
+      folkClient: conflictFolkClient,
+    });
+    expect(conflicted.outcome).toBe("conflict");
+    expect(conflicted.conflicts?.[0]?.liveFolkValue).toBe("Existing Folk note");
+    expect(conflictFolkClient.updatePerson).not.toHaveBeenCalled();
   });
 });
