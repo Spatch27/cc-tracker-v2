@@ -25,6 +25,7 @@ import {
   deriveChaseCount,
 } from "@/lib/breakfasts/rules";
 import {
+  getGoldAccountsNextActions,
   listGoldAccountsSummary,
   loadGoldAccountWorkspace,
 } from "@/lib/gold-lists/queries";
@@ -123,6 +124,21 @@ export const MCP_TOOLS: readonly McpToolDefinition[] = [
         goldAccountId: { type: "string", description: "UUID of the Gold account." },
       },
       required: ["goldAccountId"],
+    },
+  },
+  {
+    name: "get_next_actions",
+    description:
+      "Return ranked Gold List accounts that need attention next (reply reviews, overdue actions, missing contacts, new leaders, stale outreach/verification checks, breakfast fits, and T/P/D/T gaps), automatically excluding held accounts unless includeOnHold is true.",
+    requiredScope: "read:context",
+    inputSchema: {
+      type: "object",
+      properties: {
+        ownerEmail: { type: "string", description: "Optional founder email filter." },
+        includeOnHold: { type: "boolean", description: "Include held accounts without replies (default false)." },
+        onlyStale: { type: "boolean", description: "Only return accounts unverified or verified >= 30 days ago." },
+        limit: { type: "integer", description: "Max accounts to return (1-100, default 20)." },
+      },
     },
   },
   {
@@ -288,7 +304,7 @@ export const MCP_TOOLS: readonly McpToolDefinition[] = [
   {
     name: "update_gold_account_contact",
     description:
-      "Update a mapped Gold List contact in the tracker (e.g. mark Former when someone has left the company, change roleCategory, or edit notes) or record a missing role Gap. Tracker-only: never modifies Folk CRM. Records full audit logs.",
+      "Update a mapped Gold List contact in the tracker (e.g. mark Former when someone has left the company, change roleCategory, or edit notes), add a missing role Gap, or stamp lastVerifiedAt ('verify'). Tracker-only: never modifies Folk CRM. Records full audit logs.",
     requiredScope: "propose:research",
     inputSchema: {
       type: "object",
@@ -296,8 +312,8 @@ export const MCP_TOOLS: readonly McpToolDefinition[] = [
         goldAccountId: { type: "string", description: "UUID of the Gold List account." },
         operation: {
           type: "string",
-          enum: ["update", "add_gap"],
-          description: "Defaults to 'update'. Use 'add_gap' when adding an unmapped role gap.",
+          enum: ["update", "add_gap", "verify"],
+          description: "Defaults to 'update'. Use 'add_gap' for an unmapped role gap, or 'verify' to stamp lastVerifiedAt after confirming details are current.",
         },
         contactId: {
           type: "string",
@@ -370,6 +386,75 @@ export const MCP_TOOLS: readonly McpToolDefinition[] = [
         sourceNote: { type: "string" },
       },
       required: ["goldAccountId", "dimension", "summary"],
+    },
+  },
+  {
+    name: "batch_add_signals",
+    description:
+      "Record up to 50 buying signals across Gold List accounts in one call, deduplicating identical titles per account and returning per-item results and errors. Tracker-only: never modifies Folk CRM.",
+    requiredScope: "propose:research",
+    inputSchema: {
+      type: "object",
+      properties: {
+        items: {
+          type: "array",
+          maxItems: 50,
+          items: {
+            type: "object",
+            properties: {
+              goldAccountId: { type: "string" },
+              signalType: {
+                type: "string",
+                enum: [
+                  "leadership_change",
+                  "funding",
+                  "consolidation",
+                  "integration",
+                  "acquisition",
+                  "other",
+                ],
+              },
+              title: { type: "string" },
+              details: { type: "string" },
+              factType: { type: "string", enum: ["verified", "interpretation", "unknown"] },
+              signalDate: { type: "string" },
+              sourceUrl: { type: "string" },
+              sourceNote: { type: "string" },
+            },
+            required: ["goldAccountId", "signalType", "title"],
+          },
+        },
+      },
+      required: ["items"],
+    },
+  },
+  {
+    name: "batch_add_intel",
+    description:
+      "Add up to 50 Team, Process, Data, or Tech intelligence notes across Gold List accounts in one call, deduplicating identical summaries per account and returning per-item results and errors. Tracker-only: never modifies Folk CRM.",
+    requiredScope: "propose:research",
+    inputSchema: {
+      type: "object",
+      properties: {
+        items: {
+          type: "array",
+          maxItems: 50,
+          items: {
+            type: "object",
+            properties: {
+              goldAccountId: { type: "string" },
+              dimension: { type: "string", enum: ["team", "process", "data", "tech"] },
+              summary: { type: "string" },
+              factType: { type: "string", enum: ["verified", "interpretation", "unknown"] },
+              evidenceDate: { type: "string" },
+              sourceUrl: { type: "string" },
+              sourceNote: { type: "string" },
+            },
+            required: ["goldAccountId", "dimension", "summary"],
+          },
+        },
+      },
+      required: ["items"],
     },
   },
   {
@@ -709,7 +794,7 @@ const proposeInviteeStatusArgsSchema = z
 
 const updateGoldContactArgsSchema = z.object({
   goldAccountId: z.string().uuid(),
-  operation: z.enum(["update", "add_gap"]).optional(),
+  operation: z.enum(["update", "add_gap", "verify"]).optional(),
   contactId: z.string().uuid().nullable().optional(),
   folkPersonLinkId: z.string().uuid().nullable().optional(),
   coverageStatus: z.enum(["mapped", "gap", "former"]).optional(),
@@ -819,6 +904,21 @@ const listProposalsArgsSchema = z.object({
     .optional(),
   since: z.string().optional(),
   limit: z.number().int().min(1).max(100).optional(),
+});
+
+const getNextActionsArgsSchema = z.object({
+  ownerEmail: z.string().nullable().optional(),
+  includeOnHold: z.boolean().optional(),
+  onlyStale: z.boolean().optional(),
+  limit: z.number().int().min(1).max(100).optional(),
+});
+
+const batchAddSignalsArgsSchema = z.object({
+  items: z.array(addGoldSignalArgsSchema).min(1).max(50),
+});
+
+const batchAddIntelArgsSchema = z.object({
+  items: z.array(addGoldIntelArgsSchema).min(1).max(50),
 });
 
 function buildAgentHistoryNote(
@@ -1000,6 +1100,12 @@ export function createDefaultMcpHandlers(agent: AgentIdentityRecord): McpToolHan
       const goldAccountId = z.string().uuid().parse(args.goldAccountId);
       const db = getDb();
       return loadGoldAccountWorkspace(db, goldAccountId);
+    },
+
+    async get_next_actions(args) {
+      if (!isDatabaseConfigured()) throw new Error("Database is not configured");
+      const input = getNextActionsArgsSchema.parse(args);
+      return getGoldAccountsNextActions(getDb(), input);
     },
 
     async submit_research_proposal(args) {
@@ -1260,6 +1366,104 @@ export function createDefaultMcpHandlers(agent: AgentIdentityRecord): McpToolHan
         actorAgentId: agent.id,
         actorLabel: agent.name,
       });
+    },
+
+    async batch_add_signals(args) {
+      if (!isDatabaseConfigured()) throw new Error("Database is not configured");
+      const input = batchAddSignalsArgsSchema.parse(args);
+      const db = getDb();
+      const results: Array<{
+        index: number;
+        goldAccountId: string;
+        signalId: string;
+        deduplicated: boolean;
+      }> = [];
+      const errors: Array<{ index: number; goldAccountId: string; error: string }> =
+        [];
+      let deduplicatedCount = 0;
+
+      for (let idx = 0; idx < input.items.length; idx += 1) {
+        const item = input.items[idx];
+        try {
+          const res = await recordGoldAccountSignal(db, {
+            ...item,
+            actorType: "agent",
+            actorUserId: null,
+            actorAgentId: agent.id,
+            actorLabel: agent.name,
+          });
+          if (res.deduplicated) deduplicatedCount += 1;
+          results.push({
+            index: idx,
+            goldAccountId: item.goldAccountId,
+            signalId: res.signal.id,
+            deduplicated: res.deduplicated,
+          });
+        } catch (err) {
+          errors.push({
+            index: idx,
+            goldAccountId: item.goldAccountId,
+            error: err instanceof Error ? err.message : "Failed to record signal",
+          });
+        }
+      }
+
+      return {
+        succeededCount: results.length,
+        deduplicatedCount,
+        failedCount: errors.length,
+        results,
+        errors,
+      };
+    },
+
+    async batch_add_intel(args) {
+      if (!isDatabaseConfigured()) throw new Error("Database is not configured");
+      const input = batchAddIntelArgsSchema.parse(args);
+      const db = getDb();
+      const results: Array<{
+        index: number;
+        goldAccountId: string;
+        intelligenceId: string;
+        deduplicated: boolean;
+      }> = [];
+      const errors: Array<{ index: number; goldAccountId: string; error: string }> =
+        [];
+      let deduplicatedCount = 0;
+
+      for (let idx = 0; idx < input.items.length; idx += 1) {
+        const item = input.items[idx];
+        try {
+          const res = await recordGoldAccountIntel(db, {
+            ...item,
+            actorType: "agent",
+            actorUserId: null,
+            actorAgentId: agent.id,
+            actorLabel: agent.name,
+          });
+          if (res.deduplicated) deduplicatedCount += 1;
+          results.push({
+            index: idx,
+            goldAccountId: item.goldAccountId,
+            intelligenceId: res.intelligence.id,
+            deduplicated: res.deduplicated,
+          });
+        } catch (err) {
+          errors.push({
+            index: idx,
+            goldAccountId: item.goldAccountId,
+            error: err instanceof Error ? err.message : "Failed to record intel",
+          });
+        }
+      }
+
+      return {
+        succeededCount: results.length,
+        deduplicatedCount,
+        failedCount: errors.length,
+        results,
+        errors,
+      };
     },
 
     async map_contact_to_account(args) {

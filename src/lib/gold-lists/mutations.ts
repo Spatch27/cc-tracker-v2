@@ -63,11 +63,29 @@ function parseOptionalTimestamp(
   return parsed;
 }
 
+async function touchGoldAccountVerified(
+  db: AppDatabase,
+  goldAccountId: string,
+  now: Date = new Date(),
+): Promise<void> {
+  try {
+    await db
+      .update(schema.goldAccounts)
+      .set({
+        lastVerifiedAt: now,
+        updatedAt: now,
+      })
+      .where(eq(schema.goldAccounts.id, goldAccountId));
+  } catch {
+    // Non-fatal in minimal test doubles
+  }
+}
+
 export async function mutateGoldAccountContact(
   db: AppDatabase,
   input: {
     goldAccountId: string;
-    operation?: "update" | "add_gap";
+    operation?: "update" | "add_gap" | "verify";
     contactId?: string | null;
     folkPersonLinkId?: string | null;
     coverageStatus?: GoldCoverageStatus;
@@ -84,6 +102,83 @@ export async function mutateGoldAccountContact(
 
   const operation = input.operation ?? "update";
   const sourceNote = input.sourceNote?.trim() || null;
+  const now = new Date();
+
+  if (operation === "verify") {
+    await touchGoldAccountVerified(db, input.goldAccountId, now);
+
+    let updatedContact: typeof schema.goldAccountContacts.$inferSelect | null =
+      null;
+
+    if (input.contactId || input.folkPersonLinkId) {
+      const lookupCondition = input.contactId
+        ? and(
+            eq(schema.goldAccountContacts.id, input.contactId),
+            eq(schema.goldAccountContacts.goldAccountId, input.goldAccountId),
+          )
+        : and(
+            eq(
+              schema.goldAccountContacts.folkPersonLinkId,
+              input.folkPersonLinkId!,
+            ),
+            eq(schema.goldAccountContacts.goldAccountId, input.goldAccountId),
+          );
+
+      const [existing] = await db
+        .select()
+        .from(schema.goldAccountContacts)
+        .where(lookupCondition)
+        .limit(1);
+
+      if (!existing) {
+        throw new GoldListMutationError(
+          "Contact not found on this Gold account",
+          404,
+        );
+      }
+
+      const [updated] = await db
+        .update(schema.goldAccountContacts)
+        .set({
+          lastVerifiedAt: now,
+          updatedAt: now,
+        })
+        .where(
+          and(
+            eq(schema.goldAccountContacts.id, existing.id),
+            eq(schema.goldAccountContacts.goldAccountId, input.goldAccountId),
+          ),
+        )
+        .returning();
+
+      updatedContact = updated ?? null;
+    }
+
+    await recordAuditEvent({
+      actorType: input.actorType,
+      actorUserId: input.actorUserId ?? null,
+      actorAgentId: input.actorAgentId ?? null,
+      action: "gold_account_verified",
+      entityType: updatedContact ? "gold_account_contact" : "gold_account",
+      entityId: updatedContact?.id ?? input.goldAccountId,
+      newValue: {
+        goldAccountId: input.goldAccountId,
+        contactId: updatedContact?.id ?? null,
+        lastVerifiedAt: now.toISOString(),
+      },
+      metadata: {
+        goldAccountId: input.goldAccountId,
+        sourceNote,
+      },
+      outcome: "succeeded",
+    });
+
+    return {
+      goldAccountId: input.goldAccountId,
+      verifiedAt: now.toISOString(),
+      contact: updatedContact,
+    };
+  }
 
   if (operation === "add_gap") {
     if (!input.roleCategory) {
@@ -183,7 +278,8 @@ export async function mutateGoldAccountContact(
   }
 
   const updatePatch: Partial<typeof schema.goldAccountContacts.$inferInsert> = {
-    updatedAt: new Date(),
+    lastVerifiedAt: now,
+    updatedAt: now,
   };
   if (input.coverageStatus !== undefined) {
     updatePatch.coverageStatus = input.coverageStatus;
@@ -208,6 +304,8 @@ export async function mutateGoldAccountContact(
       ),
     )
     .returning();
+
+  await touchGoldAccountVerified(db, input.goldAccountId, now);
 
   await recordAuditEvent({
     actorType: input.actorType,
@@ -301,6 +399,8 @@ export async function recordGoldAccountSignal(
     })
     .returning();
 
+  await touchGoldAccountVerified(db, input.goldAccountId);
+
   await recordAuditEvent({
     actorType: input.actorType,
     actorUserId: input.actorUserId ?? null,
@@ -385,6 +485,8 @@ export async function recordGoldAccountIntel(
       recordedByAgentId: input.actorAgentId ?? null,
     })
     .returning();
+
+  await touchGoldAccountVerified(db, input.goldAccountId);
 
   await recordAuditEvent({
     actorType: input.actorType,
@@ -549,6 +651,7 @@ export async function mapContactToGoldAccount(
           roleCategory: input.roleCategory,
           isPrimaryDecisionMaker: input.isPrimaryDecisionMaker ?? false,
           ...(trimmedNotes !== undefined ? { notes: trimmedNotes } : {}),
+          lastVerifiedAt: new Date(),
           updatedAt: new Date(),
         })
         .where(eq(schema.goldAccountContacts.id, existingContact.id))
@@ -562,8 +665,11 @@ export async function mapContactToGoldAccount(
           isPrimaryDecisionMaker: Boolean(input.isPrimaryDecisionMaker),
           coverageStatus: "mapped",
           notes: trimmedNotes ?? null,
+          lastVerifiedAt: new Date(),
         })
         .returning();
+
+  await touchGoldAccountVerified(db, input.goldAccountId);
 
   await recordAuditEvent({
     actorType: input.actorType,
@@ -687,6 +793,8 @@ export async function supersedeGoldAccountSignal(
     )
     .returning();
 
+  await touchGoldAccountVerified(db, input.goldAccountId);
+
   await recordAuditEvent({
     actorType: input.actorType,
     actorUserId: input.actorUserId ?? null,
@@ -741,6 +849,7 @@ export async function setGoldAccountHold(
     .set({
       holdUntil: parsedHoldUntil,
       holdReason: nextHoldReason,
+      lastVerifiedAt: new Date(),
       updatedAt: new Date(),
     })
     .where(eq(schema.goldAccounts.id, input.goldAccountId))

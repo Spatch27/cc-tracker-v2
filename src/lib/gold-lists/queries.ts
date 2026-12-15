@@ -3,8 +3,10 @@ import type { AppDatabase } from "@/db";
 import { schema } from "@/db";
 import { ensureAllowlistedFounders } from "@/lib/founders";
 import {
+  computeAccountMomentumCue,
   deduplicateTimelineActivities,
   evaluateAccountFit,
+  isAccountOnHold,
   type GoldDimension,
 } from "./rules";
 
@@ -271,6 +273,166 @@ export async function listGoldAccountsSummary(db: AppDatabase) {
     founders,
     ownerCounts,
     accounts: enriched,
+  };
+}
+
+export async function getGoldAccountsNextActions(
+  db: AppDatabase,
+  params?: {
+    ownerEmail?: string | null;
+    includeOnHold?: boolean;
+    onlyStale?: boolean;
+    limit?: number;
+    now?: Date;
+  },
+) {
+  const now = params?.now ?? new Date();
+  const limit = Math.max(1, Math.min(100, params?.limit ?? 20));
+  const summary = await listGoldAccountsSummary(db);
+
+  let matchingOwnerId: string | null = null;
+  if (params?.ownerEmail && params.ownerEmail.trim()) {
+    const wanted = params.ownerEmail.trim().toLowerCase();
+    const matchedFounder = summary.founders.find(
+      (f) => f.email.toLowerCase() === wanted,
+    );
+    if (!matchedFounder) {
+      return {
+        generatedAt: now.toISOString(),
+        totalActive: 0,
+        totalOnHold: 0,
+        returnedCount: 0,
+        items: [],
+      };
+    }
+    matchingOwnerId = matchedFounder.id;
+  }
+
+  const scopedActive = summary.accounts.filter(
+    (a) =>
+      a.status === "active" &&
+      (matchingOwnerId === null || a.ownerUserId === matchingOwnerId),
+  );
+
+  let totalOnHold = 0;
+
+  const scored = scopedActive.map((acc) => {
+    const onHold = isAccountOnHold(acc.holdUntil, now);
+    if (onHold) totalOnHold += 1;
+
+    const cue = computeAccountMomentumCue(
+      {
+        mappedContactsCount: acc.mappedContactsCount,
+        formerContactsCount: acc.formerContactsCount,
+        needsReviewActionsCount: acc.needsReviewActionsCount,
+        overdueActionsCount: acc.overdueActionsCount,
+        latestSignal: acc.latestSignal,
+        lastActivityAt: acc.lastActivityAt,
+        upcomingBreakfastLabel: acc.upcomingBreakfastLabel,
+        dimensionsCoveredCount: acc.dimensionsCovered.length,
+        holdUntil: acc.holdUntil,
+        holdReason: acc.holdReason,
+        lastVerifiedAt: acc.lastVerifiedAt,
+      },
+      now,
+    );
+
+    const daysSinceActivity = acc.lastActivityAt
+      ? Math.max(
+          0,
+          Math.floor(
+            (now.getTime() - acc.lastActivityAt.getTime()) /
+              (24 * 60 * 60 * 1000),
+          ),
+        )
+      : null;
+
+    const daysSinceVerified = acc.lastVerifiedAt
+      ? Math.max(
+          0,
+          Math.floor(
+            (now.getTime() - acc.lastVerifiedAt.getTime()) /
+              (24 * 60 * 60 * 1000),
+          ),
+        )
+      : null;
+
+    const needsVerification =
+      daysSinceVerified === null || daysSinceVerified >= 30;
+
+    return {
+      accountId: acc.id,
+      companyName: acc.companyName,
+      companyDomain: acc.companyDomain,
+      ownerUserId: acc.ownerUserId,
+      ownerName: acc.ownerName,
+      cue,
+      isOnHold: onHold,
+      holdUntil: acc.holdUntil ? acc.holdUntil.toISOString() : null,
+      holdReason: acc.holdReason ?? null,
+      primaryContact: acc.primaryContact,
+      mappedContactsCount: acc.mappedContactsCount,
+      coverageGapsCount: acc.coverageGapsCount,
+      formerContactsCount: acc.formerContactsCount,
+      dimensionsCovered: acc.dimensionsCovered,
+      latestSignal: acc.latestSignal
+        ? {
+            ...acc.latestSignal,
+            signalDate: acc.latestSignal.signalDate
+              ? acc.latestSignal.signalDate.toISOString()
+              : null,
+          }
+        : null,
+      openActionsCount: acc.openActionsCount,
+      needsReviewActionsCount: acc.needsReviewActionsCount,
+      overdueActionsCount: acc.overdueActionsCount,
+      upcomingBreakfastLabel: acc.upcomingBreakfastLabel,
+      daysSinceActivity,
+      daysSinceVerified,
+      needsVerification,
+      lastActivityAt: acc.lastActivityAt ? acc.lastActivityAt.toISOString() : null,
+      lastVerifiedAt: acc.lastVerifiedAt ? acc.lastVerifiedAt.toISOString() : null,
+    };
+  });
+
+  const filtered = scored
+    .filter((item) => {
+      if (
+        !params?.includeOnHold &&
+        item.isOnHold &&
+        item.needsReviewActionsCount === 0
+      ) {
+        return false;
+      }
+      if (params?.onlyStale && !item.needsVerification) {
+        return false;
+      }
+      return true;
+    })
+    .sort((a, b) => {
+      if (b.cue.priorityScore !== a.cue.priorityScore) {
+        return b.cue.priorityScore - a.cue.priorityScore;
+      }
+      const aUnverified = a.daysSinceVerified === null ? 1 : 0;
+      const bUnverified = b.daysSinceVerified === null ? 1 : 0;
+      if (bUnverified !== aUnverified) {
+        return bUnverified - aUnverified;
+      }
+      const aDays = a.daysSinceVerified ?? 0;
+      const bDays = b.daysSinceVerified ?? 0;
+      if (bDays !== aDays) {
+        return bDays - aDays;
+      }
+      return a.companyName.localeCompare(b.companyName);
+    })
+    .slice(0, limit);
+
+  return {
+    generatedAt: now.toISOString(),
+    totalActive: scopedActive.length,
+    totalOnHold,
+    returnedCount: filtered.length,
+    items: filtered,
   };
 }
 

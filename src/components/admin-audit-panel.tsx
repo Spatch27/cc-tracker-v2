@@ -39,12 +39,12 @@ export function AdminAuditPanel({
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
-  async function refreshAudit() {
+  async function fetchAudit(nextActor = actorFilter, nextQuery = query) {
     setLoading(true);
     try {
-      const params = new URLSearchParams({ limit: "100" });
-      if (actorFilter !== "all") params.set("actorType", actorFilter);
-      if (query.trim()) params.set("q", query.trim());
+      const params = new URLSearchParams({ limit: "200" });
+      if (nextActor !== "all") params.set("actorType", nextActor);
+      if (nextQuery.trim()) params.set("q", nextQuery.trim());
       const res = await fetch(`/api/admin/audit?${params.toString()}`);
       if (res.ok) {
         const data = await res.json();
@@ -93,7 +93,7 @@ export function AdminAuditPanel({
           <button
             type="button"
             disabled={!dbReady || loading}
-            onClick={refreshAudit}
+            onClick={() => fetchAudit()}
             className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface-elevated px-3 py-1.5 text-xs hover:border-accent/50 disabled:opacity-40 self-start"
           >
             <RefreshCw className={`h-3.5 w-3.5 text-accent ${loading ? "animate-spin" : ""}`} />
@@ -101,20 +101,30 @@ export function AdminAuditPanel({
           </button>
         </div>
 
-      <div className="flex flex-col sm:flex-row gap-2 text-xs">
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          fetchAudit();
+        }}
+        className="flex flex-col sm:flex-row gap-2 text-xs"
+      >
         <div className="relative flex-1">
           <Search className="h-3.5 w-3.5 text-muted absolute left-3 top-2.5" />
           <input
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Filter by action, entity type, actor, or outcome..."
+            placeholder="Filter by action, entity type, actor, or outcome (press Enter to search DB)..."
             className="w-full rounded-lg border border-border bg-surface-elevated pl-8 pr-3 py-1.5"
           />
         </div>
         <select
           value={actorFilter}
-          onChange={(e) => setActorFilter(e.target.value)}
+          onChange={(e) => {
+            const next = e.target.value;
+            setActorFilter(next);
+            fetchAudit(next, query);
+          }}
           className="rounded-lg border border-border bg-surface-elevated px-3 py-1.5"
         >
           <option value="all">All Actors</option>
@@ -122,7 +132,14 @@ export function AdminAuditPanel({
           <option value="agent">AI Agents</option>
           <option value="system">System</option>
         </select>
-      </div>
+        <button
+          type="submit"
+          disabled={!dbReady || loading}
+          className="rounded-lg border border-border bg-surface-elevated px-3 py-1.5 hover:border-accent/50 disabled:opacity-40"
+        >
+          Search
+        </button>
+      </form>
 
       {visible.length === 0 ? (
         <p className="text-xs text-muted py-4">

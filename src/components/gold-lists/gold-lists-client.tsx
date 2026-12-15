@@ -65,6 +65,16 @@ export interface GoldListItem {
   upcomingBreakfastCount?: number;
   upcomingBreakfastLabel?: string | null;
   lastActivityAt: string | null;
+  lastVerifiedAt?: string | null;
+}
+
+export interface SerializedBulkSyncRun {
+  status: string;
+  recordsRead: number;
+  startedAt: string;
+  finishedAt: string | null;
+  visibilityGapNote: string | null;
+  errorSummary: string | null;
 }
 
 interface FolkCompanyOption {
@@ -112,6 +122,7 @@ export function GoldListsClient({
   founders,
   initialOwnerCounts,
   currentFounderUserId,
+  initialLastBulkSync = null,
   dbReady,
   nowIso,
 }: {
@@ -119,6 +130,7 @@ export function GoldListsClient({
   founders: FounderOption[];
   initialOwnerCounts: Record<string, number>;
   currentFounderUserId: string | null;
+  initialLastBulkSync?: SerializedBulkSyncRun | null;
   dbReady: boolean;
   nowIso?: string;
 }) {
@@ -138,6 +150,9 @@ export function GoldListsClient({
   const [bulkSyncing, setBulkSyncing] = useState(false);
   const [bulkSyncProgress, setBulkSyncProgress] = useState<string | null>(null);
   const [syncNotice, setSyncNotice] = useState<string | null>(null);
+  const [lastBulkSync, setLastBulkSync] = useState<SerializedBulkSyncRun | null>(
+    initialLastBulkSync,
+  );
 
   const [companyQuery, setCompanyQuery] = useState("");
   const [folkCompanies, setFolkCompanies] = useState<FolkCompanyOption[]>([]);
@@ -160,6 +175,7 @@ export function GoldListsClient({
     setBulkSyncProgress("Starting sync...");
 
     let totalProcessed = 0;
+    let totalRead = 0;
     let totalInserted = 0;
     let totalFlagged = 0;
     let totalErrors = 0;
@@ -188,6 +204,7 @@ export function GoldListsClient({
           totalOverall = processed + remaining;
         }
         totalProcessed += processed;
+        totalRead += Number(data.recordsRead ?? 0);
         totalInserted += Number(data.insertedCount ?? 0);
         totalFlagged += Number(data.actionsFlaggedForReview ?? 0);
         totalErrors += Number(data.errorCount ?? 0);
@@ -197,6 +214,15 @@ export function GoldListsClient({
         );
 
         if (remaining === 0 || processed === 0) {
+          const completedIso = new Date().toISOString();
+          setLastBulkSync({
+            status: totalErrors > 0 ? "partial" : "succeeded",
+            recordsRead: totalRead,
+            startedAt: completedIso,
+            finishedAt: completedIso,
+            visibilityGapNote: null,
+            errorSummary: null,
+          });
           setSyncNotice(
             `Synced ${totalProcessed} active Gold account(s): ${totalInserted} new interaction(s)${
               totalFlagged > 0
@@ -330,6 +356,9 @@ export function GoldListsClient({
           dimensionsCoveredCount: acc.dimensionsCovered?.length ?? 0,
           holdUntil: acc.holdUntil ? new Date(acc.holdUntil) : null,
           holdReason: acc.holdReason ?? null,
+          lastVerifiedAt: acc.lastVerifiedAt
+            ? new Date(acc.lastVerifiedAt)
+            : null,
         },
         referenceNow,
       ),
@@ -506,6 +535,45 @@ export function GoldListsClient({
             </button>
           </div>
         </div>
+      </div>
+
+      {/* Persistent Folk interaction coverage strip */}
+      <div className="rounded-xl border border-border bg-surface px-4 py-2.5 text-xs text-muted flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-3">
+          <span>
+            <strong className="text-foreground">
+              {
+                accounts.filter(
+                  (a) => a.status === "active" && a.lastActivityAt !== null,
+                ).length
+              }
+            </strong>{" "}
+            of{" "}
+            <strong className="text-foreground">
+              {accounts.filter((a) => a.status === "active").length}
+            </strong>{" "}
+            active accounts have logged outreach
+          </span>
+          <span className="text-border">·</span>
+          <span>
+            {lastBulkSync ? (
+              <>
+                Last Folk sync:{" "}
+                <strong className="text-foreground">
+                  {new Date(
+                    lastBulkSync.finishedAt ?? lastBulkSync.startedAt,
+                  ).toLocaleString("en-GB")}
+                </strong>{" "}
+                ({lastBulkSync.recordsRead} interactions checked)
+              </>
+            ) : (
+              "Bulk Folk interaction sync: not run yet"
+            )}
+          </span>
+        </div>
+        <span className="text-[11px] text-muted">
+          Daily auto-sync: 07:15 Europe/London
+        </span>
       </div>
 
       {/* Search, Quick Filters, Sort & View Mode */}

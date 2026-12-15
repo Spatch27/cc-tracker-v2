@@ -537,4 +537,49 @@ describe("Gold-list formatting, next moves & momentum cues", () => {
       priorityScore: 5,
     });
   });
+
+  it("flags Check due when lastVerifiedAt is >= 30 days ago and ignores null lastVerifiedAt", () => {
+    const now = new Date("2026-12-15T12:00:00.000Z");
+    const recentActivity = new Date("2026-12-10T00:00:00.000Z");
+
+    const staleCheckCue = computeAccountMomentumCue(
+      {
+        mappedContactsCount: 1,
+        formerContactsCount: 0,
+        needsReviewActionsCount: 0,
+        overdueActionsCount: 0,
+        latestSignal: null,
+        lastActivityAt: recentActivity,
+        upcomingBreakfastLabel: null,
+        dimensionsCoveredCount: 3,
+        lastVerifiedAt: new Date("2026-11-10T00:00:00.000Z"),
+      },
+      now,
+    );
+    expect(staleCheckCue).toEqual({
+      label: "Check due (35d)",
+      tone: "muted",
+      priorityScore: 28,
+    });
+
+    const unverifiedStillActive = computeAccountMomentumCue(
+      {
+        mappedContactsCount: 1,
+        formerContactsCount: 0,
+        needsReviewActionsCount: 0,
+        overdueActionsCount: 0,
+        latestSignal: null,
+        lastActivityAt: recentActivity,
+        upcomingBreakfastLabel: null,
+        dimensionsCoveredCount: 3,
+        lastVerifiedAt: null,
+      },
+      now,
+    );
+    expect(unverifiedStillActive).toEqual({
+      label: "Active",
+      tone: "success",
+      priorityScore: 10,
+    });
+  });
 });

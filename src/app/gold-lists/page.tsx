@@ -1,10 +1,12 @@
+import { and, desc, eq } from "drizzle-orm";
 import { redirect } from "next/navigation";
 import { AppShell } from "@/components/app-shell";
 import {
   GoldListsClient,
   type GoldListItem,
+  type SerializedBulkSyncRun,
 } from "@/components/gold-lists/gold-lists-client";
-import { getDb, isDatabaseConfigured } from "@/db";
+import { getDb, isDatabaseConfigured, schema } from "@/db";
 import { getFounderAccessState } from "@/lib/auth";
 import type { FounderOption } from "@/lib/founders";
 import { listGoldAccountsSummary } from "@/lib/gold-lists/queries";
@@ -21,11 +23,38 @@ export default async function GoldListsPage() {
   let founders: FounderOption[] = [];
   let ownerCounts: Record<string, number> = {};
   let accounts: GoldListItem[] = [];
+  let lastBulkSync: SerializedBulkSyncRun | null = null;
 
   if (isDatabaseConfigured()) {
     try {
       const db = getDb();
-      const summary = await listGoldAccountsSummary(db);
+      const [summary, latestSyncRows] = await Promise.all([
+        listGoldAccountsSummary(db),
+        db
+          .select()
+          .from(schema.syncRuns)
+          .where(
+            and(
+              eq(schema.syncRuns.source, "folk_rest"),
+              eq(schema.syncRuns.scope, "gold_accounts_bulk"),
+            ),
+          )
+          .orderBy(desc(schema.syncRuns.startedAt))
+          .limit(1),
+      ]);
+      const latestSync = latestSyncRows[0];
+      if (latestSync) {
+        lastBulkSync = {
+          status: latestSync.status,
+          recordsRead: latestSync.recordsRead,
+          startedAt: latestSync.startedAt.toISOString(),
+          finishedAt: latestSync.finishedAt
+            ? latestSync.finishedAt.toISOString()
+            : null,
+          visibilityGapNote: latestSync.visibilityGapNote,
+          errorSummary: latestSync.errorSummary,
+        };
+      }
       founders = summary.founders;
       ownerCounts = summary.ownerCounts;
       accounts = summary.accounts.map((a) => ({
@@ -60,6 +89,7 @@ export default async function GoldListsPage() {
         upcomingBreakfastCount: a.upcomingBreakfastCount,
         upcomingBreakfastLabel: a.upcomingBreakfastLabel,
         lastActivityAt: a.lastActivityAt ? a.lastActivityAt.toISOString() : null,
+        lastVerifiedAt: a.lastVerifiedAt ? a.lastVerifiedAt.toISOString() : null,
       }));
       dbReady = true;
     } catch {
@@ -74,6 +104,7 @@ export default async function GoldListsPage() {
         founders={founders}
         initialOwnerCounts={ownerCounts}
         currentFounderUserId={founder?.userId ?? null}
+        initialLastBulkSync={lastBulkSync}
         dbReady={dbReady}
         nowIso={new Date().toISOString()}
       />

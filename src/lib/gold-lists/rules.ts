@@ -675,6 +675,7 @@ export function computeAccountMomentumCue(
     dimensionsCoveredCount: number;
     holdUntil?: Date | null;
     holdReason?: string | null;
+    lastVerifiedAt?: Date | null;
   },
   now: Date = new Date(),
 ): AccountMomentumCue {
@@ -726,6 +727,18 @@ export function computeAccountMomentumCue(
       tone: "success",
       priorityScore: 30,
     };
+  }
+  if (input.lastVerifiedAt) {
+    const daysSinceVerified = Math.floor(
+      (now.getTime() - input.lastVerifiedAt.getTime()) / (24 * 60 * 60 * 1000),
+    );
+    if (daysSinceVerified >= 30) {
+      return {
+        label: `Check due (${daysSinceVerified}d)`,
+        tone: "muted",
+        priorityScore: 28,
+      };
+    }
   }
   if (input.dimensionsCoveredCount < 2) {
     return { label: "Build picture", tone: "muted", priorityScore: 25 };

@@ -147,6 +147,29 @@ const goldMocks = vi.hoisted(() => ({
 
 vi.mock("@/lib/gold-lists/mutations", () => goldMocks);
 
+vi.mock("@/lib/gold-lists/queries", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/lib/gold-lists/queries")>();
+  return {
+    ...actual,
+    getGoldAccountsNextActions: vi.fn(async () => ({
+      generatedAt: "2026-12-15T14:30:00.000Z",
+      totalActive: 74,
+      totalOnHold: 4,
+      returnedCount: 1,
+      items: [
+        {
+          accountId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+          companyName: "N Brown Group",
+          cue: { label: "Former only", tone: "warning", priorityScore: 80 },
+          isOnHold: false,
+          needsVerification: true,
+        },
+      ],
+    })),
+  };
+});
+
 vi.mock("@/db", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/db")>();
   return {
@@ -1083,5 +1106,167 @@ describe("Tracker MCP server (Phase 4)", () => {
     );
     expect(listPropsPayload.count).toBeGreaterThanOrEqual(1);
     expect(listPropsPayload.proposals[0]?.summary).toBe("Update CMO note");
+  });
+
+  it("exposes get_next_actions (read:context), batch_add_signals, batch_add_intel, and contact verify (propose:research)", async () => {
+    const readOnlyAgent = createTestAgent(["read:context"]);
+    const researchAgent = createTestAgent(["read:context", "propose:research"]);
+    const goldAccountId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const contactId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+
+    const readList = await handleMcpJsonRpc(
+      { jsonrpc: "2.0", id: 60, method: "tools/list" },
+      { agent: readOnlyAgent },
+    );
+    const readTools = (
+      readList.body?.result as { tools: Array<{ name: string }> }
+    ).tools.map((t) => t.name);
+    expect(readTools).toContain("get_next_actions");
+    expect(readTools).not.toContain("batch_add_signals");
+    expect(readTools).not.toContain("batch_add_intel");
+
+    for (const toolName of ["batch_add_signals", "batch_add_intel"]) {
+      const denied = await handleMcpJsonRpc(
+        {
+          jsonrpc: "2.0",
+          id: 61,
+          method: "tools/call",
+          params: { name: toolName, arguments: { items: [] } },
+        },
+        { agent: readOnlyAgent },
+      );
+      expect((denied.body?.error as { code?: number } | undefined)?.code).toBe(-32003);
+    }
+
+    const nextActionsRes = await handleMcpJsonRpc(
+      {
+        jsonrpc: "2.0",
+        id: 62,
+        method: "tools/call",
+        params: {
+          name: "get_next_actions",
+          arguments: { ownerEmail: "tim@committedcitizens.co.uk", limit: 10 },
+        },
+      },
+      { agent: readOnlyAgent },
+    );
+    expect(nextActionsRes.status).toBe(200);
+    const nextPayload = JSON.parse(
+      (nextActionsRes.body?.result as { content: Array<{ text: string }> })
+        .content[0].text,
+    );
+    expect(nextPayload.totalOnHold).toBe(4);
+    expect(nextPayload.items[0]?.companyName).toBe("N Brown Group");
+
+    goldMocks.recordGoldAccountSignal.mockClear();
+    goldMocks.recordGoldAccountSignal
+      .mockResolvedValueOnce({
+        signal: {
+          id: "sig_1",
+          goldAccountId,
+          signalType: "leadership_change",
+          title: "New CMO appointed",
+        },
+        deduplicated: false,
+      })
+      .mockResolvedValueOnce({
+        signal: {
+          id: "sig_1",
+          goldAccountId,
+          signalType: "leadership_change",
+          title: "New CMO appointed",
+        },
+        deduplicated: true,
+      });
+
+    const batchSignalsRes = await handleMcpJsonRpc(
+      {
+        jsonrpc: "2.0",
+        id: 63,
+        method: "tools/call",
+        params: {
+          name: "batch_add_signals",
+          arguments: {
+            items: [
+              {
+                goldAccountId,
+                signalType: "leadership_change",
+                title: "New CMO appointed",
+              },
+              {
+                goldAccountId,
+                signalType: "leadership_change",
+                title: "New CMO appointed",
+              },
+            ],
+          },
+        },
+      },
+      { agent: researchAgent },
+    );
+    expect(batchSignalsRes.status).toBe(200);
+    const batchSignalsPayload = JSON.parse(
+      (batchSignalsRes.body?.result as { content: Array<{ text: string }> })
+        .content[0].text,
+    );
+    expect(batchSignalsPayload.succeededCount).toBe(2);
+    expect(batchSignalsPayload.deduplicatedCount).toBe(1);
+    expect(batchSignalsPayload.failedCount).toBe(0);
+
+    goldMocks.recordGoldAccountIntel.mockClear();
+    const batchIntelRes = await handleMcpJsonRpc(
+      {
+        jsonrpc: "2.0",
+        id: 64,
+        method: "tools/call",
+        params: {
+          name: "batch_add_intel",
+          arguments: {
+            items: [
+              {
+                goldAccountId,
+                dimension: "tech",
+                summary: "Migrating from legacy monolith to composable stack",
+              },
+            ],
+          },
+        },
+      },
+      { agent: researchAgent },
+    );
+    expect(batchIntelRes.status).toBe(200);
+    const batchIntelPayload = JSON.parse(
+      (batchIntelRes.body?.result as { content: Array<{ text: string }> })
+        .content[0].text,
+    );
+    expect(batchIntelPayload.succeededCount).toBe(1);
+
+    goldMocks.mutateGoldAccountContact.mockClear();
+    const verifyRes = await handleMcpJsonRpc(
+      {
+        jsonrpc: "2.0",
+        id: 65,
+        method: "tools/call",
+        params: {
+          name: "update_gold_account_contact",
+          arguments: {
+            goldAccountId,
+            operation: "verify",
+            contactId,
+            sourceNote: "Monthly LinkedIn check confirmed",
+          },
+        },
+      },
+      { agent: researchAgent },
+    );
+    expect(verifyRes.status).toBe(200);
+    expect(goldMocks.mutateGoldAccountContact).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        goldAccountId,
+        operation: "verify",
+        contactId,
+      }),
+    );
   });
 });

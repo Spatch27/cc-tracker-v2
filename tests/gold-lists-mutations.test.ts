@@ -24,6 +24,7 @@ interface FakeContactRow {
   isPrimaryDecisionMaker: boolean;
   coverageStatus: "mapped" | "gap" | "former";
   notes: string | null;
+  lastVerifiedAt?: Date | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -51,6 +52,7 @@ interface FakeAccountRow {
   folkCompanyLinkId?: string;
   holdUntil?: Date | null;
   holdReason?: string | null;
+  lastVerifiedAt?: Date | null;
 }
 
 interface FakePersonLinkRow {
@@ -206,8 +208,8 @@ function createFakeGoldDb(initial?: {
     }),
     update: (table: unknown) => ({
       set: (patch: Record<string, unknown>) => ({
-        where: () => ({
-          returning: async () => {
+        where: () => {
+          const applyUpdate = () => {
             if (table === schema.goldAccountContacts && contacts[nextContactIndex]) {
               contacts[nextContactIndex] = {
                 ...contacts[nextContactIndex],
@@ -231,8 +233,12 @@ function createFakeGoldDb(initial?: {
             }
             void nextSignalIndex;
             return [];
-          },
-        }),
+          };
+          const updated = applyUpdate();
+          return Object.assign(Promise.resolve(updated), {
+            returning: async () => updated,
+          });
+        },
       }),
     }),
   } as unknown as AppDatabase;
@@ -272,9 +278,9 @@ describe("Gold-list tracker mutations", () => {
       actorAgentId: "agent_grok",
     });
 
-    expect(res.contact.coverageStatus).toBe("former");
-    expect(res.contact.isPrimaryDecisionMaker).toBe(false);
-    expect(res.contact.notes).toBe("Left N Brown Group in Dec 2026");
+    expect(res.contact?.coverageStatus).toBe("former");
+    expect(res.contact?.isPrimaryDecisionMaker).toBe(false);
+    expect(res.contact?.notes).toBe("Left N Brown Group in Dec 2026");
 
     const gapRes = await mutateGoldAccountContact(db, {
       goldAccountId,
@@ -285,8 +291,8 @@ describe("Gold-list tracker mutations", () => {
       actorAgentId: "agent_grok",
     });
 
-    expect(gapRes.contact.coverageStatus).toBe("gap");
-    expect(gapRes.contact.folkPersonLinkId).toBeNull();
+    expect(gapRes.contact?.coverageStatus).toBe("gap");
+    expect(gapRes.contact?.folkPersonLinkId).toBeNull();
     expect(contacts).toHaveLength(2);
   });
 
@@ -580,5 +586,40 @@ describe("Gold-list tracker mutations", () => {
     });
     expect(clearRes.account.holdUntil).toBeNull();
     expect(clearRes.account.holdReason).toBeNull();
+  });
+
+  it("stamps lastVerifiedAt on both Gold account and contact when operation is 'verify'", async () => {
+    const { db, accounts, contacts } = createFakeGoldDb({
+      accounts: [{ id: goldAccountId, lastVerifiedAt: null }],
+      contacts: [
+        {
+          id: contactId,
+          goldAccountId,
+          folkPersonLinkId,
+          roleCategory: "cmo",
+          isPrimaryDecisionMaker: true,
+          coverageStatus: "mapped",
+          notes: null,
+          lastVerifiedAt: null,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        },
+      ],
+    });
+
+    const verified = await mutateGoldAccountContact(db, {
+      goldAccountId,
+      operation: "verify",
+      contactId,
+      sourceNote: "Verified CMO still in role on LinkedIn",
+      actorType: "agent",
+      actorAgentId: "agent_grok",
+    });
+
+    expect(verified).toMatchObject({
+      goldAccountId,
+    });
+    expect(accounts[0]?.lastVerifiedAt).toBeInstanceOf(Date);
+    expect(contacts[0]?.lastVerifiedAt).toBeInstanceOf(Date);
   });
 });

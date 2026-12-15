@@ -312,6 +312,7 @@ export const goldAccounts = pgTable("gold_accounts", {
   legacyScoreMetadataJson: jsonb("legacy_score_metadata_json").$type<Record<string, unknown>>(),
   lastInteractionsSyncAt: timestamp("last_interactions_sync_at", { withTimezone: true }),
   lastInteractionsSyncNote: text("last_interactions_sync_note"),
+  lastVerifiedAt: timestamp("last_verified_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
 });
@@ -335,6 +336,7 @@ export const goldAccountContacts = pgTable("gold_account_contacts", {
     .notNull()
     .default("mapped"),
   notes: text("notes"),
+  lastVerifiedAt: timestamp("last_verified_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
 });

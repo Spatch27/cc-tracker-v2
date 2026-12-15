@@ -16,7 +16,11 @@ export async function GET(request: Request) {
     const actorTypeParam = searchParams.get("actorType");
     const entityTypeParam = searchParams.get("entityType");
     const q = (searchParams.get("q") ?? "").trim().toLowerCase();
-    const limit = Math.min(200, Math.max(10, Number(searchParams.get("limit") ?? 100)));
+    const requestedLimit = Math.min(
+      500,
+      Math.max(10, Number(searchParams.get("limit") ?? 100)),
+    );
+    const dbFetchLimit = q ? Math.max(requestedLimit, 500) : requestedLimit;
 
     const db = getDb();
     const [events, users, agents] = await Promise.all([
@@ -31,12 +35,12 @@ export async function GET(request: Request) {
               ),
             )
             .orderBy(desc(schema.auditEvents.createdAt))
-            .limit(limit)
+            .limit(dbFetchLimit)
         : db
             .select()
             .from(schema.auditEvents)
             .orderBy(desc(schema.auditEvents.createdAt))
-            .limit(limit),
+            .limit(dbFetchLimit),
       db
         .select({
           id: schema.users.id,
