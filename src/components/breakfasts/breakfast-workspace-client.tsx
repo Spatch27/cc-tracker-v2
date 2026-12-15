@@ -2125,6 +2125,14 @@ export function BreakfastWorkspaceClient({
                                           ? "Edit note"
                                           : "Add note"}
                                       </button>
+                                      <Link
+                                        href={`/contacts/${inv.folkPersonLinkId}`}
+                                        onClick={() => setOpenMenuInvId(null)}
+                                        className="w-full flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-foreground hover:bg-surface"
+                                      >
+                                        <History className="h-3.5 w-3.5 text-accent" />
+                                        View full history
+                                      </Link>
                                       <button
                                         type="button"
                                         disabled={rowBusy}
@@ -2574,109 +2582,121 @@ export function BreakfastWorkspaceClient({
                                   </div>
                                 )}
 
-                                {inv.history.length > 0 && (
-                                  <div className="border-t border-border pt-2.5 text-[11px] text-muted space-y-1.5">
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        setHistoryOpenById((prev) => ({
-                                          ...prev,
-                                          [inv.id]: !isHistoryOpen,
-                                        }))
-                                      }
-                                      className="inline-flex items-center gap-1 text-foreground font-medium hover:text-accent"
-                                    >
-                                      <History className="h-3 w-3" />
-                                      {isHistoryOpen
-                                        ? `Hide history (${inv.history.length})`
-                                        : `Show history (${inv.history.length})`}
-                                    </button>
-
-                                    {isHistoryOpen && (
-                                      <ul className="space-y-1 pl-1">
-                                        {inv.history.map((h) => {
-                                          const parts: string[] = [];
-                                          if (
-                                            h.newResponseStatus &&
-                                            h.newResponseStatus !==
-                                              h.previousResponseStatus
-                                          ) {
-                                            const fromLbl = h.previousResponseStatus
-                                              ? (RESPONSE_LABELS[
-                                                  h.previousResponseStatus as SerializedInvitee["responseStatus"]
-                                                ] ?? h.previousResponseStatus)
-                                              : null;
-                                            const toLbl =
-                                              RESPONSE_LABELS[
-                                                h.newResponseStatus as SerializedInvitee["responseStatus"]
-                                              ] ?? h.newResponseStatus;
-                                            parts.push(
-                                              fromLbl
-                                                ? `Invite: ${fromLbl} → ${toLbl}`
-                                                : `Invite: ${toLbl}`,
-                                            );
-                                          }
-                                          if (
-                                            h.newAttendanceOutcome &&
-                                            h.newAttendanceOutcome !==
-                                              h.previousAttendanceOutcome &&
-                                            (h.previousAttendanceOutcome !== null ||
-                                              h.newAttendanceOutcome !==
-                                                "pending")
-                                          ) {
-                                            const fromLbl =
-                                              h.previousAttendanceOutcome
-                                                ? (ATTENDANCE_LABELS[
-                                                    h.previousAttendanceOutcome as SerializedInvitee["attendanceOutcome"]
-                                                  ] ??
-                                                  h.previousAttendanceOutcome)
-                                                : null;
-                                            const toLbl =
-                                              ATTENDANCE_LABELS[
-                                                h.newAttendanceOutcome as SerializedInvitee["attendanceOutcome"]
-                                              ] ?? h.newAttendanceOutcome;
-                                            parts.push(
-                                              fromLbl
-                                                ? `Attendance: ${fromLbl} → ${toLbl}`
-                                                : `Attendance: ${toLbl}`,
-                                            );
-                                          }
-                                          if (
-                                            h.newWaitlistStatus &&
-                                            h.newWaitlistStatus !==
-                                              h.previousWaitlistStatus &&
-                                            (h.previousWaitlistStatus !== null ||
-                                              h.newWaitlistStatus !== "none")
-                                          ) {
-                                            parts.push(
-                                              h.previousWaitlistStatus
-                                                ? `Waitlist: ${h.previousWaitlistStatus} → ${h.newWaitlistStatus}`
-                                                : `Waitlist: ${h.newWaitlistStatus}`,
-                                            );
-                                          }
-                                          if (h.note) {
-                                            parts.push(h.note);
-                                          }
-                                          if (parts.length === 0) {
-                                            parts.push("Updated invitee");
-                                          }
-                                          return (
-                                            <li key={h.id}>
-                                              <span className="text-muted">
-                                                {new Date(
-                                                  h.createdAt,
-                                                ).toLocaleDateString(
-                                                  "en-GB",
-                                                )}
-                                              </span>{" "}
-                                              — {parts.join(" · ")}
-                                            </li>
-                                          );
-                                        })}
-                                      </ul>
+                                <div className="border-t border-border pt-2.5 text-[11px] text-muted space-y-1.5">
+                                  <div className="flex flex-wrap items-center justify-between gap-2">
+                                    {inv.history.length > 0 ? (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setHistoryOpenById((prev) => ({
+                                            ...prev,
+                                            [inv.id]: !isHistoryOpen,
+                                          }))
+                                        }
+                                        className="inline-flex items-center gap-1 text-foreground font-medium hover:text-accent"
+                                      >
+                                        <History className="h-3 w-3" />
+                                        {isHistoryOpen
+                                          ? `Hide history (${inv.history.length})`
+                                          : `Show history (${inv.history.length})`}
+                                      </button>
+                                    ) : (
+                                      <span className="text-[11px] text-muted">
+                                        No status changes recorded on this event yet.
+                                      </span>
                                     )}
+                                    <Link
+                                      href={`/contacts/${inv.folkPersonLinkId}`}
+                                      className="inline-flex items-center gap-1 text-accent hover:underline font-medium"
+                                    >
+                                      Full history across all breakfasts →
+                                    </Link>
                                   </div>
-                                )}
+
+                                  {inv.history.length > 0 && isHistoryOpen && (
+                                    <ul className="space-y-1 pl-1">
+                                      {inv.history.map((h) => {
+                                        const parts: string[] = [];
+                                        if (
+                                          h.newResponseStatus &&
+                                          h.newResponseStatus !==
+                                            h.previousResponseStatus
+                                        ) {
+                                          const fromLbl = h.previousResponseStatus
+                                            ? (RESPONSE_LABELS[
+                                                h.previousResponseStatus as SerializedInvitee["responseStatus"]
+                                              ] ?? h.previousResponseStatus)
+                                            : null;
+                                          const toLbl =
+                                            RESPONSE_LABELS[
+                                              h.newResponseStatus as SerializedInvitee["responseStatus"]
+                                            ] ?? h.newResponseStatus;
+                                          parts.push(
+                                            fromLbl
+                                              ? `Invite: ${fromLbl} → ${toLbl}`
+                                              : `Invite: ${toLbl}`,
+                                          );
+                                        }
+                                        if (
+                                          h.newAttendanceOutcome &&
+                                          h.newAttendanceOutcome !==
+                                            h.previousAttendanceOutcome &&
+                                          (h.previousAttendanceOutcome !== null ||
+                                            h.newAttendanceOutcome !==
+                                              "pending")
+                                        ) {
+                                          const fromLbl =
+                                            h.previousAttendanceOutcome
+                                              ? (ATTENDANCE_LABELS[
+                                                  h.previousAttendanceOutcome as SerializedInvitee["attendanceOutcome"]
+                                                ] ??
+                                                h.previousAttendanceOutcome)
+                                              : null;
+                                          const toLbl =
+                                            ATTENDANCE_LABELS[
+                                              h.newAttendanceOutcome as SerializedInvitee["attendanceOutcome"]
+                                            ] ?? h.newAttendanceOutcome;
+                                          parts.push(
+                                            fromLbl
+                                              ? `Attendance: ${fromLbl} → ${toLbl}`
+                                              : `Attendance: ${toLbl}`,
+                                          );
+                                        }
+                                        if (
+                                          h.newWaitlistStatus &&
+                                          h.newWaitlistStatus !==
+                                            h.previousWaitlistStatus &&
+                                          (h.previousWaitlistStatus !== null ||
+                                            h.newWaitlistStatus !== "none")
+                                        ) {
+                                          parts.push(
+                                            h.previousWaitlistStatus
+                                              ? `Waitlist: ${h.previousWaitlistStatus} → ${h.newWaitlistStatus}`
+                                              : `Waitlist: ${h.newWaitlistStatus}`,
+                                          );
+                                        }
+                                        if (h.note) {
+                                          parts.push(h.note);
+                                        }
+                                        if (parts.length === 0) {
+                                          parts.push("Updated invitee");
+                                        }
+                                        return (
+                                          <li key={h.id}>
+                                            <span className="text-muted">
+                                              {new Date(
+                                                h.createdAt,
+                                              ).toLocaleDateString(
+                                                "en-GB",
+                                              )}
+                                            </span>{" "}
+                                            — {parts.join(" · ")}
+                                          </li>
+                                        );
+                                      })}
+                                    </ul>
+                                  )}
+                                </div>
                               </td>
                             </tr>
                           )}

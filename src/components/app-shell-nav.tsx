@@ -13,6 +13,7 @@ import {
   MailCheck,
   Menu,
   Shield,
+  Users,
   X,
 } from "lucide-react";
 import type { FounderIdentity } from "@/lib/auth";
@@ -21,6 +22,7 @@ import type { NavBadgeCounts } from "@/lib/dashboard";
 const NAV_ITEMS = [
   { href: "/", label: "Overview", icon: LayoutDashboard, badgeKey: null },
   { href: "/breakfasts", label: "CMO Breakfasts", icon: CalendarDays, badgeKey: null },
+  { href: "/contacts", label: "Contacts", icon: Users, badgeKey: null },
   { href: "/gold-lists", label: "Gold Lists", icon: Crown, badgeKey: null },
   { href: "/reviews", label: "Review Queue", icon: ClipboardCheck, badgeKey: "reviewsCount" },
   { href: "/approvals", label: "Message Approvals", icon: MailCheck, badgeKey: "approvalsCount" },

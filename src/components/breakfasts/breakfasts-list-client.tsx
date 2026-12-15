@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -8,11 +8,14 @@ import {
   CheckCircle2,
   MapPin,
   Plus,
+  Search,
   Upload,
   Users,
   X,
 } from "lucide-react";
 import type { FounderOption } from "@/lib/founders";
+import { formatResponseStatusLabel } from "@/lib/contacts/format";
+import type { ContactDirectoryItem } from "@/lib/contacts/queries";
 import {
   partitionBreakfastEvents,
   removeLocaleFromCarryForward,
@@ -87,6 +90,48 @@ export function BreakfastsListClient({
   const [notice, setNotice] = useState<string | null>(null);
   const [pendingLastCityRemoval, setPendingLastCityRemoval] =
     useState<SerializedQueuedItem | null>(null);
+  const [inviteeQuery, setInviteeQuery] = useState("");
+  const [inviteeResults, setInviteeResults] = useState<ContactDirectoryItem[]>(
+    [],
+  );
+  const [resolvedInviteeQuery, setResolvedInviteeQuery] = useState("");
+
+  useEffect(() => {
+    const trimmed = inviteeQuery.trim();
+    if (trimmed.length < 2 || !dbReady) {
+      return;
+    }
+
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      try {
+        const res = await fetch(
+          `/api/contacts?q=${encodeURIComponent(trimmed)}&limit=8`,
+        );
+        if (!res.ok || cancelled) return;
+        const data = await res.json();
+        if (!cancelled) {
+          setInviteeResults(data.contacts ?? []);
+          setResolvedInviteeQuery(trimmed);
+        }
+      } catch {
+        if (!cancelled) {
+          setResolvedInviteeQuery(trimmed);
+        }
+      }
+    }, 200);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [inviteeQuery, dbReady]);
+
+  const trimmedInviteeQuery = inviteeQuery.trim();
+  const searchingInvitees =
+    dbReady &&
+    trimmedInviteeQuery.length >= 2 &&
+    resolvedInviteeQuery !== trimmedInviteeQuery;
 
   const allLocales = Array.from(
     new Set([...PRESET_LOCALES, ...events.map((e) => e.locale)]),
@@ -416,9 +461,12 @@ export function BreakfastsListClient({
                       <span className="rounded bg-accent/15 px-1.5 py-0.5 text-[10px] font-medium text-accent">
                         {item.locale}
                       </span>
-                      <span className="font-medium text-foreground">
+                      <Link
+                        href={`/contacts/${item.folkPersonLinkId}`}
+                        className="font-medium text-foreground hover:text-accent hover:underline"
+                      >
                         {item.fullName}
-                      </span>
+                      </Link>
                       {item.companyName && (
                         <span className="text-muted">· {item.companyName}</span>
                       )}
@@ -442,6 +490,113 @@ export function BreakfastsListClient({
           )}
         </details>
       )}
+
+      {/* Quick invitee history search */}
+      <div className="relative">
+        <div className="relative">
+          <Search className="h-3.5 w-3.5 text-muted absolute left-3 top-2.5 pointer-events-none" />
+          <input
+            type="text"
+            value={inviteeQuery}
+            onChange={(e) => {
+              const nextVal = e.target.value;
+              setInviteeQuery(nextVal);
+              if (nextVal.trim().length < 2) {
+                setInviteeResults([]);
+                setResolvedInviteeQuery("");
+              }
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && inviteeQuery.trim()) {
+                e.preventDefault();
+                router.push(
+                  `/contacts?q=${encodeURIComponent(inviteeQuery.trim())}`,
+                );
+              }
+            }}
+            placeholder="Search invitee history across all breakfasts (name, company, email, note)..."
+            className="w-full rounded-lg border border-border bg-surface-elevated pl-9 pr-9 py-2 text-xs text-foreground placeholder:text-muted focus:border-accent focus:outline-none"
+          />
+          {inviteeQuery && (
+            <button
+              type="button"
+              onClick={() => {
+                setInviteeQuery("");
+                setInviteeResults([]);
+              }}
+              aria-label="Clear invitee search"
+              className="absolute right-2.5 top-2 text-muted hover:text-foreground p-0.5"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          )}
+        </div>
+
+        {inviteeQuery.trim().length >= 2 && (
+          <div className="mt-1.5 rounded-xl border border-border bg-surface shadow-lg overflow-hidden text-xs">
+            {searchingInvitees ? (
+              <p className="px-3.5 py-2.5 text-muted">Searching contacts...</p>
+            ) : inviteeResults.length === 0 ? (
+              <div className="px-3.5 py-2.5 flex items-center justify-between gap-2 text-muted">
+                <span>No contacts matched &ldquo;{inviteeQuery.trim()}&rdquo;.</span>
+                <Link
+                  href={`/contacts?q=${encodeURIComponent(inviteeQuery.trim())}`}
+                  className="text-accent hover:underline"
+                >
+                  Open Contacts →
+                </Link>
+              </div>
+            ) : (
+              <>
+                <div className="divide-y divide-border">
+                  {inviteeResults.map((c) => (
+                    <Link
+                      key={c.id}
+                      href={`/contacts/${c.id}`}
+                      className="flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 px-3.5 py-2.5 hover:bg-surface-elevated transition-colors"
+                    >
+                      <div className="min-w-0">
+                        <span className="font-medium text-foreground">
+                          {c.fullName}
+                        </span>
+                        {(c.companyName || c.email) && (
+                          <span className="text-muted ml-2">
+                            {[c.companyName, c.email].filter(Boolean).join(" · ")}
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0 text-[11px] text-muted">
+                        {c.latestBreakfast ? (
+                          <span>
+                            {c.breakfastCount}{" "}
+                            {c.breakfastCount === 1 ? "breakfast" : "breakfasts"}{" "}
+                            · Latest: {c.latestBreakfast.title} (
+                            {formatResponseStatusLabel(
+                              c.latestBreakfast.responseStatus,
+                            )}
+                            )
+                          </span>
+                        ) : (
+                          <span>No breakfasts yet</span>
+                        )}
+                        <span className="text-accent">History →</span>
+                      </div>
+                    </Link>
+                  ))}
+                </div>
+                <div className="border-t border-border bg-surface-elevated/60 px-3.5 py-2 text-right">
+                  <Link
+                    href={`/contacts?q=${encodeURIComponent(inviteeQuery.trim())}`}
+                    className="text-[11px] font-medium text-accent hover:underline"
+                  >
+                    See all matches in Contacts →
+                  </Link>
+                </div>
+              </>
+            )}
+          </div>
+        )}
+      </div>
 
       <div className="flex flex-wrap gap-2">
         <button
@@ -626,7 +781,114 @@ export function BreakfastsListClient({
                   </strong>
                   )
                 </span>
-                <div className="flex flex-wrap gap-2">
+                {/* Quick invitee history search */}
+      <div className="relative">
+        <div className="relative">
+          <Search className="h-3.5 w-3.5 text-muted absolute left-3 top-2.5 pointer-events-none" />
+          <input
+            type="text"
+            value={inviteeQuery}
+            onChange={(e) => {
+              const nextVal = e.target.value;
+              setInviteeQuery(nextVal);
+              if (nextVal.trim().length < 2) {
+                setInviteeResults([]);
+                setResolvedInviteeQuery("");
+              }
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && inviteeQuery.trim()) {
+                e.preventDefault();
+                router.push(
+                  `/contacts?q=${encodeURIComponent(inviteeQuery.trim())}`,
+                );
+              }
+            }}
+            placeholder="Search invitee history across all breakfasts (name, company, email, note)..."
+            className="w-full rounded-lg border border-border bg-surface-elevated pl-9 pr-9 py-2 text-xs text-foreground placeholder:text-muted focus:border-accent focus:outline-none"
+          />
+          {inviteeQuery && (
+            <button
+              type="button"
+              onClick={() => {
+                setInviteeQuery("");
+                setInviteeResults([]);
+              }}
+              aria-label="Clear invitee search"
+              className="absolute right-2.5 top-2 text-muted hover:text-foreground p-0.5"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          )}
+        </div>
+
+        {inviteeQuery.trim().length >= 2 && (
+          <div className="mt-1.5 rounded-xl border border-border bg-surface shadow-lg overflow-hidden text-xs">
+            {searchingInvitees ? (
+              <p className="px-3.5 py-2.5 text-muted">Searching contacts...</p>
+            ) : inviteeResults.length === 0 ? (
+              <div className="px-3.5 py-2.5 flex items-center justify-between gap-2 text-muted">
+                <span>No contacts matched &ldquo;{inviteeQuery.trim()}&rdquo;.</span>
+                <Link
+                  href={`/contacts?q=${encodeURIComponent(inviteeQuery.trim())}`}
+                  className="text-accent hover:underline"
+                >
+                  Open Contacts →
+                </Link>
+              </div>
+            ) : (
+              <>
+                <div className="divide-y divide-border">
+                  {inviteeResults.map((c) => (
+                    <Link
+                      key={c.id}
+                      href={`/contacts/${c.id}`}
+                      className="flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 px-3.5 py-2.5 hover:bg-surface-elevated transition-colors"
+                    >
+                      <div className="min-w-0">
+                        <span className="font-medium text-foreground">
+                          {c.fullName}
+                        </span>
+                        {(c.companyName || c.email) && (
+                          <span className="text-muted ml-2">
+                            {[c.companyName, c.email].filter(Boolean).join(" · ")}
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0 text-[11px] text-muted">
+                        {c.latestBreakfast ? (
+                          <span>
+                            {c.breakfastCount}{" "}
+                            {c.breakfastCount === 1 ? "breakfast" : "breakfasts"}{" "}
+                            · Latest: {c.latestBreakfast.title} (
+                            {formatResponseStatusLabel(
+                              c.latestBreakfast.responseStatus,
+                            )}
+                            )
+                          </span>
+                        ) : (
+                          <span>No breakfasts yet</span>
+                        )}
+                        <span className="text-accent">History →</span>
+                      </div>
+                    </Link>
+                  ))}
+                </div>
+                <div className="border-t border-border bg-surface-elevated/60 px-3.5 py-2 text-right">
+                  <Link
+                    href={`/contacts?q=${encodeURIComponent(inviteeQuery.trim())}`}
+                    className="text-[11px] font-medium text-accent hover:underline"
+                  >
+                    See all matches in Contacts →
+                  </Link>
+                </div>
+              </>
+            )}
+          </div>
+        )}
+      </div>
+
+      <div className="flex flex-wrap gap-2">
                   {founders.map((f) => {
                     const checked = hostIds.includes(f.id);
                     return (
