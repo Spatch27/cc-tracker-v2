@@ -5,6 +5,7 @@ import { ensureAllowlistedFounders } from "@/lib/founders";
 import {
   deduplicateTimelineActivities,
   evaluateAccountFit,
+  type GoldDimension,
 } from "./rules";
 
 export async function getActiveGoldCountsByOwner(
@@ -24,40 +25,114 @@ export async function getActiveGoldCountsByOwner(
 
 export async function listGoldAccountsSummary(db: AppDatabase) {
   const founders = await ensureAllowlistedFounders(db);
-  const [accounts, companies, contacts, signals, actions, activities] =
-    await Promise.all([
-      db
-        .select()
-        .from(schema.goldAccounts)
-        .orderBy(desc(schema.goldAccounts.updatedAt)),
-      db.select().from(schema.folkCompaniesLink),
-      db.select().from(schema.goldAccountContacts),
-      db
-        .select()
-        .from(schema.buyingSignals)
-        .orderBy(desc(schema.buyingSignals.signalDate)),
-      db.select().from(schema.followUpActions),
-      db
-        .select()
-        .from(schema.outreachActivities)
-        .orderBy(desc(schema.outreachActivities.occurredAt)),
-    ]);
+  const [
+    accounts,
+    companies,
+    contacts,
+    signals,
+    actions,
+    activities,
+    intelligenceRows,
+    peopleRows,
+    upcomingEvents,
+  ] = await Promise.all([
+    db
+      .select()
+      .from(schema.goldAccounts)
+      .orderBy(desc(schema.goldAccounts.updatedAt)),
+    db.select().from(schema.folkCompaniesLink),
+    db.select().from(schema.goldAccountContacts),
+    db
+      .select()
+      .from(schema.buyingSignals)
+      .orderBy(desc(schema.buyingSignals.signalDate)),
+    db.select().from(schema.followUpActions),
+    db
+      .select()
+      .from(schema.outreachActivities)
+      .orderBy(desc(schema.outreachActivities.occurredAt)),
+    db
+      .select({
+        goldAccountId: schema.accountIntelligence.goldAccountId,
+        dimension: schema.accountIntelligence.dimension,
+      })
+      .from(schema.accountIntelligence),
+    db
+      .select({
+        id: schema.folkPeopleLink.id,
+        fullName: schema.folkPeopleLink.fullName,
+        email: schema.folkPeopleLink.email,
+        contactSuppressed: schema.folkPeopleLink.contactSuppressed,
+      })
+      .from(schema.folkPeopleLink),
+    db
+      .select({ id: schema.breakfastEvents.id })
+      .from(schema.breakfastEvents)
+      .where(
+        inArray(schema.breakfastEvents.status, [
+          "planning",
+          "inviting",
+          "confirmed",
+        ]),
+      ),
+  ]);
+
+  const upcomingEventIds = upcomingEvents.map((e) => e.id);
+  const upcomingInvites =
+    upcomingEventIds.length > 0
+      ? await db
+          .select({
+            folkPersonLinkId: schema.breakfastInvitations.folkPersonLinkId,
+            responseStatus: schema.breakfastInvitations.responseStatus,
+          })
+          .from(schema.breakfastInvitations)
+          .where(inArray(schema.breakfastInvitations.eventId, upcomingEventIds))
+      : [];
 
   const founderMap = new Map(founders.map((f) => [f.id, f]));
   const companyMap = new Map(companies.map((c) => [c.id, c]));
+  const personMap = new Map(peopleRows.map((p) => [p.id, p]));
 
   const ownerCounts: Record<string, number> = {};
   for (const f of founders) ownerCounts[f.id] = 0;
 
   const contactsByAcc = new Map<
     string,
-    { mapped: number; gaps: number }
+    {
+      mapped: number;
+      gaps: number;
+      former: number;
+      mappedRows: Array<(typeof contacts)[number]>;
+    }
   >();
   for (const c of contacts) {
-    const entry = contactsByAcc.get(c.goldAccountId) ?? { mapped: 0, gaps: 0 };
+    const entry = contactsByAcc.get(c.goldAccountId) ?? {
+      mapped: 0,
+      gaps: 0,
+      former: 0,
+      mappedRows: [],
+    };
     if (c.coverageStatus === "gap") entry.gaps += 1;
-    else if (c.coverageStatus === "mapped") entry.mapped += 1;
+    else if (c.coverageStatus === "former") entry.former += 1;
+    else if (c.coverageStatus === "mapped") {
+      entry.mapped += 1;
+      entry.mappedRows.push(c);
+    }
     contactsByAcc.set(c.goldAccountId, entry);
+  }
+
+  const upcomingInvitesByPerson = new Map<string, string[]>();
+  for (const inv of upcomingInvites) {
+    const arr = upcomingInvitesByPerson.get(inv.folkPersonLinkId) ?? [];
+    arr.push(inv.responseStatus);
+    upcomingInvitesByPerson.set(inv.folkPersonLinkId, arr);
+  }
+
+  const dimensionsByAcc = new Map<string, Set<GoldDimension>>();
+  for (const row of intelligenceRows) {
+    const set = dimensionsByAcc.get(row.goldAccountId) ?? new Set<GoldDimension>();
+    set.add(row.dimension);
+    dimensionsByAcc.set(row.goldAccountId, set);
   }
 
   const latestSignalByAcc = new Map<
@@ -70,7 +145,12 @@ export async function listGoldAccountsSummary(db: AppDatabase) {
     }
   }
 
+  const startOfToday = new Date();
+  startOfToday.setUTCHours(0, 0, 0, 0);
+
   const openActionsByAcc = new Map<string, number>();
+  const needsReviewByAcc = new Map<string, number>();
+  const overdueByAcc = new Map<string, number>();
   for (const a of actions) {
     if (!a.goldAccountId) continue;
     if (a.status === "open" || a.status === "needs_review") {
@@ -78,6 +158,18 @@ export async function listGoldAccountsSummary(db: AppDatabase) {
         a.goldAccountId,
         (openActionsByAcc.get(a.goldAccountId) ?? 0) + 1,
       );
+      if (a.status === "needs_review") {
+        needsReviewByAcc.set(
+          a.goldAccountId,
+          (needsReviewByAcc.get(a.goldAccountId) ?? 0) + 1,
+        );
+      }
+      if (a.dueDate < startOfToday) {
+        overdueByAcc.set(
+          a.goldAccountId,
+          (overdueByAcc.get(a.goldAccountId) ?? 0) + 1,
+        );
+      }
     }
   }
 
@@ -95,8 +187,43 @@ export async function listGoldAccountsSummary(db: AppDatabase) {
     }
     const company = companyMap.get(acc.folkCompanyLinkId);
     const owner = founderMap.get(acc.ownerUserId);
-    const coverage = contactsByAcc.get(acc.id) ?? { mapped: 0, gaps: 0 };
+    const coverage = contactsByAcc.get(acc.id) ?? {
+      mapped: 0,
+      gaps: 0,
+      former: 0,
+      mappedRows: [],
+    };
     const latestSignal = latestSignalByAcc.get(acc.id) ?? null;
+
+    const bestMapped =
+      coverage.mappedRows.find((c) => c.isPrimaryDecisionMaker) ??
+      coverage.mappedRows.find((c) => c.roleCategory === "cmo") ??
+      coverage.mappedRows[0] ??
+      null;
+    const primaryPerson =
+      bestMapped?.folkPersonLinkId
+        ? personMap.get(bestMapped.folkPersonLinkId) ?? null
+        : null;
+
+    const upcomingStatuses: string[] = [];
+    for (const c of coverage.mappedRows) {
+      if (!c.folkPersonLinkId) continue;
+      for (const st of upcomingInvitesByPerson.get(c.folkPersonLinkId) ?? []) {
+        upcomingStatuses.push(st);
+      }
+    }
+    const upcomingBreakfastLabel =
+      upcomingStatuses.includes("accepted")
+        ? "Accepted"
+        : upcomingStatuses.includes("maybe")
+          ? "Maybe"
+          : upcomingStatuses.includes("no_response")
+            ? "Invited"
+            : upcomingStatuses.includes("interested_next_time")
+              ? "Interested next"
+              : upcomingStatuses.includes("provisional")
+                ? "Not invited yet"
+                : null;
 
     return {
       ...acc,
@@ -110,6 +237,18 @@ export async function listGoldAccountsSummary(db: AppDatabase) {
       }),
       mappedContactsCount: coverage.mapped,
       coverageGapsCount: coverage.gaps,
+      formerContactsCount: coverage.former,
+      primaryContact:
+        bestMapped && primaryPerson
+          ? {
+              personLinkId: primaryPerson.id,
+              fullName: primaryPerson.fullName,
+              roleCategory: bestMapped.roleCategory,
+              email: primaryPerson.email,
+              contactSuppressed: primaryPerson.contactSuppressed,
+            }
+          : null,
+      dimensionsCovered: Array.from(dimensionsByAcc.get(acc.id) ?? []),
       latestSignal: latestSignal
         ? {
             id: latestSignal.id,
@@ -119,6 +258,10 @@ export async function listGoldAccountsSummary(db: AppDatabase) {
           }
         : null,
       openActionsCount: openActionsByAcc.get(acc.id) ?? 0,
+      needsReviewActionsCount: needsReviewByAcc.get(acc.id) ?? 0,
+      overdueActionsCount: overdueByAcc.get(acc.id) ?? 0,
+      upcomingBreakfastCount: upcomingStatuses.length,
+      upcomingBreakfastLabel,
       lastActivityAt: lastActivityByAcc.get(acc.id) ?? null,
     };
   });
@@ -147,39 +290,63 @@ export async function loadGoldAccountWorkspace(
     throw new Error(`Gold account ${goldAccountId} not found`);
   }
 
-  const [[company], contacts, intelligence, signals, rawActivities, actions] =
-    await Promise.all([
-      db
-        .select()
-        .from(schema.folkCompaniesLink)
-        .where(eq(schema.folkCompaniesLink.id, account.folkCompanyLinkId))
-        .limit(1),
-      db
-        .select()
-        .from(schema.goldAccountContacts)
-        .where(eq(schema.goldAccountContacts.goldAccountId, goldAccountId))
-        .orderBy(desc(schema.goldAccountContacts.isPrimaryDecisionMaker)),
-      db
-        .select()
-        .from(schema.accountIntelligence)
-        .where(eq(schema.accountIntelligence.goldAccountId, goldAccountId))
-        .orderBy(desc(schema.accountIntelligence.createdAt)),
-      db
-        .select()
-        .from(schema.buyingSignals)
-        .where(eq(schema.buyingSignals.goldAccountId, goldAccountId))
-        .orderBy(desc(schema.buyingSignals.signalDate)),
-      db
-        .select()
-        .from(schema.outreachActivities)
-        .where(eq(schema.outreachActivities.goldAccountId, goldAccountId))
-        .orderBy(desc(schema.outreachActivities.occurredAt)),
-      db
-        .select()
-        .from(schema.followUpActions)
-        .where(eq(schema.followUpActions.goldAccountId, goldAccountId))
-        .orderBy(asc(schema.followUpActions.dueDate)),
-    ]);
+  const [
+    [company],
+    contacts,
+    intelligence,
+    signals,
+    rawActivities,
+    actions,
+    upcomingBreakfasts,
+  ] = await Promise.all([
+    db
+      .select()
+      .from(schema.folkCompaniesLink)
+      .where(eq(schema.folkCompaniesLink.id, account.folkCompanyLinkId))
+      .limit(1),
+    db
+      .select()
+      .from(schema.goldAccountContacts)
+      .where(eq(schema.goldAccountContacts.goldAccountId, goldAccountId))
+      .orderBy(desc(schema.goldAccountContacts.isPrimaryDecisionMaker)),
+    db
+      .select()
+      .from(schema.accountIntelligence)
+      .where(eq(schema.accountIntelligence.goldAccountId, goldAccountId))
+      .orderBy(desc(schema.accountIntelligence.createdAt)),
+    db
+      .select()
+      .from(schema.buyingSignals)
+      .where(eq(schema.buyingSignals.goldAccountId, goldAccountId))
+      .orderBy(desc(schema.buyingSignals.signalDate)),
+    db
+      .select()
+      .from(schema.outreachActivities)
+      .where(eq(schema.outreachActivities.goldAccountId, goldAccountId))
+      .orderBy(desc(schema.outreachActivities.occurredAt)),
+    db
+      .select()
+      .from(schema.followUpActions)
+      .where(eq(schema.followUpActions.goldAccountId, goldAccountId))
+      .orderBy(asc(schema.followUpActions.dueDate)),
+    db
+      .select({
+        id: schema.breakfastEvents.id,
+        title: schema.breakfastEvents.title,
+        locale: schema.breakfastEvents.locale,
+        eventDate: schema.breakfastEvents.eventDate,
+        status: schema.breakfastEvents.status,
+      })
+      .from(schema.breakfastEvents)
+      .where(
+        inArray(schema.breakfastEvents.status, [
+          "planning",
+          "inviting",
+          "confirmed",
+        ]),
+      )
+      .orderBy(asc(schema.breakfastEvents.eventDate)),
+  ]);
 
   const personIds = Array.from(
     new Set(
@@ -262,6 +429,7 @@ export async function loadGoldAccountWorkspace(
       return {
         invitationId: bi.id,
         eventId: bi.eventId,
+        folkPersonLinkId: bi.folkPersonLinkId,
         eventTitle: ev?.title ?? "Breakfast",
         locale: ev?.locale ?? "",
         eventDate: ev?.eventDate ?? null,
@@ -270,5 +438,6 @@ export async function loadGoldAccountWorkspace(
         attendanceOutcome: bi.attendanceOutcome,
       };
     }),
+    upcomingBreakfasts,
   };
 }

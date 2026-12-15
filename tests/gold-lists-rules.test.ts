@@ -3,8 +3,12 @@ import { flagActionsForInboundReply } from "@/lib/actions/follow-ups";
 import {
   assertFounderGoldCap,
   classifyFollowUpActions,
+  computeAccountMomentumCue,
+  computeSuggestedNextMoves,
   deduplicateTimelineActivities,
   evaluateAccountFit,
+  formatGoldRoleLabel,
+  formatGoldSignalTypeLabel,
   GoldListRuleError,
   inferFolkInteractionDirection,
   MAX_GOLD_ACCOUNTS_PER_FOUNDER,
@@ -232,5 +236,244 @@ describe("Gold-list domain rules & priority outreach acceptance scenario", () =>
     );
     expect(classified.dueToday.map((a) => a.id)).toEqual(["due-today-midnight"]);
     expect(classified.overdue.map((a) => a.id)).toEqual(["overdue-yesterday"]);
+  });
+});
+
+describe("Gold-list formatting, next moves & momentum cues", () => {
+  it("formats role categories and signal types in plain English", () => {
+    expect(formatGoldRoleLabel("cmo")).toBe("CMO");
+    expect(formatGoldRoleLabel("vp_marketing")).toBe("VP Marketing");
+    expect(formatGoldRoleLabel("marketing_director")).toBe("Marketing Director");
+    expect(formatGoldRoleLabel("marketing_ops")).toBe("Marketing Ops");
+    expect(formatGoldRoleLabel(null)).toBe("Other");
+
+    expect(formatGoldSignalTypeLabel("leadership_change")).toBe("Leadership change");
+    expect(formatGoldSignalTypeLabel("consolidation")).toBe("Brand consolidation");
+    expect(formatGoldSignalTypeLabel(undefined)).toBe("Signal");
+  });
+
+  it("suggests reply review, overdue action, and mapping a replacement when only former contacts remain, capped at 3", () => {
+    const now = new Date("2026-12-15T12:00:00.000Z");
+    const moves = computeSuggestedNextMoves(
+      {
+        contacts: [
+          {
+            id: "c_former",
+            folkPersonLinkId: "per_old",
+            roleCategory: "cmo",
+            isPrimaryDecisionMaker: true,
+            coverageStatus: "former",
+            fullName: "Steven Taylor",
+            email: "staylor@example.com",
+          },
+        ],
+        signals: [],
+        activities: [],
+        actions: [
+          {
+            id: "act_review",
+            title: "Check reply from agency",
+            status: "needs_review",
+            dueDate: new Date("2026-12-16T09:00:00.000Z"),
+          },
+          {
+            id: "act_overdue",
+            title: "Follow up on postcard",
+            status: "open",
+            dueDate: new Date("2026-12-10T09:00:00.000Z"),
+          },
+        ],
+        coveredDimensions: [],
+        marketingTeamSize: null,
+        hasUpcomingBreakfastInvite: false,
+        hasAvailableUpcomingBreakfasts: true,
+      },
+      now,
+    );
+
+    expect(moves).toHaveLength(3);
+    expect(moves.map((m) => m.actionKind)).toEqual([
+      "review_reply",
+      "overdue_action",
+      "map_contact",
+    ]);
+    expect(moves[2]?.badge).toBe("Former only");
+    expect(moves[1]?.badge).toBe("4d overdue");
+  });
+
+  it("suggests intro draft on recent leadership change, breakfast invite, quiet nudge, and thin TPDT picture", () => {
+    const now = new Date("2026-12-15T12:00:00.000Z");
+    const primary = {
+      id: "c_active",
+      folkPersonLinkId: "per_new",
+      roleCategory: "cmo",
+      isPrimaryDecisionMaker: true,
+      coverageStatus: "mapped" as const,
+      fullName: "Alex Robertson",
+      email: "alex@mcarthurglen.com",
+      contactSuppressed: false,
+    };
+
+    const movesWithLeader = computeSuggestedNextMoves(
+      {
+        contacts: [primary],
+        signals: [
+          {
+            signalType: "leadership_change",
+            title: "Appointed CMO at McArthurGlen",
+            signalDate: new Date("2026-12-01T00:00:00.000Z"),
+            observedAt: new Date("2026-12-02T00:00:00.000Z"),
+          },
+        ],
+        activities: [
+          {
+            direction: "outbound",
+            occurredAt: new Date("2026-10-01T00:00:00.000Z"),
+          },
+        ],
+        actions: [],
+        coveredDimensions: ["team"],
+        marketingTeamSize: 25,
+        hasUpcomingBreakfastInvite: false,
+        hasAvailableUpcomingBreakfasts: true,
+      },
+      now,
+    );
+
+    expect(movesWithLeader.map((m) => m.actionKind)).toEqual([
+      "draft_message",
+      "invite_breakfast",
+      "log_activity",
+    ]);
+    expect(movesWithLeader[0]?.badge).toBe("New leader");
+    expect(movesWithLeader[2]?.badge).toBe("75d quiet");
+
+    const buildPictureOnly = computeSuggestedNextMoves(
+      {
+        contacts: [primary],
+        signals: [],
+        activities: [
+          {
+            direction: "outbound",
+            occurredAt: new Date("2026-12-10T00:00:00.000Z"),
+          },
+        ],
+        actions: [],
+        coveredDimensions: ["team"],
+        marketingTeamSize: 25,
+        hasUpcomingBreakfastInvite: true,
+        hasAvailableUpcomingBreakfasts: true,
+      },
+      now,
+    );
+
+    expect(buildPictureOnly).toHaveLength(1);
+    expect(buildPictureOnly[0]?.actionKind).toBe("add_intel");
+    expect(buildPictureOnly[0]?.missingDimensions).toEqual([
+      "process",
+      "data",
+      "tech",
+    ]);
+  });
+
+  it("suppresses outreach, breakfast invite, and activity prompts when the primary contact is Do Not Contact", () => {
+    const now = new Date("2026-12-15T12:00:00.000Z");
+    const moves = computeSuggestedNextMoves(
+      {
+        contacts: [
+          {
+            id: "c_dnc",
+            folkPersonLinkId: "per_dnc",
+            roleCategory: "cmo",
+            isPrimaryDecisionMaker: true,
+            coverageStatus: "mapped",
+            fullName: "Opted Out CMO",
+            email: "optout@example.com",
+            contactSuppressed: true,
+          },
+        ],
+        signals: [
+          {
+            signalType: "leadership_change",
+            title: "Joined recently",
+            signalDate: new Date("2026-12-01T00:00:00.000Z"),
+            observedAt: new Date("2026-12-01T00:00:00.000Z"),
+          },
+        ],
+        activities: [],
+        actions: [],
+        coveredDimensions: ["team", "tech"],
+        marketingTeamSize: 20,
+        hasUpcomingBreakfastInvite: false,
+        hasAvailableUpcomingBreakfasts: true,
+      },
+      now,
+    );
+
+    expect(moves).toEqual([]);
+  });
+
+  it("orders account momentum cues by founder priority", () => {
+    const now = new Date("2026-12-15T12:00:00.000Z");
+    const base = {
+      mappedContactsCount: 1,
+      formerContactsCount: 0,
+      needsReviewActionsCount: 0,
+      overdueActionsCount: 0,
+      latestSignal: null,
+      lastActivityAt: new Date("2026-12-10T00:00:00.000Z"),
+      upcomingBreakfastLabel: null,
+      dimensionsCoveredCount: 2,
+    };
+
+    const replyCue = computeAccountMomentumCue(
+      { ...base, needsReviewActionsCount: 1, overdueActionsCount: 2 },
+      now,
+    );
+    const overdueCue = computeAccountMomentumCue(
+      { ...base, overdueActionsCount: 1, mappedContactsCount: 0 },
+      now,
+    );
+    const formerCue = computeAccountMomentumCue(
+      { ...base, mappedContactsCount: 0, formerContactsCount: 1 },
+      now,
+    );
+    const leaderCue = computeAccountMomentumCue(
+      {
+        ...base,
+        latestSignal: {
+          signalType: "leadership_change",
+          signalDate: new Date("2026-12-01T00:00:00.000Z"),
+        },
+      },
+      now,
+    );
+    const untouchedCue = computeAccountMomentumCue(
+      { ...base, lastActivityAt: null },
+      now,
+    );
+    const quietCue = computeAccountMomentumCue(
+      { ...base, lastActivityAt: new Date("2026-11-01T00:00:00.000Z") },
+      now,
+    );
+    const breakfastCue = computeAccountMomentumCue(
+      { ...base, upcomingBreakfastLabel: "London Feb '27" },
+      now,
+    );
+    const pictureCue = computeAccountMomentumCue(
+      { ...base, dimensionsCoveredCount: 1 },
+      now,
+    );
+    const activeCue = computeAccountMomentumCue(base, now);
+
+    expect(replyCue).toEqual({ label: "Reply arrived", tone: "warning", priorityScore: 100 });
+    expect(overdueCue).toEqual({ label: "Overdue action", tone: "danger", priorityScore: 90 });
+    expect(formerCue).toEqual({ label: "Former only", tone: "warning", priorityScore: 80 });
+    expect(leaderCue).toEqual({ label: "New leader", tone: "accent", priorityScore: 70 });
+    expect(untouchedCue).toEqual({ label: "No outreach", tone: "muted", priorityScore: 60 });
+    expect(quietCue).toEqual({ label: "44d quiet", tone: "warning", priorityScore: 50 });
+    expect(breakfastCue).toEqual({ label: "Breakfast: London Feb '27", tone: "success", priorityScore: 30 });
+    expect(pictureCue).toEqual({ label: "Build picture", tone: "muted", priorityScore: 25 });
+    expect(activeCue).toEqual({ label: "Active", tone: "success", priorityScore: 10 });
   });
 });

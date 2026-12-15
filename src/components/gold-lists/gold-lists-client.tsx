@@ -18,8 +18,13 @@ import {
 } from "lucide-react";
 import type { FounderOption } from "@/lib/founders";
 import {
+  computeAccountMomentumCue,
+  formatGoldRoleLabel,
+  formatGoldSignalTypeLabel,
+  GOLD_DIMENSION_META,
   MAX_GOLD_ACCOUNTS_PER_FOUNDER,
   type AccountFitSummary,
+  type GoldDimension,
 } from "@/lib/gold-lists/rules";
 
 export interface GoldListItem {
@@ -35,6 +40,15 @@ export interface GoldListItem {
   fit: AccountFitSummary;
   mappedContactsCount: number;
   coverageGapsCount: number;
+  formerContactsCount?: number;
+  primaryContact?: {
+    personLinkId: string;
+    fullName: string;
+    roleCategory: string;
+    email: string | null;
+    contactSuppressed: boolean;
+  } | null;
+  dimensionsCovered?: GoldDimension[];
   latestSignal: {
     id: string;
     signalType: string;
@@ -42,6 +56,10 @@ export interface GoldListItem {
     signalDate: string | null;
   } | null;
   openActionsCount: number;
+  needsReviewActionsCount?: number;
+  overdueActionsCount?: number;
+  upcomingBreakfastCount?: number;
+  upcomingBreakfastLabel?: string | null;
   lastActivityAt: string | null;
 }
 
@@ -61,11 +79,29 @@ type SignalContactFilter =
   | "open_actions";
 
 type SortMode =
+  | "needs_attention"
   | "recent"
   | "name_asc"
   | "actions_desc"
   | "activity_desc"
   | "activity_asc";
+
+function getCueBadgeClass(
+  tone: "danger" | "warning" | "accent" | "success" | "muted",
+): string {
+  switch (tone) {
+    case "danger":
+      return "border-danger/40 bg-danger/10 text-danger";
+    case "warning":
+      return "border-warning/40 bg-warning/10 text-warning";
+    case "accent":
+      return "border-accent/40 bg-accent/10 text-accent";
+    case "success":
+      return "border-success/40 bg-success/10 text-success";
+    default:
+      return "border-border bg-surface-elevated text-muted";
+  }
+}
 
 export function GoldListsClient({
   initialAccounts,
@@ -73,14 +109,18 @@ export function GoldListsClient({
   initialOwnerCounts,
   currentFounderUserId,
   dbReady,
+  nowIso,
 }: {
   initialAccounts: GoldListItem[];
   founders: FounderOption[];
   initialOwnerCounts: Record<string, number>;
   currentFounderUserId: string | null;
   dbReady: boolean;
+  nowIso?: string;
 }) {
   const router = useRouter();
+  const [fallbackNowIso] = useState(() => new Date().toISOString());
+  const referenceNow = new Date(nowIso ?? fallbackNowIso);
   const [accounts, setAccounts] = useState<GoldListItem[]>(initialAccounts);
   const [ownerCounts, setOwnerCounts] =
     useState<Record<string, number>>(initialOwnerCounts);
@@ -181,6 +221,7 @@ export function GoldListsClient({
         a.companyName,
         a.companyDomain,
         a.ownerName,
+        a.primaryContact?.fullName,
         a.latestSignal?.title,
         a.legacySetupNotes,
       ]
@@ -189,8 +230,40 @@ export function GoldListsClient({
         .toLowerCase();
       return hay.includes(qLower);
     })
-    .slice()
-    .sort((a, b) => {
+    .map((acc) => ({
+      acc,
+      cue: computeAccountMomentumCue(
+        {
+          mappedContactsCount: acc.mappedContactsCount,
+          formerContactsCount: acc.formerContactsCount ?? 0,
+          needsReviewActionsCount: acc.needsReviewActionsCount ?? 0,
+          overdueActionsCount: acc.overdueActionsCount ?? 0,
+          latestSignal: acc.latestSignal
+            ? {
+                signalType: acc.latestSignal.signalType,
+                signalDate: acc.latestSignal.signalDate
+                  ? new Date(acc.latestSignal.signalDate)
+                  : null,
+              }
+            : null,
+          lastActivityAt: acc.lastActivityAt
+            ? new Date(acc.lastActivityAt)
+            : null,
+          upcomingBreakfastLabel: acc.upcomingBreakfastLabel ?? null,
+          dimensionsCoveredCount: acc.dimensionsCovered?.length ?? 0,
+        },
+        referenceNow,
+      ),
+    }))
+    .sort((x, y) => {
+      const a = x.acc;
+      const b = y.acc;
+      if (sortMode === "needs_attention") {
+        return (
+          y.cue.priorityScore - x.cue.priorityScore ||
+          a.companyName.localeCompare(b.companyName)
+        );
+      }
       if (sortMode === "name_asc") {
         return a.companyName.localeCompare(b.companyName);
       }
@@ -206,12 +279,8 @@ export function GoldListsClient({
         return bt - at || a.companyName.localeCompare(b.companyName);
       }
       if (sortMode === "activity_asc") {
-        const at = a.lastActivityAt
-          ? new Date(a.lastActivityAt).getTime()
-          : Number.MAX_SAFE_INTEGER;
-        const bt = b.lastActivityAt
-          ? new Date(b.lastActivityAt).getTime()
-          : Number.MAX_SAFE_INTEGER;
+        const at = a.lastActivityAt ? new Date(a.lastActivityAt).getTime() : 0;
+        const bt = b.lastActivityAt ? new Date(b.lastActivityAt).getTime() : 0;
         return at - bt || a.companyName.localeCompare(b.companyName);
       }
       return 0;
@@ -340,7 +409,7 @@ export function GoldListsClient({
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search company, domain, owner, buying signal, or notes..."
+              placeholder="Search company, contact, domain, owner, signal, or notes..."
               className="w-full rounded-lg border border-border bg-surface-elevated pl-8 pr-3 py-1.5 text-xs"
             />
           </div>
@@ -353,10 +422,11 @@ export function GoldListsClient({
               className="rounded-lg border border-border bg-surface-elevated px-2.5 py-1.5 text-xs"
             >
               <option value="name_asc">Company A–Z</option>
+              <option value="needs_attention">Needs Attention First</option>
               <option value="recent">Recently Updated</option>
               <option value="actions_desc">Most Open Actions</option>
               <option value="activity_desc">Most Recent Outreach</option>
-              <option value="activity_asc">Least Recent Outreach</option>
+              <option value="activity_asc">Least Recent / Untouched First</option>
             </select>
 
             <div className="inline-flex rounded-lg border border-border bg-surface-elevated p-0.5 text-xs">
@@ -437,165 +507,241 @@ export function GoldListsClient({
         </div>
       ) : viewMode === "table" ? (
         <div className="rounded-xl border border-border bg-surface overflow-x-auto">
-          <table className="w-full text-left text-xs border-collapse min-w-[780px]">
+          <table className="w-full text-left text-xs border-collapse min-w-[820px]">
             <thead>
               <tr className="border-b border-border bg-surface-elevated/60 text-[11px] text-muted">
-                <th className="py-2.5 px-4 font-medium">Company</th>
+                <th className="py-2.5 px-4 font-medium">Company &amp; Fit</th>
                 <th className="py-2.5 px-3 font-medium">Owner</th>
-                <th className="py-2.5 px-3 font-medium">Fit &amp; Team</th>
-                <th className="py-2.5 px-3 font-medium">Contacts</th>
-                <th className="py-2.5 px-3 font-medium">Latest Signal</th>
-                <th className="py-2.5 px-3 font-medium text-right">Actions</th>
+                <th className="py-2.5 px-3 font-medium">Key Contact</th>
+                <th className="py-2.5 px-3 font-medium">Picture</th>
+                <th className="py-2.5 px-3 font-medium">Next Move &amp; Signal</th>
                 <th className="py-2.5 px-4 font-medium text-right">
-                  Last Activity
+                  Last Touch
                 </th>
               </tr>
             </thead>
             <tbody className="divide-y divide-border">
-              {filtered.map((acc) => (
-                <tr
-                  key={acc.id}
-                  onClick={() => router.push(`/gold-lists/${acc.id}`)}
-                  className="hover:bg-surface-elevated/50 cursor-pointer transition-colors"
-                >
-                  <td className="py-3 px-4">
-                    <Link
-                      href={`/gold-lists/${acc.id}`}
-                      className="font-semibold text-foreground hover:text-accent block"
-                    >
-                      {acc.companyName}
-                    </Link>
-                    <span className="text-[11px] text-muted">
-                      {acc.companyDomain ?? "No domain"}
-                    </span>
-                  </td>
-                  <td className="py-3 px-3 text-foreground whitespace-nowrap">
-                    {acc.ownerName}
-                  </td>
-                  <td className="py-3 px-3">
-                    <span
-                      className={`inline-block rounded-full px-2 py-0.5 border text-[11px] whitespace-nowrap ${
-                        acc.fit.meetsTeamSizeCriteria
-                          ? "border-success/30 bg-success/10 text-success"
-                          : "border-border bg-surface-elevated text-muted"
-                      }`}
-                    >
-                      {acc.fit.summaryLabel}
-                    </span>
-                  </td>
-                  <td className="py-3 px-3 whitespace-nowrap text-muted">
-                    <span
-                      className={
-                        acc.mappedContactsCount === 0
-                          ? "text-warning font-medium"
-                          : "text-foreground"
-                      }
-                    >
-                      {acc.mappedContactsCount} mapped
-                    </span>
-                    {acc.coverageGapsCount > 0 && (
-                      <span className="text-warning">
-                        {" "}
-                        · {acc.coverageGapsCount} gap
-                        {acc.coverageGapsCount === 1 ? "" : "s"}
+              {filtered.map(({ acc, cue }) => {
+                const coveredSet = new Set(acc.dimensionsCovered ?? []);
+                return (
+                  <tr
+                    key={acc.id}
+                    onClick={() => router.push(`/gold-lists/${acc.id}`)}
+                    className="hover:bg-surface-elevated/50 cursor-pointer transition-colors"
+                  >
+                    <td className="py-3 px-4">
+                      <Link
+                        href={`/gold-lists/${acc.id}`}
+                        className="font-semibold text-foreground hover:text-accent block"
+                      >
+                        {acc.companyName}
+                      </Link>
+                      <div className="flex items-center gap-1.5 flex-wrap mt-0.5">
+                        <span className="text-[11px] text-muted">
+                          {acc.companyDomain ?? "No domain"}
+                        </span>
+                        <span
+                          className={`rounded-full px-1.5 py-0.2 border text-[10px] whitespace-nowrap ${
+                            acc.fit.meetsTeamSizeCriteria
+                              ? "border-success/30 bg-success/10 text-success"
+                              : "border-border bg-surface-elevated text-muted"
+                          }`}
+                        >
+                          {acc.fit.summaryLabel}
+                        </span>
+                      </div>
+                    </td>
+                    <td className="py-3 px-3 text-foreground whitespace-nowrap">
+                      {acc.ownerName}
+                    </td>
+                    <td className="py-3 px-3">
+                      {acc.primaryContact ? (
+                        <div>
+                          <span className="font-medium text-foreground block">
+                            {acc.primaryContact.fullName}
+                          </span>
+                          <span className="text-[11px] text-muted">
+                            {formatGoldRoleLabel(acc.primaryContact.roleCategory)}
+                            {acc.mappedContactsCount > 1
+                              ? ` +${acc.mappedContactsCount - 1}`
+                              : ""}
+                          </span>
+                        </div>
+                      ) : (
+                        <span className="text-[11px] font-medium text-warning">
+                          {(acc.formerContactsCount ?? 0) > 0
+                            ? "Former only"
+                            : "Needs contact"}
+                        </span>
+                      )}
+                    </td>
+                    <td className="py-3 px-3 whitespace-nowrap">
+                      <div
+                        className="flex items-center gap-1"
+                        title="Marketing function coverage: Team, Process, Data, Tech"
+                      >
+                        {(["team", "process", "data", "tech"] as const).map(
+                          (dim) => {
+                            const filled = coveredSet.has(dim);
+                            return (
+                              <span
+                                key={dim}
+                                className={`inline-flex h-5 w-5 items-center justify-center rounded text-[10px] font-semibold border ${
+                                  filled
+                                    ? "border-success/40 bg-success/15 text-success"
+                                    : "border-border bg-surface-elevated text-muted"
+                                }`}
+                              >
+                                {GOLD_DIMENSION_META[dim].short}
+                              </span>
+                            );
+                          },
+                        )}
+                      </div>
+                      {acc.coverageGapsCount > 0 && (
+                        <span className="text-[10px] text-warning block mt-0.5">
+                          {acc.coverageGapsCount} gap
+                          {acc.coverageGapsCount === 1 ? "" : "s"}
+                        </span>
+                      )}
+                    </td>
+                    <td className="py-3 px-3 max-w-[260px] space-y-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span
+                          className={`rounded-full border px-2 py-0.5 text-[10px] font-medium ${getCueBadgeClass(
+                            cue.tone,
+                          )}`}
+                        >
+                          {cue.label}
+                        </span>
+                        {acc.upcomingBreakfastLabel &&
+                          !cue.label.startsWith("Breakfast:") && (
+                            <span className="rounded-full border border-border bg-surface-elevated px-2 py-0.5 text-[10px] text-muted">
+                              Breakfast: {acc.upcomingBreakfastLabel}
+                            </span>
+                          )}
+                      </div>
+                      {acc.latestSignal && (
+                        <span className="truncate block text-[11px] text-muted">
+                          <span className="text-accent">
+                            {formatGoldSignalTypeLabel(
+                              acc.latestSignal.signalType,
+                            )}
+                            :
+                          </span>{" "}
+                          {acc.latestSignal.title}
+                        </span>
+                      )}
+                    </td>
+                    <td className="py-3 px-4 text-right whitespace-nowrap">
+                      <span className="text-foreground block">
+                        {acc.lastActivityAt
+                          ? new Date(acc.lastActivityAt).toLocaleDateString(
+                              "en-GB",
+                            )
+                          : "None yet"}
                       </span>
-                    )}
-                  </td>
-                  <td className="py-3 px-3 max-w-[220px]">
-                    {acc.latestSignal ? (
-                      <span className="truncate block text-foreground">
-                        <strong className="font-mono text-accent">
-                          [{acc.latestSignal.signalType}]
-                        </strong>{" "}
-                        {acc.latestSignal.title}
-                      </span>
-                    ) : (
-                      <span className="text-muted">—</span>
-                    )}
-                  </td>
-                  <td className="py-3 px-3 text-right tabular-nums">
-                    {acc.openActionsCount > 0 ? (
-                      <span className="rounded-full bg-accent/15 text-accent px-2 py-0.5 font-medium">
-                        {acc.openActionsCount}
-                      </span>
-                    ) : (
-                      <span className="text-muted">0</span>
-                    )}
-                  </td>
-                  <td className="py-3 px-4 text-right text-muted whitespace-nowrap">
-                    {acc.lastActivityAt
-                      ? new Date(acc.lastActivityAt).toLocaleDateString("en-GB")
-                      : "None yet"}
-                  </td>
-                </tr>
-              ))}
+                      {acc.openActionsCount > 0 && (
+                        <span className="text-[10px] text-accent font-medium">
+                          {acc.openActionsCount} open action
+                          {acc.openActionsCount === 1 ? "" : "s"}
+                        </span>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {filtered.map((acc) => (
-            <Link
-              key={acc.id}
-              href={`/gold-lists/${acc.id}`}
-              className="rounded-xl border border-border bg-surface p-5 hover:border-accent/60 transition-colors space-y-3 block"
-            >
-              <div className="flex items-start justify-between gap-3">
-                <div>
-                  <div className="flex items-center gap-2">
-                    <Building2 className="h-4 w-4 text-accent" />
-                    <h2 className="text-base font-semibold text-foreground">
-                      {acc.companyName}
-                    </h2>
+          {filtered.map(({ acc, cue }) => {
+            const coveredSet = new Set(acc.dimensionsCovered ?? []);
+            return (
+              <Link
+                key={acc.id}
+                href={`/gold-lists/${acc.id}`}
+                className="rounded-xl border border-border bg-surface p-5 hover:border-accent/60 transition-colors space-y-3 block"
+              >
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <Building2 className="h-4 w-4 text-accent" />
+                      <h2 className="text-base font-semibold text-foreground">
+                        {acc.companyName}
+                      </h2>
+                    </div>
+                    <p className="text-xs text-muted mt-0.5">
+                      Owner:{" "}
+                      <strong className="text-foreground">{acc.ownerName}</strong>
+                      {acc.companyDomain ? ` · ${acc.companyDomain}` : ""}
+                    </p>
                   </div>
-                  <p className="text-xs text-muted mt-0.5">
-                    Owner: <strong className="text-foreground">{acc.ownerName}</strong>
-                    {acc.companyDomain ? ` · ${acc.companyDomain}` : ""}
-                  </p>
-                </div>
-                <span className="rounded-md border border-border bg-surface-elevated px-2 py-0.5 text-[11px] font-mono text-muted">
-                  {acc.status}
-                </span>
-              </div>
-
-              <div className="flex flex-wrap gap-1.5 text-[11px]">
-                <span
-                  className={`rounded-full px-2 py-0.5 border ${
-                    acc.fit.meetsTeamSizeCriteria
-                      ? "border-success/30 bg-success/10 text-success"
-                      : "border-border bg-surface-elevated text-muted"
-                  }`}
-                >
-                  {acc.fit.summaryLabel}
-                </span>
-                <span className="rounded-full border border-border bg-surface-elevated px-2 py-0.5 text-muted inline-flex items-center gap-1">
-                  <Users className="h-3 w-3" />
-                  {acc.mappedContactsCount} mapped · {acc.coverageGapsCount} gaps
-                </span>
-              </div>
-
-              {acc.latestSignal && (
-                <div className="rounded-lg border border-border bg-surface-elevated px-3 py-2 text-xs flex items-center gap-2">
-                  <Sparkles className="h-3.5 w-3.5 text-accent shrink-0" />
-                  <span className="truncate">
-                    <strong className="font-mono text-accent">
-                      [{acc.latestSignal.signalType}]
-                    </strong>{" "}
-                    {acc.latestSignal.title}
+                  <span
+                    className={`rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${getCueBadgeClass(
+                      cue.tone,
+                    )}`}
+                  >
+                    {cue.label}
                   </span>
                 </div>
-              )}
 
-              <div className="flex items-center justify-between text-xs text-muted">
-                <span>{acc.openActionsCount} open next action(s)</span>
-                <span>
-                  {acc.lastActivityAt
-                    ? `Last activity ${new Date(acc.lastActivityAt).toLocaleDateString("en-GB")}`
-                    : "No logged outreach yet"}
-                </span>
-              </div>
-            </Link>
-          ))}
+                <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                  <span className="rounded-full border border-border bg-surface-elevated px-2.5 py-0.5 text-foreground inline-flex items-center gap-1">
+                    <Users className="h-3 w-3 text-muted" />
+                    {acc.primaryContact
+                      ? `${acc.primaryContact.fullName} (${formatGoldRoleLabel(
+                          acc.primaryContact.roleCategory,
+                        )})`
+                      : (acc.formerContactsCount ?? 0) > 0
+                        ? "Former only"
+                        : "Needs contact"}
+                  </span>
+                  <div className="flex items-center gap-1">
+                    {(["team", "process", "data", "tech"] as const).map(
+                      (dim) => (
+                        <span
+                          key={dim}
+                          className={`inline-flex h-5 w-5 items-center justify-center rounded text-[10px] font-semibold border ${
+                            coveredSet.has(dim)
+                              ? "border-success/40 bg-success/15 text-success"
+                              : "border-border bg-surface-elevated text-muted"
+                          }`}
+                        >
+                          {GOLD_DIMENSION_META[dim].short}
+                        </span>
+                      ),
+                    )}
+                  </div>
+                </div>
+
+                {acc.latestSignal && (
+                  <div className="rounded-lg border border-border bg-surface-elevated px-3 py-2 text-xs flex items-center gap-2">
+                    <Sparkles className="h-3.5 w-3.5 text-accent shrink-0" />
+                    <span className="truncate">
+                      <span className="text-accent font-medium">
+                        {formatGoldSignalTypeLabel(
+                          acc.latestSignal.signalType,
+                        )}
+                        :
+                      </span>{" "}
+                      {acc.latestSignal.title}
+                    </span>
+                  </div>
+                )}
+
+                <div className="flex items-center justify-between text-xs text-muted">
+                  <span>{acc.openActionsCount} open next action(s)</span>
+                  <span>
+                    {acc.lastActivityAt
+                      ? `Last activity ${new Date(acc.lastActivityAt).toLocaleDateString("en-GB")}`
+                      : "No logged outreach yet"}
+                  </span>
+                </div>
+              </Link>
+            );
+          })}
         </div>
       )}
 

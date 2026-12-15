@@ -134,6 +134,10 @@ export default async function GoldAccountDetailPage({
       ...rb,
       eventDate: rb.eventDate ? rb.eventDate.toISOString() : null,
     })),
+    upcomingBreakfasts: raw.upcomingBreakfasts.map((ev) => ({
+      ...ev,
+      eventDate: ev.eventDate.toISOString(),
+    })),
   };
 
   return (
@@ -141,6 +145,7 @@ export default async function GoldAccountDetailPage({
       <GoldAccountWorkspaceClient
         initialWorkspace={serialized}
         currentFounderUserId={founder?.userId ?? null}
+        nowIso={new Date().toISOString()}
       />
     </AppShell>
   );

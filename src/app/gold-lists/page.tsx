@@ -41,6 +41,9 @@ export default async function GoldListsPage() {
         fit: a.fit,
         mappedContactsCount: a.mappedContactsCount,
         coverageGapsCount: a.coverageGapsCount,
+        formerContactsCount: a.formerContactsCount,
+        primaryContact: a.primaryContact,
+        dimensionsCovered: a.dimensionsCovered,
         latestSignal: a.latestSignal
           ? {
               ...a.latestSignal,
@@ -50,6 +53,10 @@ export default async function GoldListsPage() {
             }
           : null,
         openActionsCount: a.openActionsCount,
+        needsReviewActionsCount: a.needsReviewActionsCount,
+        overdueActionsCount: a.overdueActionsCount,
+        upcomingBreakfastCount: a.upcomingBreakfastCount,
+        upcomingBreakfastLabel: a.upcomingBreakfastLabel,
         lastActivityAt: a.lastActivityAt ? a.lastActivityAt.toISOString() : null,
       }));
       dbReady = true;
@@ -66,6 +73,7 @@ export default async function GoldListsPage() {
         initialOwnerCounts={ownerCounts}
         currentFounderUserId={founder?.userId ?? null}
         dbReady={dbReady}
+        nowIso={new Date().toISOString()}
       />
     </AppShell>
   );

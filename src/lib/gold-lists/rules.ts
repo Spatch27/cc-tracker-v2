@@ -298,3 +298,407 @@ export function classifyFollowUpActions<T extends ClassifiableAction>(
 
   return { needsReview, overdue, dueToday, upcoming, completed };
 }
+
+export type GoldRoleCategory =
+  | "cmo"
+  | "vp_marketing"
+  | "marketing_director"
+  | "marketing_ops"
+  | "other";
+
+export type GoldSignalType =
+  | "leadership_change"
+  | "funding"
+  | "consolidation"
+  | "integration"
+  | "acquisition"
+  | "other";
+
+export type GoldDimension = "team" | "process" | "data" | "tech";
+
+export const GOLD_ROLE_LABELS: Record<GoldRoleCategory, string> = {
+  cmo: "CMO",
+  vp_marketing: "VP Marketing",
+  marketing_director: "Marketing Director",
+  marketing_ops: "Marketing Ops",
+  other: "Other",
+};
+
+export const GOLD_SIGNAL_TYPE_LABELS: Record<GoldSignalType, string> = {
+  leadership_change: "Leadership change",
+  funding: "Funding raised",
+  consolidation: "Brand consolidation",
+  integration: "Integration",
+  acquisition: "Acquisition",
+  other: "Signal",
+};
+
+export const GOLD_DIMENSION_META: Record<
+  GoldDimension,
+  { label: string; short: string; prompt: string }
+> = {
+  team: {
+    label: "Team",
+    short: "T",
+    prompt: "Structure, headcount, key hires, or recent leadership changes",
+  },
+  process: {
+    label: "Process",
+    short: "P",
+    prompt: "Campaign cadence, agency model, approvals, or planning bottlenecks",
+  },
+  data: {
+    label: "Data",
+    short: "D",
+    prompt: "Attribution, customer data, CRM hygiene, or reporting gaps",
+  },
+  tech: {
+    label: "Tech",
+    short: "T",
+    prompt: "CMS, MAP, CRM, analytics, or disconnected legacy tools",
+  },
+};
+
+export function formatGoldRoleLabel(role: string | null | undefined): string {
+  if (!role) return "Other";
+  return GOLD_ROLE_LABELS[role as GoldRoleCategory] ?? role;
+}
+
+export function formatGoldSignalTypeLabel(
+  signalType: string | null | undefined,
+): string {
+  if (!signalType) return "Signal";
+  return GOLD_SIGNAL_TYPE_LABELS[signalType as GoldSignalType] ?? signalType;
+}
+
+export type SuggestedMoveActionKind =
+  | "review_reply"
+  | "overdue_action"
+  | "map_contact"
+  | "draft_message"
+  | "invite_breakfast"
+  | "log_activity"
+  | "add_intel";
+
+export interface SuggestedNextMove {
+  id: string;
+  priority: "high" | "medium" | "low";
+  badge: string;
+  title: string;
+  reason: string;
+  actionKind: SuggestedMoveActionKind;
+  actionLabel: string;
+  targetPersonLinkId?: string | null;
+  targetPersonName?: string | null;
+  targetActionId?: string | null;
+  missingDimensions?: GoldDimension[];
+}
+
+export interface SuggestedMovesInput {
+  contacts: ReadonlyArray<{
+    id: string;
+    folkPersonLinkId: string | null;
+    roleCategory: string;
+    isPrimaryDecisionMaker: boolean;
+    coverageStatus: "mapped" | "gap" | "former";
+    fullName: string | null;
+    email: string | null;
+    contactSuppressed?: boolean;
+  }>;
+  signals: ReadonlyArray<{
+    signalType: string;
+    title: string;
+    signalDate: Date | null;
+    observedAt: Date;
+  }>;
+  activities: ReadonlyArray<{
+    direction: string;
+    occurredAt: Date;
+  }>;
+  actions: ReadonlyArray<{
+    id: string;
+    title: string;
+    status: "open" | "needs_review" | "completed" | "cancelled";
+    dueDate: Date;
+  }>;
+  coveredDimensions: readonly GoldDimension[];
+  marketingTeamSize: number | null;
+  hasUpcomingBreakfastInvite: boolean;
+  hasAvailableUpcomingBreakfasts: boolean;
+}
+
+function pickPrimaryActiveContact<
+  T extends {
+    folkPersonLinkId: string | null;
+    roleCategory: string;
+    isPrimaryDecisionMaker: boolean;
+    coverageStatus: string;
+    fullName: string | null;
+    contactSuppressed?: boolean;
+  },
+>(contacts: readonly T[]): T | null {
+  const active = contacts.filter(
+    (c) => c.coverageStatus === "mapped" && Boolean(c.folkPersonLinkId),
+  );
+  if (active.length === 0) return null;
+  return (
+    active.find((c) => c.isPrimaryDecisionMaker && !c.contactSuppressed) ??
+    active.find((c) => c.roleCategory === "cmo" && !c.contactSuppressed) ??
+    active.find((c) => !c.contactSuppressed) ??
+    active[0]
+  );
+}
+
+/**
+ * Generates up to 3 concrete, prioritized next moves for a Gold List account
+ * based on active leadership, recent signals, outreach recency, breakfast status,
+ * open actions, and Team/Process/Data/Tech coverage.
+ */
+export function computeSuggestedNextMoves(
+  input: SuggestedMovesInput,
+  now: Date = new Date(),
+): SuggestedNextMove[] {
+  const moves: SuggestedNextMove[] = [];
+  const startOfToday = new Date(now);
+  startOfToday.setUTCHours(0, 0, 0, 0);
+
+  const activeContacts = input.contacts.filter(
+    (c) => c.coverageStatus === "mapped" && Boolean(c.folkPersonLinkId),
+  );
+  const formerContacts = input.contacts.filter(
+    (c) => c.coverageStatus === "former",
+  );
+  const primary = pickPrimaryActiveContact(input.contacts);
+  const primaryCanBeContacted = Boolean(
+    primary && primary.folkPersonLinkId && !primary.contactSuppressed,
+  );
+
+  // 1. Reply arrived (needs_review action)
+  const needsReviewAction = input.actions.find(
+    (a) => a.status === "needs_review",
+  );
+  if (needsReviewAction) {
+    moves.push({
+      id: "review_reply",
+      priority: "high",
+      badge: "Reply arrived",
+      title: `Review reply & follow up: ${needsReviewAction.title}`,
+      reason: "An inbound reply arrived and flagged this follow-up action.",
+      actionKind: "review_reply",
+      actionLabel: "Open Actions",
+      targetActionId: needsReviewAction.id,
+    });
+  }
+
+  // 2. Overdue open action
+  const overdueAction = input.actions.find(
+    (a) => a.status === "open" && a.dueDate < startOfToday,
+  );
+  if (overdueAction) {
+    const daysOverdue = Math.max(
+      1,
+      Math.floor(
+        (startOfToday.getTime() - overdueAction.dueDate.getTime()) /
+          (24 * 60 * 60 * 1000),
+      ),
+    );
+    moves.push({
+      id: "overdue_action",
+      priority: "high",
+      badge: `${daysOverdue}d overdue`,
+      title: overdueAction.title,
+      reason: "Follow-up due date has passed — complete or snooze with a new date.",
+      actionKind: "overdue_action",
+      actionLabel: "View Action",
+      targetActionId: overdueAction.id,
+    });
+  }
+
+  // 3. No active decision-maker mapped
+  if (activeContacts.length === 0) {
+    moves.push({
+      id: "map_contact",
+      priority: "high",
+      badge: formerContacts.length > 0 ? "Former only" : "Needs contact",
+      title:
+        formerContacts.length > 0
+          ? "Map the replacement marketing leader from Folk"
+          : "Map a CMO or marketing decision-maker from Folk",
+      reason:
+        formerContacts.length > 0
+          ? "Only former contacts remain on this account — search Folk for their successor."
+          : "No active marketing contact is mapped yet for outreach or breakfast invites.",
+      actionKind: "map_contact",
+      actionLabel: "Map from Folk",
+    });
+  }
+
+  // 4. Recent leadership change within 90 days without follow-up outreach since
+  const ninetyDaysMs = 90 * 24 * 60 * 60 * 1000;
+  const recentLeadershipSignal = input.signals.find((s) => {
+    if (s.signalType !== "leadership_change") return false;
+    const refDate = s.signalDate ?? s.observedAt;
+    return now.getTime() - refDate.getTime() <= ninetyDaysMs;
+  });
+  if (recentLeadershipSignal && primaryCanBeContacted && primary) {
+    const sigDate =
+      recentLeadershipSignal.signalDate ?? recentLeadershipSignal.observedAt;
+    const outboundSinceSignal = input.activities.some(
+      (a) => a.direction === "outbound" && a.occurredAt >= sigDate,
+    );
+    if (!outboundSinceSignal) {
+      moves.push({
+        id: "new_leader",
+        priority: "high",
+        badge: "New leader",
+        title: `Reach out to ${primary.fullName ?? "new leader"} on the move`,
+        reason: recentLeadershipSignal.title,
+        actionKind: "draft_message",
+        actionLabel: "Draft Intro",
+        targetPersonLinkId: primary.folkPersonLinkId,
+        targetPersonName: primary.fullName,
+      });
+    }
+  }
+
+  // 5. Invite active contact to an upcoming CMO Breakfast
+  if (
+    primaryCanBeContacted &&
+    primary &&
+    !input.hasUpcomingBreakfastInvite &&
+    input.hasAvailableUpcomingBreakfasts
+  ) {
+    moves.push({
+      id: "invite_breakfast",
+      priority: "medium",
+      badge: "Breakfast fit",
+      title: `Invite ${primary.fullName ?? "decision-maker"} to an upcoming CMO Breakfast`,
+      reason: "Active contact has not been added to any upcoming breakfast list yet.",
+      actionKind: "invite_breakfast",
+      actionLabel: "Invite to Breakfast",
+      targetPersonLinkId: primary.folkPersonLinkId,
+      targetPersonName: primary.fullName,
+    });
+  }
+
+  // 6. Quiet > 30 days or untouched
+  if (primaryCanBeContacted && primary) {
+    const latestActivity = input.activities.reduce<Date | null>(
+      (latest, act) =>
+        !latest || act.occurredAt > latest ? act.occurredAt : latest,
+      null,
+    );
+    const daysQuiet = latestActivity
+      ? Math.floor(
+          (now.getTime() - latestActivity.getTime()) / (24 * 60 * 60 * 1000),
+        )
+      : null;
+
+    if (daysQuiet === null || daysQuiet >= 30) {
+      moves.push({
+        id: "quiet_account",
+        priority: "medium",
+        badge: daysQuiet === null ? "No outreach" : `${daysQuiet}d quiet`,
+        title:
+          daysQuiet === null
+            ? `Start outreach with ${primary.fullName ?? "contact"} (postcard or LinkedIn)`
+            : `No activity in ${daysQuiet} days — log a touchpoint with ${primary.fullName ?? "contact"}`,
+        reason:
+          daysQuiet === null
+            ? "No outreach or Folk interactions recorded on this account yet."
+            : "Account momentum has cooled over the last 30+ days.",
+        actionKind: "log_activity",
+        actionLabel: "Log Outreach",
+        targetPersonLinkId: primary.folkPersonLinkId,
+        targetPersonName: primary.fullName,
+      });
+    }
+  }
+
+  // 7. Thin marketing picture (< 2/4 TPDT dimensions or team size unknown)
+  const coveredSet = new Set(input.coveredDimensions);
+  const allDims: GoldDimension[] = ["team", "process", "data", "tech"];
+  const missingDimensions = allDims.filter((d) => !coveredSet.has(d));
+  if (coveredSet.size < 2 || input.marketingTeamSize === null) {
+    moves.push({
+      id: "build_picture",
+      priority: "low",
+      badge: `${coveredSet.size}/4 T·P·D·T`,
+      title:
+        input.marketingTeamSize === null
+          ? "Confirm marketing team size & fill out Team / Process / Data / Tech"
+          : `Fill out ${missingDimensions.map((d) => GOLD_DIMENSION_META[d].label).join(" / ")} notes`,
+      reason: "Building out how the marketing function operates sharpens breakfast & pitch angles.",
+      actionKind: "add_intel",
+      actionLabel: "Build Picture",
+      missingDimensions,
+    });
+  }
+
+  return moves.slice(0, 3);
+}
+
+export interface AccountMomentumCue {
+  label: string;
+  tone: "danger" | "warning" | "accent" | "success" | "muted";
+  priorityScore: number;
+}
+
+/**
+ * Summarizes an account's single highest-priority cue + score for the /gold-lists index.
+ */
+export function computeAccountMomentumCue(
+  input: {
+    mappedContactsCount: number;
+    formerContactsCount: number;
+    needsReviewActionsCount: number;
+    overdueActionsCount: number;
+    latestSignal: { signalType: string; signalDate: Date | null } | null;
+    lastActivityAt: Date | null;
+    upcomingBreakfastLabel: string | null;
+    dimensionsCoveredCount: number;
+  },
+  now: Date = new Date(),
+): AccountMomentumCue {
+  if (input.needsReviewActionsCount > 0) {
+    return { label: "Reply arrived", tone: "warning", priorityScore: 100 };
+  }
+  if (input.overdueActionsCount > 0) {
+    return { label: "Overdue action", tone: "danger", priorityScore: 90 };
+  }
+  if (input.mappedContactsCount === 0) {
+    return {
+      label: input.formerContactsCount > 0 ? "Former only" : "Needs contact",
+      tone: "warning",
+      priorityScore: 80,
+    };
+  }
+  if (
+    input.latestSignal?.signalType === "leadership_change" &&
+    (!input.latestSignal.signalDate ||
+      now.getTime() - input.latestSignal.signalDate.getTime() <=
+        90 * 24 * 60 * 60 * 1000)
+  ) {
+    return { label: "New leader", tone: "accent", priorityScore: 70 };
+  }
+  if (!input.lastActivityAt) {
+    return { label: "No outreach", tone: "muted", priorityScore: 60 };
+  }
+  const daysQuiet = Math.floor(
+    (now.getTime() - input.lastActivityAt.getTime()) / (24 * 60 * 60 * 1000),
+  );
+  if (daysQuiet >= 30) {
+    return { label: `${daysQuiet}d quiet`, tone: "warning", priorityScore: 50 };
+  }
+  if (input.upcomingBreakfastLabel) {
+    return {
+      label: `Breakfast: ${input.upcomingBreakfastLabel}`,
+      tone: "success",
+      priorityScore: 30,
+    };
+  }
+  if (input.dimensionsCoveredCount < 2) {
+    return { label: "Build picture", tone: "muted", priorityScore: 25 };
+  }
+  return { label: "Active", tone: "success", priorityScore: 10 };
+}

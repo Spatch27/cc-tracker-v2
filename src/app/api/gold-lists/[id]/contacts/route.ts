@@ -147,6 +147,90 @@ export async function POST(
   }
 }
 
+const updateContactSchema = z.object({
+  contactId: z.string().uuid(),
+  roleCategory: z
+    .enum(["cmo", "vp_marketing", "marketing_director", "marketing_ops", "other"])
+    .optional(),
+  isPrimaryDecisionMaker: z.boolean().optional(),
+  coverageStatus: z.enum(["mapped", "gap", "former"]).optional(),
+  notes: z.string().max(1000).nullable().optional(),
+});
+
+export async function PATCH(
+  request: Request,
+  context: { params: Promise<{ id: string }> },
+) {
+  try {
+    const founder = await requireFounderSession();
+    if (!isDatabaseConfigured()) {
+      return Response.json(
+        { error: "Database is not configured" },
+        { status: 503 },
+      );
+    }
+
+    const { id: goldAccountId } = await context.params;
+    const body = updateContactSchema.parse(await request.json());
+    const db = getDb();
+
+    const [existing] = await db
+      .select()
+      .from(schema.goldAccountContacts)
+      .where(
+        and(
+          eq(schema.goldAccountContacts.id, body.contactId),
+          eq(schema.goldAccountContacts.goldAccountId, goldAccountId),
+        ),
+      )
+      .limit(1);
+
+    if (!existing) {
+      return Response.json({ error: "Gold contact not found" }, { status: 404 });
+    }
+
+    const patch: Partial<typeof schema.goldAccountContacts.$inferInsert> = {
+      updatedAt: new Date(),
+    };
+    if (body.roleCategory !== undefined) patch.roleCategory = body.roleCategory;
+    if (body.isPrimaryDecisionMaker !== undefined) {
+      patch.isPrimaryDecisionMaker = body.isPrimaryDecisionMaker;
+    }
+    if (body.coverageStatus !== undefined) {
+      patch.coverageStatus = body.coverageStatus;
+      if (body.coverageStatus !== "mapped") {
+        patch.isPrimaryDecisionMaker = false;
+      }
+    }
+    if (body.notes !== undefined) patch.notes = body.notes?.trim() || null;
+
+    const [updated] = await db
+      .update(schema.goldAccountContacts)
+      .set(patch)
+      .where(eq(schema.goldAccountContacts.id, existing.id))
+      .returning();
+
+    await recordAuditEvent({
+      actorType: "human",
+      actorUserId: founder.userId,
+      action: "gold_contact_updated",
+      entityType: "gold_account_contact",
+      entityId: updated.id,
+      previousValue: {
+        roleCategory: existing.roleCategory,
+        isPrimaryDecisionMaker: existing.isPrimaryDecisionMaker,
+        coverageStatus: existing.coverageStatus,
+      },
+      newValue: body,
+      outcome: "succeeded",
+    });
+
+    return Response.json({ contact: updated });
+  } catch (err) {
+    return errorResponse(err);
+  }
+}
+
 export async function DELETE(
   request: Request,
   context: { params: Promise<{ id: string }> },
