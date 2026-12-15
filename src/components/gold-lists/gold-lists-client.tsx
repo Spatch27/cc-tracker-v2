@@ -212,7 +212,7 @@ export function GoldListsClient({
         totalErrors += Number(data.errorCount ?? 0);
 
         setBulkSyncProgress(
-          `Syncing Folk interactions... ${Math.min(totalProcessed, totalOverall)} / ${totalOverall}`,
+          `Syncing Folk activity... ${Math.min(totalProcessed, totalOverall)} / ${totalOverall}`,
         );
 
         if (remaining === 0 || processed === 0) {
@@ -436,13 +436,14 @@ export function GoldListsClient({
           <button
             type="button"
             disabled={!dbReady || bulkSyncing}
+            title="Pull recent emails, calls, and meetings from Folk across all active Gold accounts (auto-runs daily at 07:15 UK)"
             onClick={handleSyncAllFolk}
             className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface-elevated px-3.5 py-2 text-xs font-medium text-foreground hover:border-accent disabled:opacity-40"
           >
             <RefreshCw
               className={`h-3.5 w-3.5 text-accent ${bulkSyncing ? "animate-spin" : ""}`}
             />
-            {bulkSyncProgress ?? "Sync All Folk Interactions"}
+            {bulkSyncProgress ?? "Sync Folk Activity"}
           </button>
           <Link
             href="/gold-lists/import"
@@ -578,7 +579,7 @@ export function GoldListsClient({
           <span>
             {lastBulkSync ? (
               <>
-                Last Folk sync:{" "}
+                Last Folk activity sync:{" "}
                 <strong className="text-foreground">
                   {new Date(
                     lastBulkSync.finishedAt ?? lastBulkSync.startedAt,
@@ -587,12 +588,16 @@ export function GoldListsClient({
                 ({lastBulkSync.recordsRead} interactions checked)
               </>
             ) : (
-              "Bulk Folk interaction sync: not run yet"
+              "Folk activity sync: not run yet"
             )}
           </span>
         </div>
         <span className="text-[11px] text-muted">
-          Daily auto-sync: 07:15 Europe/London
+          Daily auto-sync: 07:15 UK ·{" "}
+          <Link href="/reviews" className="text-accent hover:underline">
+            Record checks
+          </Link>{" "}
+          at 07:00 UK
         </span>
       </div>
 

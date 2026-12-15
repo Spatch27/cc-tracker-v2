@@ -32,6 +32,7 @@ export async function POST(
       goldAccountId,
       actorType: "human",
       actorUserId: founder.userId,
+      refreshRecords: true,
     });
 
     return Response.json(result);

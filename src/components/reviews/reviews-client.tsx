@@ -1348,13 +1348,14 @@ export function ReviewsClient({
           <button
             type="button"
             disabled={!dbReady || !folkConfigured || reconciling}
+            title="Compare all linked people and companies against Folk, auto-fill blanks, and flag mismatches, job moves, or new Gold List contacts (auto-runs daily at 07:00 UK)"
             onClick={handleRunReconcile}
             className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-4 py-2 text-xs font-semibold text-accent-foreground hover:opacity-90 disabled:opacity-40"
           >
             <RefreshCw
               className={`h-3.5 w-3.5 ${reconciling ? "animate-spin" : ""}`}
             />
-            {reconciling ? "Checking Folk..." : "Run Folk Sync Check"}
+            {reconciling ? "Checking Folk..." : "Check Folk for Changes"}
           </button>
         </div>
       </div>
@@ -1392,11 +1393,14 @@ export function ReviewsClient({
             </p>
           ) : (
             <p className="text-muted">
-              Click <strong>Run Folk Sync Check</strong> to compare linked people
-              and companies against live Folk CRM records.
+              Click <strong>Check Folk for Changes</strong> to compare linked
+              people and companies against live Folk CRM records.
             </p>
           )}
         </div>
+        <span className="text-[11px] text-muted shrink-0">
+          Daily auto-check: 07:00 UK
+        </span>
       </div>
 
       {/* Collapsible Folk Safety Rules summary */}

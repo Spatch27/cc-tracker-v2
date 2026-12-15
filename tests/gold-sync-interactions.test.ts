@@ -2,7 +2,11 @@ import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import { schema, type AppDatabase } from "@/db";
 import type { FolkClientInterface } from "@/lib/folk/types";
-import { syncAllActiveGoldAccountInteractions } from "@/lib/gold-lists/sync-interactions";
+import type { ChangeProposalRecord, ProposalStore } from "@/lib/governance/proposals";
+import {
+  syncAllActiveGoldAccountInteractions,
+  syncGoldAccountInteractions,
+} from "@/lib/gold-lists/sync-interactions";
 
 vi.mock("@/lib/governance/audit", () => ({
   recordAuditEvent: vi.fn(async () => {}),
@@ -157,5 +161,296 @@ describe("Bulk Gold-list Folk interaction sync", () => {
     // int_dup skipped, int_new_out inserted.
     expect(result.insertedCount).toBe(1);
     expect(syncRunsInserted).toHaveLength(1);
+  });
+});
+
+function createFakeProposalStore(): {
+  store: ProposalStore;
+  rows: ChangeProposalRecord[];
+} {
+  const rows: ChangeProposalRecord[] = [];
+  const store: ProposalStore = {
+    async create(input) {
+      const now = new Date();
+      const record: ChangeProposalRecord = {
+        ...input,
+        id: randomUUID(),
+        reviewedByUserId: null,
+        reviewedAt: null,
+        reviewNote: null,
+        appliedAt: null,
+        applyError: null,
+        createdAt: now,
+        updatedAt: now,
+      };
+      rows.push(record);
+      return record;
+    },
+    async getById(id) {
+      return rows.find((r) => r.id === id) ?? null;
+    },
+    async findByIdempotencyKey(key) {
+      return rows.find((r) => r.idempotencyKey === key) ?? null;
+    },
+    async update(id, patch) {
+      const idx = rows.findIndex((r) => r.id === id);
+      if (idx === -1) throw new Error("Not found");
+      rows[idx] = { ...rows[idx], ...patch, updatedAt: new Date() };
+      return rows[idx];
+    },
+  };
+  return { store, rows };
+}
+
+function createSingleAccountMockDb(options: {
+  account: { id: string; folkCompanyLinkId: string; status: "active" | "archived" };
+  company: {
+    id: string;
+    folkCompanyId: string;
+    name: string;
+    domain: string | null;
+    syncStatus: string;
+  };
+  contacts: Array<{
+    id: string;
+    goldAccountId: string;
+    folkPersonLinkId: string | null;
+    roleCategory: string;
+    isPrimaryDecisionMaker: boolean;
+    coverageStatus: string;
+  }>;
+  people: Array<{
+    id: string;
+    folkPersonId: string;
+    folkCompanyLinkId: string | null;
+    fullName: string;
+    email: string | null;
+    jobTitle: string | null;
+    linkedinUrl: string | null;
+    syncStatus: string;
+  }>;
+}) {
+  const companyUpdates: Array<Record<string, unknown>> = [];
+  const personUpdates: Array<Record<string, unknown>> = [];
+  const insertedActivities: Array<Record<string, unknown>> = [];
+
+  const db = {
+    select: () => ({
+      from: (table: unknown) => ({
+        where: () => {
+          const rows = (() => {
+            if (table === schema.goldAccounts) return [options.account];
+            if (table === schema.goldAccountContacts) return options.contacts;
+            if (table === schema.folkCompaniesLink) return [options.company];
+            if (table === schema.folkPeopleLink) return options.people;
+            return [];
+          })();
+          return Object.assign(Promise.resolve(rows), {
+            limit: async (n: number) => rows.slice(0, n),
+          });
+        },
+      }),
+    }),
+    insert: (table: unknown) => ({
+      values: (val: Record<string, unknown>) => {
+        if (table === schema.outreachActivities) {
+          return {
+            onConflictDoNothing: () => ({
+              returning: async () => {
+                const row = {
+                  id: randomUUID(),
+                  direction: val.direction as string,
+                  folkPersonLinkId: val.folkPersonLinkId as string,
+                  goldAccountId: val.goldAccountId as string,
+                  conversationKey: val.conversationKey as string | null,
+                  ...val,
+                };
+                insertedActivities.push(row);
+                return [row];
+              },
+            }),
+          };
+        }
+        return Promise.resolve([]);
+      },
+    }),
+    update: (table: unknown) => ({
+      set: (patch: Record<string, unknown>) => ({
+        where: async () => {
+          if (table === schema.folkCompaniesLink) {
+            companyUpdates.push(patch);
+          } else if (table === schema.folkPeopleLink) {
+            personUpdates.push(patch);
+          }
+          return [];
+        },
+      }),
+    }),
+  } as unknown as AppDatabase;
+
+  return { db, companyUpdates, personUpdates, insertedActivities };
+}
+
+describe("Single Gold account Refresh from Folk", () => {
+  it("auto-fills blank company domain from Folk even when zero contacts are mapped", async () => {
+    const { store, rows: proposals } = createFakeProposalStore();
+    const { db, companyUpdates } = createSingleAccountMockDb({
+      account: {
+        id: "acc_beazley",
+        folkCompanyLinkId: "comp_link_beazley",
+        status: "active",
+      },
+      company: {
+        id: "comp_link_beazley",
+        folkCompanyId: "cmp_beazley",
+        name: "Beazley",
+        domain: null,
+        syncStatus: "linked",
+      },
+      contacts: [],
+      people: [],
+    });
+
+    const folkClient = {
+      getCompany: vi.fn(async () => ({
+        id: "cmp_beazley",
+        name: "Beazley",
+        urls: ["https://beazley.com"],
+        industries: [],
+        groups: [],
+      })),
+      listPeople: vi.fn(async () => ({
+        items: [],
+        pagination: {},
+        rawEnvelopeKeys: [],
+      })),
+    } as unknown as FolkClientInterface;
+
+    const result = await syncGoldAccountInteractions(db, folkClient, {
+      goldAccountId: "acc_beazley",
+      actorType: "human",
+      actorUserId: "founder_tim",
+      refreshRecords: true,
+      proposalStore: store,
+    });
+
+    expect(result.ok).toBe(true);
+    expect(result.autoFilledFields).toContain("domain");
+    expect(companyUpdates).toHaveLength(1);
+    expect(companyUpdates[0].domain).toBe("beazley.com");
+    expect(result.syncNote).toContain("domain");
+    expect(proposals).toHaveLength(0);
+  });
+
+  it("refreshes company domain, mapped contact fields, and interactions together", async () => {
+    const { store, rows: proposals } = createFakeProposalStore();
+    const { db, companyUpdates, personUpdates, insertedActivities } =
+      createSingleAccountMockDb({
+        account: {
+          id: "acc_beazley",
+          folkCompanyLinkId: "comp_link_beazley",
+          status: "active",
+        },
+        company: {
+          id: "comp_link_beazley",
+          folkCompanyId: "cmp_beazley",
+          name: "Beazley",
+          domain: null,
+          syncStatus: "linked",
+        },
+        contacts: [
+          {
+            id: "gc_1",
+            goldAccountId: "acc_beazley",
+            folkPersonLinkId: "per_link_1",
+            roleCategory: "cmo",
+            isPrimaryDecisionMaker: true,
+            coverageStatus: "mapped",
+          },
+        ],
+        people: [
+          {
+            id: "per_link_1",
+            folkPersonId: "per_1",
+            folkCompanyLinkId: "comp_link_beazley",
+            fullName: "Georgina Peters Venzano",
+            email: null,
+            jobTitle: "CMO",
+            linkedinUrl: null,
+            syncStatus: "linked",
+          },
+        ],
+      });
+
+    const folkClient = {
+      getCompany: vi.fn(async () => ({
+        id: "cmp_beazley",
+        name: "Beazley",
+        urls: ["https://beazley.com"],
+        industries: [],
+        groups: [],
+      })),
+      getPerson: vi.fn(async () => ({
+        id: "per_1",
+        fullName: "Georgina Peters Venzano",
+        emails: ["georgina@beazley.com"],
+        phones: [],
+        jobTitle: "CMO",
+        urls: [],
+        companies: [{ id: "cmp_beazley", name: "Beazley" }],
+        groups: [],
+      })),
+      listPeople: vi.fn(async () => ({
+        items: [
+          {
+            id: "per_1",
+            fullName: "Georgina Peters Venzano",
+            emails: ["georgina@beazley.com"],
+            phones: [],
+            jobTitle: "CMO",
+            urls: [],
+            companies: [{ id: "cmp_beazley", name: "Beazley" }],
+            groups: [],
+          },
+        ],
+        pagination: {},
+        rawEnvelopeKeys: [],
+      })),
+      listUsers: vi.fn(async () => ({
+        items: [{ id: "fu_tim", email: "tim@committedcitizens.co.uk" }],
+        rawEnvelopeKeys: [],
+      })),
+      listInteractions: vi.fn(async () => ({
+        items: [
+          {
+            id: "int_beazley_1",
+            datetime: "2026-12-14T09:30:00Z",
+            importedType: "email",
+            user: { id: "fu_tim", email: "tim@committedcitizens.co.uk" },
+            title: "Breakfast invite",
+          },
+        ],
+        pagination: {},
+        rawEnvelopeKeys: [],
+      })),
+    } as unknown as FolkClientInterface;
+
+    const result = await syncGoldAccountInteractions(db, folkClient, {
+      goldAccountId: "acc_beazley",
+      actorType: "human",
+      actorUserId: "founder_tim",
+      refreshRecords: true,
+      proposalStore: store,
+    });
+
+    expect(result.ok).toBe(true);
+    expect(result.autoFilledFields).toEqual(
+      expect.arrayContaining(["domain", "email"]),
+    );
+    expect(companyUpdates[0].domain).toBe("beazley.com");
+    expect(personUpdates[0].email).toBe("georgina@beazley.com");
+    expect(result.insertedCount).toBe(1);
+    expect(insertedActivities).toHaveLength(1);
+    expect(proposals).toHaveLength(0);
   });
 });

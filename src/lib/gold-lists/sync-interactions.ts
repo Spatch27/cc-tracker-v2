@@ -2,10 +2,19 @@ import { eq, inArray } from "drizzle-orm";
 import type { AppDatabase } from "@/db";
 import { schema } from "@/db";
 import { flagActionsForInboundReply } from "@/lib/actions/follow-ups";
+import {
+  type ActiveGoldAccountSnapshot,
+  type MappedGoldAccountRef,
+  runFolkReconciliation,
+} from "@/lib/folk/reconcile";
 import type { FolkClientInterface } from "@/lib/folk/types";
 import { ensureAllowlistedFounders } from "@/lib/founders";
 import { normalizeFolkInteraction } from "@/lib/gold-lists/rules";
 import { recordAuditEvent } from "@/lib/governance/audit";
+import {
+  createDrizzleProposalStore,
+  type ProposalStore,
+} from "@/lib/governance/proposals";
 
 export interface PreloadedFounderContext {
   founderByEmail: Map<string, string>;
@@ -51,6 +60,13 @@ export interface SyncSingleAccountResult {
   insertedCount: number;
   restrictedCount: number;
   actionsFlaggedForReview: number;
+  recordsChecked?: number;
+  autoFilledRecords?: number;
+  autoFilledFields?: string[];
+  conflictsCreated?: number;
+  conflictsAlreadyOpen?: number;
+  companyMovesCreated?: number;
+  newGoldContactsCreated?: number;
   syncNote: string;
   errors: string[];
 }
@@ -65,6 +81,8 @@ export async function syncGoldAccountInteractions(
     actorUserId?: string | null;
     recordPerAccountSyncRun?: boolean;
     recordPerAccountAudit?: boolean;
+    refreshRecords?: boolean;
+    proposalStore?: ProposalStore;
     preloaded?: PreloadedFounderContext;
   },
 ): Promise<SyncSingleAccountResult> {
@@ -89,9 +107,177 @@ export async function syncGoldAccountInteractions(
     ),
   );
 
+  const errors: string[] = [];
+  let recordsChecked = 0;
+  let autoFilledRecords = 0;
+  const autoFilledFields: string[] = [];
+  let conflictsCreated = 0;
+  let conflictsAlreadyOpen = 0;
+  let companyMovesCreated = 0;
+  let newGoldContactsCreated = 0;
+
+  let prefetchedPeople: Array<typeof schema.folkPeopleLink.$inferSelect> | null =
+    null;
+
+  if (params.refreshRecords) {
+    const [companyRows, linkedPeopleRows] = await Promise.all([
+      db
+        .select()
+        .from(schema.folkCompaniesLink)
+        .where(eq(schema.folkCompaniesLink.id, account.folkCompanyLinkId))
+        .limit(1),
+      personLinkIds.length > 0
+        ? db
+            .select()
+            .from(schema.folkPeopleLink)
+            .where(inArray(schema.folkPeopleLink.id, personLinkIds))
+        : Promise.resolve([]),
+    ]);
+
+    prefetchedPeople = linkedPeopleRows;
+    const company = companyRows[0];
+    const linkedCompany =
+      company && company.syncStatus !== "unlinked" ? company : null;
+    const linkedPeople = linkedPeopleRows.filter(
+      (p) => p.syncStatus !== "unlinked",
+    );
+
+    const mappedRefsByPersonId = new Map<string, MappedGoldAccountRef[]>();
+    const mappedFolkPersonIds: string[] = [];
+    const allKnownGoldFolkPersonIds: string[] = [];
+    const personById = new Map(linkedPeople.map((p) => [p.id, p]));
+
+    for (const gc of contacts) {
+      if (!gc.folkPersonLinkId) continue;
+      const person = personById.get(gc.folkPersonLinkId);
+      if (!person) continue;
+      allKnownGoldFolkPersonIds.push(person.folkPersonId);
+      if (gc.coverageStatus !== "mapped") continue;
+      mappedFolkPersonIds.push(person.folkPersonId);
+
+      if (linkedCompany) {
+        const refs = mappedRefsByPersonId.get(gc.folkPersonLinkId) ?? [];
+        refs.push({
+          goldAccountId: account.id,
+          goldAccountContactId: gc.id,
+          folkCompanyId: linkedCompany.folkCompanyId,
+          companyName: linkedCompany.name,
+          roleCategory: gc.roleCategory,
+          isPrimaryDecisionMaker: gc.isPrimaryDecisionMaker,
+        });
+        mappedRefsByPersonId.set(gc.folkPersonLinkId, refs);
+      }
+    }
+
+    const activeGoldAccounts: ActiveGoldAccountSnapshot[] =
+      linkedCompany && account.status === "active"
+        ? [
+            {
+              goldAccountId: account.id,
+              companyLinkId: linkedCompany.id,
+              folkCompanyId: linkedCompany.folkCompanyId,
+              companyName: linkedCompany.name,
+              mappedFolkPersonIds,
+              allKnownGoldFolkPersonIds,
+            },
+          ]
+        : [];
+
+    const reconcileSummary = await runFolkReconciliation({
+      peopleLinks: linkedPeople.map((p) => ({
+        id: p.id,
+        folkPersonId: p.folkPersonId,
+        fullName: p.fullName,
+        email: p.email,
+        jobTitle: p.jobTitle,
+        linkedinUrl: p.linkedinUrl,
+        companyLinkId: p.folkCompanyLinkId,
+        folkCompanyId:
+          linkedCompany && p.folkCompanyLinkId === linkedCompany.id
+            ? linkedCompany.folkCompanyId
+            : null,
+        companyName:
+          linkedCompany && p.folkCompanyLinkId === linkedCompany.id
+            ? linkedCompany.name
+            : null,
+        mappedGoldAccounts: mappedRefsByPersonId.get(p.id) ?? [],
+      })),
+      companyLinks: linkedCompany
+        ? [
+            {
+              id: linkedCompany.id,
+              folkCompanyId: linkedCompany.folkCompanyId,
+              name: linkedCompany.name,
+              domain: linkedCompany.domain,
+            },
+          ]
+        : [],
+      goldAccounts: activeGoldAccounts,
+      folkClient,
+      proposalStore: params.proposalStore ?? createDrizzleProposalStore(),
+      initiatedByUserId: params.actorUserId ?? null,
+      onAutoFillPerson: async (personLinkId, patch) => {
+        const now = new Date();
+        await db
+          .update(schema.folkPeopleLink)
+          .set({
+            ...patch,
+            lastSyncedAt: now,
+            updatedAt: now,
+          })
+          .where(eq(schema.folkPeopleLink.id, personLinkId));
+        for (const field of Object.keys(patch)) {
+          autoFilledFields.push(field);
+        }
+      },
+      onAutoFillCompany: async (companyLinkId, patch) => {
+        const now = new Date();
+        await db
+          .update(schema.folkCompaniesLink)
+          .set({
+            ...patch,
+            lastSyncedAt: now,
+            updatedAt: now,
+          })
+          .where(eq(schema.folkCompaniesLink.id, companyLinkId));
+        for (const field of Object.keys(patch)) {
+          autoFilledFields.push(field);
+        }
+      },
+    });
+
+    recordsChecked = reconcileSummary.recordsChecked;
+    autoFilledRecords = reconcileSummary.autoFilledRecords;
+    conflictsCreated = reconcileSummary.conflictsCreated;
+    conflictsAlreadyOpen = reconcileSummary.conflictsAlreadyOpen;
+    companyMovesCreated = reconcileSummary.companyMovesCreated;
+    newGoldContactsCreated = reconcileSummary.newGoldContactsCreated;
+    for (const err of reconcileSummary.errors) {
+      errors.push(`${err.name}: ${err.message}`);
+    }
+  }
+
+  const recordRefreshParts: string[] = [];
+  if (autoFilledFields.length > 0) {
+    recordRefreshParts.push(`updated ${autoFilledFields.join(", ")}`);
+  }
+  if (conflictsCreated > 0) {
+    recordRefreshParts.push(
+      `${conflictsCreated} change(s) flagged in Review Queue`,
+    );
+  }
+  const recordPrefix =
+    recordRefreshParts.length > 0
+      ? `Refreshed from Folk (${recordRefreshParts.join("; ")}). `
+      : "";
+
   if (personLinkIds.length === 0) {
     const note =
-      "No Folk decision-makers mapped to this account yet; map at least one contact to sync Folk interactions.";
+      params.refreshRecords && recordRefreshParts.length > 0
+        ? `${recordPrefix}No contacts mapped yet for activity sync.`
+        : params.refreshRecords
+          ? `Checked Folk company record (${recordsChecked} record checked, no new field changes). Map at least one contact to sync activity.`
+          : "No Folk decision-makers mapped to this account yet; map at least one contact to sync Folk interactions.";
     const now = new Date();
     await db
       .update(schema.goldAccounts)
@@ -103,15 +289,26 @@ export async function syncGoldAccountInteractions(
       .where(eq(schema.goldAccounts.id, params.goldAccountId));
 
     return {
-      ok: true,
+      ok: errors.length === 0,
       goldAccountId: params.goldAccountId,
       contactsSynced: 0,
       recordsRead: 0,
       insertedCount: 0,
       restrictedCount: 0,
       actionsFlaggedForReview: 0,
+      ...(params.refreshRecords
+        ? {
+            recordsChecked,
+            autoFilledRecords,
+            autoFilledFields,
+            conflictsCreated,
+            conflictsAlreadyOpen,
+            companyMovesCreated,
+            newGoldContactsCreated,
+          }
+        : {}),
       syncNote: note,
-      errors: [],
+      errors,
     };
   }
 
@@ -119,10 +316,12 @@ export async function syncGoldAccountInteractions(
     params.preloaded
       ? Promise.resolve(params.preloaded)
       : loadFounderInteractionContext(db, folkClient),
-    db
-      .select()
-      .from(schema.folkPeopleLink)
-      .where(inArray(schema.folkPeopleLink.id, personLinkIds)),
+    prefetchedPeople !== null
+      ? Promise.resolve(prefetchedPeople)
+      : db
+          .select()
+          .from(schema.folkPeopleLink)
+          .where(inArray(schema.folkPeopleLink.id, personLinkIds)),
   ]);
 
   const { founderByEmail, founderEmails, folkUserIdToFounderId } = founderCtx;
@@ -139,7 +338,6 @@ export async function syncGoldAccountInteractions(
     goldAccountId: string | null;
     conversationKey: string | null;
   }> = [];
-  const errors: string[] = [];
 
   for (const person of people) {
     try {
@@ -270,8 +468,8 @@ export async function syncGoldAccountInteractions(
   const finishedAt = new Date();
   const syncNote =
     errors.length > 0
-      ? `Partial sync across ${people.length} contact(s): ${errors.join("; ")}`
-      : `Synced ${people.length} mapped contact(s) (${recordsRead} interaction(s) read, ${insertedCount} new, ${restrictedCount} privacy-restricted${actionsFlaggedForReview > 0 ? `, ${actionsFlaggedForReview} action(s) flagged for review` : ""}).`;
+      ? `${recordPrefix}Partial sync across ${people.length} contact(s): ${errors.join("; ")}`
+      : `${recordPrefix}Synced ${people.length} mapped contact(s) (${recordsRead} interaction(s) read, ${insertedCount} new, ${restrictedCount} privacy-restricted${actionsFlaggedForReview > 0 ? `, ${actionsFlaggedForReview} action(s) flagged for review` : ""}).`;
 
   if (params.recordPerAccountSyncRun !== false) {
     await db.insert(schema.syncRuns).values({
@@ -315,6 +513,17 @@ export async function syncGoldAccountInteractions(
         insertedCount,
         restrictedCount,
         actionsFlaggedForReview,
+        ...(params.refreshRecords
+          ? {
+              recordsChecked,
+              autoFilledRecords,
+              autoFilledFields,
+              conflictsCreated,
+              conflictsAlreadyOpen,
+              companyMovesCreated,
+              newGoldContactsCreated,
+            }
+          : {}),
         errors,
       },
       outcome: errors.length === 0 ? "succeeded" : "failed",
@@ -329,6 +538,17 @@ export async function syncGoldAccountInteractions(
     insertedCount,
     restrictedCount,
     actionsFlaggedForReview,
+    ...(params.refreshRecords
+      ? {
+          recordsChecked,
+          autoFilledRecords,
+          autoFilledFields,
+          conflictsCreated,
+          conflictsAlreadyOpen,
+          companyMovesCreated,
+          newGoldContactsCreated,
+        }
+      : {}),
     syncNote,
     errors,
   };

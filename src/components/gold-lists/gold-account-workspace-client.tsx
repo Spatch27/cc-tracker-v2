@@ -550,6 +550,12 @@ export function GoldAccountWorkspaceClient({
       setBanner({
         kind: data.errors?.length ? "warning" : "info",
         text: data.syncNote,
+        ...(Number(data.conflictsCreated ?? 0) > 0
+          ? {
+              linkHref: "/reviews",
+              linkLabel: "Open Review Queue →",
+            }
+          : {}),
       });
       await refreshWorkspace();
     } finally {
@@ -1034,13 +1040,14 @@ export function GoldAccountWorkspaceClient({
           <button
             type="button"
             disabled={busy}
+            title="Pull latest company details (domain, name), mapped contact updates, and emails/calls/meetings from Folk"
             onClick={syncFolkInteractions}
             className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface-elevated px-3 py-1.5 font-medium hover:border-accent/60"
           >
             <RefreshCw
               className={`h-3.5 w-3.5 text-accent ${busy ? "animate-spin" : ""}`}
             />
-            Refresh Folk
+            Refresh from Folk
           </button>
 
           <button
@@ -2656,7 +2663,7 @@ export function GoldAccountWorkspaceClient({
               {unifiedTimeline.length === 0 ? (
                 <p className="text-xs text-muted">
                   No activity recorded yet. Click{" "}
-                  <strong className="text-foreground">Refresh Folk</strong>{" "}
+                  <strong className="text-foreground">Refresh from Folk</strong>{" "}
                   above or log a touchpoint.
                 </p>
               ) : (
