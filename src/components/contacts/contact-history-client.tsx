@@ -13,6 +13,7 @@ import {
   Edit3,
   ExternalLink,
   FileText,
+  Flame,
   History,
   Mail,
   MapPin,
@@ -62,6 +63,7 @@ export function ContactHistoryClient({
     invitations,
     outreachActivities,
     messages,
+    warmListEntries = [],
   } = contact;
   const [memberships, setMemberships] = useState(contact.goldMemberships);
   const [savingMembershipId, setSavingMembershipId] = useState<string | null>(
@@ -533,6 +535,58 @@ export function ContactHistoryClient({
         </section>
       )}
 
+      {/* Warm List */}
+      {warmListEntries.length > 0 && (
+        <section className="space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Flame className="h-4 w-4 text-accent" />
+              <h2 className="text-base font-semibold text-foreground">
+                Warm List ({warmListEntries.length})
+              </h2>
+            </div>
+            <Link
+              href="/warm-list"
+              className="text-xs text-accent hover:underline"
+            >
+              Open Warm List →
+            </Link>
+          </div>
+          <div className="space-y-2.5">
+            {warmListEntries.map((w) => (
+              <div
+                key={w.id}
+                className="rounded-xl border border-border bg-surface p-4 text-xs space-y-2"
+              >
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="rounded-full border border-border bg-surface-elevated px-2.5 py-0.5 text-[11px] font-medium text-foreground">
+                    {w.status}
+                  </span>
+                  <span className="rounded-full border border-border bg-surface-elevated px-2.5 py-0.5 text-[11px] text-muted">
+                    {w.temperature} · {w.relationshipType} · {w.ownerName}
+                  </span>
+                  {w.nextFollowUpDate && (
+                    <span className="rounded-full border border-accent/40 bg-accent/10 px-2.5 py-0.5 text-[11px] text-accent">
+                      Follow-up{" "}
+                      {new Date(w.nextFollowUpDate).toLocaleDateString("en-GB")}
+                    </span>
+                  )}
+                </div>
+                {w.nextAction && (
+                  <p className="text-foreground">
+                    <strong>Next action:</strong> {w.nextAction}
+                  </p>
+                )}
+                {w.notes && <p className="text-muted">{w.notes}</p>}
+                {w.agentBriefingNote && (
+                  <p className="text-accent">{w.agentBriefingNote}</p>
+                )}
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
       {/* Open Follow-up Actions */}
       {followUpActions.length > 0 && (
         <section className="space-y-3">
@@ -544,10 +598,10 @@ export function ContactHistoryClient({
               </h2>
             </div>
             <Link
-              href="/actions"
+              href="/"
               className="text-xs text-accent hover:underline"
             >
-              Open Actions &amp; Timeline →
+              Open This Week →
             </Link>
           </div>
 

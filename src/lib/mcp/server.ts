@@ -50,6 +50,14 @@ import {
   createDrizzleProposalStore,
   ProposalGovernanceService,
 } from "@/lib/governance/proposals";
+import { ensureAllowlistedFounders } from "@/lib/founders";
+import {
+  createWarmListItem,
+  updateWarmListItem,
+} from "@/lib/warm-list/mutations";
+import { listWarmListItems } from "@/lib/warm-list/queries";
+import { normalizeWarmName } from "@/lib/warm-list/rules";
+import { getWeeklyBriefingData } from "@/lib/weekly-briefing";
 
 export interface McpToolDefinition {
   name: string;
@@ -672,6 +680,87 @@ export const MCP_TOOLS: readonly McpToolDefinition[] = [
       required: ["operation"],
     },
   },
+  {
+    name: "get_weekly_briefing",
+    description:
+      "Return the founder weekly task briefing split into 3 sections: upcoming CMO Breakfasts, Warm List due/overdue this week (with last touchpoint and agent talking points), and Gold List planned outreach (due actions + priority active accounts with LinkedIn URLs). Tracker-only: never writes to Folk.",
+    requiredScope: "read:context",
+    inputSchema: {
+      type: "object",
+      properties: {
+        ownerUserId: { type: "string", description: "Optional founder user UUID filter." },
+        ownerEmail: { type: "string", description: "Optional founder email filter." },
+      },
+    },
+  },
+  {
+    name: "list_warm_list",
+    description:
+      "List Warm List leads and partners with follow-up dates, due bucket (overdue/due_this_week/upcoming), last synced Folk touchpoint, notes, and agent briefing notes.",
+    requiredScope: "read:context",
+    inputSchema: {
+      type: "object",
+      properties: {
+        ownerUserId: { type: "string" },
+        ownerEmail: { type: "string" },
+        status: { type: "string", enum: ["active", "waiting", "parked", "converted", "due", "all"] },
+        dueWindow: { type: "string", enum: ["overdue", "this_week", "all"] },
+        relationshipType: { type: "string", enum: ["lead", "partner", "all"] },
+        temperature: { type: "string", enum: ["hot", "warm", "cold", "all"] },
+        search: { type: "string" },
+        limit: { type: "integer", description: "Max items to return (1-200, default 100)." },
+      },
+    },
+  },
+  {
+    name: "upsert_warm_list_item",
+    description:
+      "Create a Warm List lead/partner item or update an existing match (by id or fullName). Use agentBriefingNote to attach a timely talking point for the founder's weekly briefing. Tracker-only: never modifies Folk.",
+    requiredScope: "propose:research",
+    inputSchema: {
+      type: "object",
+      properties: {
+        id: { type: "string", description: "Optional existing Warm List item UUID to update." },
+        folkPersonLinkId: { type: ["string", "null"] },
+        fullName: { type: "string" },
+        companyOrRole: { type: ["string", "null"] },
+        ownerUserId: { type: ["string", "null"] },
+        sharedWithBothFounders: { type: "boolean" },
+        relationshipType: { type: "string", enum: ["lead", "partner"] },
+        temperature: { type: "string", enum: ["hot", "warm", "cold"] },
+        status: { type: "string", enum: ["active", "waiting", "parked", "converted"] },
+        nextFollowUpDate: { type: ["string", "null"], description: "ISO date string or null." },
+        nextAction: { type: ["string", "null"] },
+        lastTouchpointSummary: { type: ["string", "null"] },
+        notes: { type: ["string", "null"] },
+        agentBriefingNote: { type: ["string", "null"] },
+      },
+      required: ["fullName"],
+    },
+  },
+  {
+    name: "update_warm_list_item",
+    description:
+      "Update a Warm List item by id: attach a fresh agentBriefingNote talking point, push nextFollowUpDate (next_week, two_weeks, next_month, or ISO date), markDone, or update status/notes/nextAction.",
+    requiredScope: "propose:research",
+    inputSchema: {
+      type: "object",
+      properties: {
+        id: { type: "string" },
+        status: { type: "string", enum: ["active", "waiting", "parked", "converted"] },
+        temperature: { type: "string", enum: ["hot", "warm", "cold"] },
+        nextFollowUpDate: { type: ["string", "null"] },
+        pushKind: { type: "string", enum: ["next_week", "two_weeks", "next_month"] },
+        nextAction: { type: ["string", "null"] },
+        lastTouchpointSummary: { type: ["string", "null"] },
+        notes: { type: ["string", "null"] },
+        agentBriefingNote: { type: ["string", "null"] },
+        markDone: { type: "boolean" },
+        touchpointSummary: { type: ["string", "null"] },
+      },
+      required: ["id"],
+    },
+  },
 ];
 
 export type McpToolName = (typeof MCP_TOOLS)[number]["name"];
@@ -983,6 +1072,55 @@ const manageActionArgsSchema = z.object({
   notes: z.string().nullable().optional(),
   dueDate: z.string().optional(),
   reason: z.string().optional(),
+});
+
+const getWeeklyBriefingArgsSchema = z.object({
+  ownerUserId: z.string().optional(),
+  ownerEmail: z.string().optional(),
+});
+
+const listWarmListArgsSchema = z.object({
+  ownerUserId: z.string().optional(),
+  ownerEmail: z.string().optional(),
+  status: z
+    .enum(["active", "waiting", "parked", "converted", "due", "all"])
+    .optional(),
+  dueWindow: z.enum(["overdue", "this_week", "all"]).optional(),
+  relationshipType: z.enum(["lead", "partner", "all"]).optional(),
+  temperature: z.enum(["hot", "warm", "cold", "all"]).optional(),
+  search: z.string().optional(),
+  limit: z.number().int().min(1).max(200).optional(),
+});
+
+const upsertWarmListArgsSchema = z.object({
+  id: z.string().uuid().optional(),
+  folkPersonLinkId: z.string().uuid().nullable().optional(),
+  fullName: z.string().trim().min(1).max(200),
+  companyOrRole: z.string().max(300).nullable().optional(),
+  ownerUserId: z.string().uuid().nullable().optional(),
+  sharedWithBothFounders: z.boolean().optional(),
+  relationshipType: z.enum(["lead", "partner"]).optional(),
+  temperature: z.enum(["hot", "warm", "cold"]).optional(),
+  status: z.enum(["active", "waiting", "parked", "converted"]).optional(),
+  nextFollowUpDate: z.string().nullable().optional(),
+  nextAction: z.string().max(300).nullable().optional(),
+  lastTouchpointSummary: z.string().max(500).nullable().optional(),
+  notes: z.string().max(2000).nullable().optional(),
+  agentBriefingNote: z.string().max(2000).nullable().optional(),
+});
+
+const updateWarmListArgsSchema = z.object({
+  id: z.string().uuid(),
+  status: z.enum(["active", "waiting", "parked", "converted"]).optional(),
+  temperature: z.enum(["hot", "warm", "cold"]).optional(),
+  nextFollowUpDate: z.string().nullable().optional(),
+  pushKind: z.enum(["next_week", "two_weeks", "next_month"]).optional(),
+  nextAction: z.string().max(300).nullable().optional(),
+  lastTouchpointSummary: z.string().max(500).nullable().optional(),
+  notes: z.string().max(2000).nullable().optional(),
+  agentBriefingNote: z.string().max(2000).nullable().optional(),
+  markDone: z.boolean().optional(),
+  touchpointSummary: z.string().max(500).nullable().optional(),
 });
 
 export function createDefaultMcpHandlers(agent: AgentIdentityRecord): McpToolHandlers {
@@ -1831,6 +1969,112 @@ export function createDefaultMcpHandlers(agent: AgentIdentityRecord): McpToolHan
         .where(eq(schema.followUpActions.id, existing.id))
         .returning();
       return { action: updated };
+    },
+
+    async get_weekly_briefing(args) {
+      if (!isDatabaseConfigured()) throw new Error("Database is not configured");
+      const input = getWeeklyBriefingArgsSchema.parse(args);
+      const db = getDb();
+      let ownerUserId = "all";
+      if (input.ownerUserId?.trim()) {
+        ownerUserId = input.ownerUserId.trim();
+      } else if (input.ownerEmail?.trim()) {
+        const founders = await ensureAllowlistedFounders(db);
+        const wanted = input.ownerEmail.trim().toLowerCase();
+        const match = founders.find(
+          (f) => f.email.toLowerCase() === wanted || f.id === input.ownerEmail?.trim(),
+        );
+        if (!match) {
+          throw new Error(`No founder found matching ${input.ownerEmail}`);
+        }
+        ownerUserId = match.id;
+      }
+      return getWeeklyBriefingData(db, { ownerUserId });
+    },
+
+    async list_warm_list(args) {
+      if (!isDatabaseConfigured()) throw new Error("Database is not configured");
+      const input = listWarmListArgsSchema.parse(args);
+      const db = getDb();
+      let ownerUserId = input.ownerUserId?.trim() || undefined;
+      if (!ownerUserId && input.ownerEmail?.trim()) {
+        const founders = await ensureAllowlistedFounders(db);
+        const wanted = input.ownerEmail.trim().toLowerCase();
+        const match = founders.find(
+          (f) => f.email.toLowerCase() === wanted || f.id === input.ownerEmail?.trim(),
+        );
+        if (!match) {
+          return { totalCount: 0, items: [] };
+        }
+        ownerUserId = match.id;
+      }
+
+      let items = await listWarmListItems(db, {
+        ownerUserId,
+        status: input.status,
+        relationshipType: input.relationshipType,
+        temperature: input.temperature,
+        search: input.search,
+      });
+
+      if (input.dueWindow === "overdue") {
+        items = items.filter((i) => i.dueBucket === "overdue");
+      } else if (input.dueWindow === "this_week") {
+        items = items.filter(
+          (i) => i.dueBucket === "overdue" || i.dueBucket === "due_this_week",
+        );
+      }
+
+      const limit = input.limit ?? 100;
+      return {
+        totalCount: items.length,
+        items: items.slice(0, limit),
+      };
+    },
+
+    async upsert_warm_list_item(args) {
+      if (!isDatabaseConfigured()) throw new Error("Database is not configured");
+      const input = upsertWarmListArgsSchema.parse(args);
+      const db = getDb();
+
+      let targetId = input.id;
+      if (!targetId) {
+        const existingRows = await db
+          .select({
+            id: schema.warmListItems.id,
+            fullName: schema.warmListItems.fullName,
+          })
+          .from(schema.warmListItems);
+        const wanted = normalizeWarmName(input.fullName);
+        targetId = existingRows.find(
+          (r) => normalizeWarmName(r.fullName) === wanted,
+        )?.id;
+      }
+
+      if (targetId) {
+        const updated = await updateWarmListItem(db, targetId, input, {
+          actorType: "agent",
+          actorAgentId: agent.id,
+        });
+        return { operation: "updated", item: updated };
+      }
+
+      const created = await createWarmListItem(db, input, {
+        actorType: "agent",
+        actorAgentId: agent.id,
+      });
+      return { operation: "created", item: created };
+    },
+
+    async update_warm_list_item(args) {
+      if (!isDatabaseConfigured()) throw new Error("Database is not configured");
+      const input = updateWarmListArgsSchema.parse(args);
+      const { id, ...rest } = input;
+      const updated = await updateWarmListItem(getDb(), id, rest, {
+        actorType: "agent",
+        actorAgentId: agent.id,
+      });
+      return { item: updated };
     },
   };
 }

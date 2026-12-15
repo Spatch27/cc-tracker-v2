@@ -162,6 +162,17 @@ export interface ContactFullHistory {
     breakfastEventId: string | null;
     breakfastTitle: string | null;
   }>;
+  warmListEntries?: Array<{
+    id: string;
+    status: string;
+    temperature: string;
+    relationshipType: string;
+    nextFollowUpDate: string | null;
+    nextAction: string | null;
+    notes: string | null;
+    agentBriefingNote: string | null;
+    ownerName: string;
+  }>;
 }
 
 export async function listContactsDirectory(
@@ -484,6 +495,7 @@ export async function loadContactFullHistory(
     messageRows,
     userRows,
     suppressedSet,
+    warmRows,
   ] = await Promise.all([
     person.folkCompanyLinkId
       ? db
@@ -566,6 +578,11 @@ export async function loadContactFullHistory(
       .select({ id: schema.users.id, name: schema.users.name })
       .from(schema.users),
     getSuppressedPersonSet(db),
+    db
+      .select()
+      .from(schema.warmListItems)
+      .where(eq(schema.warmListItems.folkPersonLinkId, person.id))
+      .catch(() => []),
   ]);
 
   const company = companyRows[0] ?? null;
@@ -814,6 +831,23 @@ export async function loadContactFullHistory(
       breakfastTitle: m.breakfastEventId
         ? eventById.get(m.breakfastEventId)?.title ?? null
         : null,
+    })),
+    warmListEntries: warmRows.map((w) => ({
+      id: w.id,
+      status: w.status,
+      temperature: w.temperature,
+      relationshipType: w.relationshipType,
+      nextFollowUpDate: w.nextFollowUpDate
+        ? w.nextFollowUpDate.toISOString()
+        : null,
+      nextAction: w.nextAction ?? null,
+      notes: w.notes ?? null,
+      agentBriefingNote: w.agentBriefingNote ?? null,
+      ownerName: w.sharedWithBothFounders
+        ? "Tim & Ben"
+        : w.ownerUserId
+          ? userNameById.get(w.ownerUserId) ?? "Unassigned"
+          : "Unassigned",
     })),
   };
 }

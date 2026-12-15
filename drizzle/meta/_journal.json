@@ -43,6 +43,13 @@
       "when": 1797345365547,
       "tag": "0005_sloppy_scream",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1797356702043,
+      "tag": "0006_luxuriant_the_hood",
+      "breakpoints": true
     }
   ]
 }

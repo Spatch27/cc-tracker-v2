@@ -1292,4 +1292,52 @@ describe("Tracker MCP server (Phase 4)", () => {
       }),
     );
   });
+
+  it("exposes get_weekly_briefing and list_warm_list (read:context), plus upsert_warm_list_item and update_warm_list_item (propose:research)", async () => {
+    const readOnlyAgent = createTestAgent(["read:context"]);
+    const researchAgent = createTestAgent(["read:context", "propose:research"]);
+
+    const readList = await handleMcpJsonRpc(
+      { jsonrpc: "2.0", id: 70, method: "tools/list" },
+      { agent: readOnlyAgent },
+    );
+    const readTools = (
+      readList.body?.result as { tools: Array<{ name: string }> }
+    ).tools.map((t) => t.name);
+    expect(readTools).toContain("get_weekly_briefing");
+    expect(readTools).toContain("list_warm_list");
+    expect(readTools).not.toContain("upsert_warm_list_item");
+    expect(readTools).not.toContain("update_warm_list_item");
+
+    const researchList = await handleMcpJsonRpc(
+      { jsonrpc: "2.0", id: 71, method: "tools/list" },
+      { agent: researchAgent },
+    );
+    const researchTools = (
+      researchList.body?.result as { tools: Array<{ name: string }> }
+    ).tools.map((t) => t.name);
+    expect(researchTools).toContain("get_weekly_briefing");
+    expect(researchTools).toContain("list_warm_list");
+    expect(researchTools).toContain("upsert_warm_list_item");
+    expect(researchTools).toContain("update_warm_list_item");
+
+    for (const toolName of ["upsert_warm_list_item", "update_warm_list_item"]) {
+      const denied = await handleMcpJsonRpc(
+        {
+          jsonrpc: "2.0",
+          id: 72,
+          method: "tools/call",
+          params: {
+            name: toolName,
+            arguments:
+              toolName === "upsert_warm_list_item"
+                ? { fullName: "Pete Markey" }
+                : { id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa" },
+          },
+        },
+        { agent: readOnlyAgent },
+      );
+      expect((denied.body?.error as { code?: number } | undefined)?.code).toBe(-32003);
+    }
+  });
 });

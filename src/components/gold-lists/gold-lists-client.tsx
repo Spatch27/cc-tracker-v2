@@ -124,6 +124,7 @@ export function GoldListsClient({
   founders,
   initialOwnerCounts,
   currentFounderUserId,
+  initialOwnerFilter = "all_active",
   initialLastBulkSync = null,
   dbReady,
   nowIso,
@@ -132,6 +133,7 @@ export function GoldListsClient({
   founders: FounderOption[];
   initialOwnerCounts: Record<string, number>;
   currentFounderUserId: string | null;
+  initialOwnerFilter?: string;
   initialLastBulkSync?: SerializedBulkSyncRun | null;
   dbReady: boolean;
   nowIso?: string;
@@ -142,7 +144,16 @@ export function GoldListsClient({
   const [accounts, setAccounts] = useState<GoldListItem[]>(initialAccounts);
   const [ownerCounts, setOwnerCounts] =
     useState<Record<string, number>>(initialOwnerCounts);
-  const [ownerFilter, setOwnerFilter] = useState<string>("all_active");
+  const [ownerFilter, setOwnerFilter] = useState<string>(initialOwnerFilter);
+
+  function selectOwnerFilter(nextOwner: string) {
+    setOwnerFilter(nextOwner);
+    if (typeof window !== "undefined") {
+      const url = new URL(window.location.href);
+      url.searchParams.set("owner", nextOwner);
+      window.history.replaceState(null, "", url.pathname + url.search);
+    }
+  }
   const [searchQuery, setSearchQuery] = useState("");
   const [quickFilter, setQuickFilter] = useState<SignalContactFilter>("all");
   const [sortMode, setSortMode] = useState<SortMode>("name_asc");
@@ -505,7 +516,7 @@ export function GoldListsClient({
             <button
               key={f.id}
               type="button"
-              onClick={() => setOwnerFilter(f.id)}
+              onClick={() => selectOwnerFilter(f.id)}
               className={`rounded-xl border p-4 text-left transition-colors ${
                 ownerFilter === f.id
                   ? "border-accent bg-surface-elevated"
@@ -532,7 +543,7 @@ export function GoldListsClient({
           <div className="flex flex-wrap gap-2 mt-2">
             <button
               type="button"
-              onClick={() => setOwnerFilter("all_active")}
+              onClick={() => selectOwnerFilter("all_active")}
               className={`rounded-lg border px-2.5 py-1 text-xs ${
                 ownerFilter === "all_active"
                   ? "border-accent bg-accent/15 text-accent font-medium"
@@ -544,7 +555,7 @@ export function GoldListsClient({
             </button>
             <button
               type="button"
-              onClick={() => setOwnerFilter("archived")}
+              onClick={() => selectOwnerFilter("archived")}
               className={`rounded-lg border px-2.5 py-1 text-xs ${
                 ownerFilter === "archived"
                   ? "border-accent bg-accent/15 text-accent font-medium"

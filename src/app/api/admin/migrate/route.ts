@@ -35,7 +35,7 @@ export async function POST() {
 
     return Response.json({
       ok: true,
-      message: "Postgres schema is up to date (all 15 tables verified).",
+      message: "Postgres schema is up to date (all 22 tables verified).",
     });
   } catch (err) {
     return errorResponse(err);

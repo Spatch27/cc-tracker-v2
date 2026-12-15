@@ -547,3 +547,51 @@ export const messageApprovals = pgTable("message_approvals", {
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
 });
+
+export const warmListItems = pgTable(
+  "warm_list_items",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    folkPersonLinkId: uuid("folk_person_link_id").references(
+      () => folkPeopleLink.id,
+      { onDelete: "set null" },
+    ),
+    fullName: text("full_name").notNull(),
+    companyOrRole: text("company_or_role"),
+    ownerUserId: uuid("owner_user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    sharedWithBothFounders: boolean("shared_with_both_founders")
+      .notNull()
+      .default(false),
+    relationshipType: text("relationship_type")
+      .$type<"lead" | "partner">()
+      .notNull()
+      .default("lead"),
+    temperature: text("temperature")
+      .$type<"hot" | "warm" | "cold">()
+      .notNull()
+      .default("warm"),
+    status: text("status")
+      .$type<"active" | "waiting" | "parked" | "converted">()
+      .notNull()
+      .default("active"),
+    nextFollowUpDate: timestamp("next_follow_up_date", { withTimezone: true }),
+    nextAction: text("next_action"),
+    lastTouchpointSummary: text("last_touchpoint_summary"),
+    notes: text("notes"),
+    agentBriefingNote: text("agent_briefing_note"),
+    agentBriefingUpdatedAt: timestamp("agent_briefing_updated_at", {
+      withTimezone: true,
+    }),
+    lastContactedAt: timestamp("last_contacted_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index("warm_list_owner_idx").on(table.ownerUserId),
+    index("warm_list_status_idx").on(table.status),
+    index("warm_list_due_idx").on(table.nextFollowUpDate),
+    index("warm_list_folk_person_idx").on(table.folkPersonLinkId),
+  ],
+);

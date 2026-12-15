@@ -1,6 +1,9 @@
 import { and, asc, count, desc, eq, inArray, isNull, lt, or } from "drizzle-orm";
 import { getDb, isDatabaseConfigured, schema } from "@/db";
 import {
+  getEndOfCurrentWeekUtc,
+} from "@/lib/warm-list/rules";
+import {
   calculateBreakfastCapacity,
   isPaymentOverdue,
 } from "@/lib/breakfasts/rules";
@@ -34,6 +37,7 @@ export interface NavBadgeCounts {
   reviewsCount: number;
   approvalsCount: number;
   actionsCount: number;
+  warmDueCount: number;
 }
 
 export interface OverviewCockpitData {
@@ -80,46 +84,75 @@ export interface OverviewCockpitData {
 
 export async function getNavBadgeCounts(): Promise<NavBadgeCounts> {
   if (!isDatabaseConfigured()) {
-    return { reviewsCount: 0, approvalsCount: 0, actionsCount: 0 };
+    return {
+      reviewsCount: 0,
+      approvalsCount: 0,
+      actionsCount: 0,
+      warmDueCount: 0,
+    };
   }
 
   try {
     const db = getDb();
-    const endOfToday = new Date();
+    const now = new Date();
+    const endOfToday = new Date(now);
     endOfToday.setUTCHours(23, 59, 59, 999);
+    const endOfWeek = getEndOfCurrentWeekUtc(now);
 
-    const [[reviews], [approvals], [actions]] = await Promise.all([
-      db
-        .select({ value: count() })
-        .from(schema.changeProposals)
-        .where(
-          inArray(schema.changeProposals.status, ["pending_review", "conflict"]),
-        ),
-      db
-        .select({ value: count() })
-        .from(schema.messageApprovals)
-        .where(eq(schema.messageApprovals.status, "awaiting_approval")),
-      db
-        .select({ value: count() })
-        .from(schema.followUpActions)
-        .where(
-          or(
-            eq(schema.followUpActions.status, "needs_review"),
-            and(
-              eq(schema.followUpActions.status, "open"),
-              lt(schema.followUpActions.dueDate, endOfToday),
+    const [[reviews], [approvals], [actions], warmDueResult] =
+      await Promise.all([
+        db
+          .select({ value: count() })
+          .from(schema.changeProposals)
+          .where(
+            inArray(schema.changeProposals.status, [
+              "pending_review",
+              "conflict",
+            ]),
+          ),
+        db
+          .select({ value: count() })
+          .from(schema.messageApprovals)
+          .where(eq(schema.messageApprovals.status, "awaiting_approval")),
+        db
+          .select({ value: count() })
+          .from(schema.followUpActions)
+          .where(
+            or(
+              eq(schema.followUpActions.status, "needs_review"),
+              and(
+                eq(schema.followUpActions.status, "open"),
+                lt(schema.followUpActions.dueDate, endOfToday),
+              ),
             ),
           ),
-        ),
-    ]);
+        db
+          .select({ value: count() })
+          .from(schema.warmListItems)
+          .where(
+            and(
+              inArray(schema.warmListItems.status, ["active", "waiting"]),
+              lt(schema.warmListItems.nextFollowUpDate, endOfWeek),
+            ),
+          )
+          .catch(() => [{ value: 0 }]),
+      ]);
+
+    const warmDueCount = Number(warmDueResult?.[0]?.value ?? 0);
 
     return {
       reviewsCount: Number(reviews?.value ?? 0),
       approvalsCount: Number(approvals?.value ?? 0),
-      actionsCount: Number(actions?.value ?? 0),
+      actionsCount: Number(actions?.value ?? 0) + warmDueCount,
+      warmDueCount,
     };
   } catch {
-    return { reviewsCount: 0, approvalsCount: 0, actionsCount: 0 };
+    return {
+      reviewsCount: 0,
+      approvalsCount: 0,
+      actionsCount: 0,
+      warmDueCount: 0,
+    };
   }
 }
 

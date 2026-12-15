@@ -7,8 +7,8 @@ import {
   CalendarDays,
   CheckCircle2,
   ClipboardCheck,
-  Clock3,
   Crown,
+  Flame,
   LayoutDashboard,
   MailCheck,
   Menu,
@@ -20,13 +20,13 @@ import type { FounderIdentity } from "@/lib/auth";
 import type { NavBadgeCounts } from "@/lib/dashboard";
 
 const NAV_ITEMS = [
-  { href: "/", label: "Overview", icon: LayoutDashboard, badgeKey: null },
+  { href: "/", label: "This Week", icon: LayoutDashboard, badgeKey: "actionsCount" },
   { href: "/breakfasts", label: "CMO Breakfasts", icon: CalendarDays, badgeKey: null },
   { href: "/contacts", label: "Contacts", icon: Users, badgeKey: null },
+  { href: "/warm-list", label: "Warm List", icon: Flame, badgeKey: "warmDueCount" },
   { href: "/gold-lists", label: "Gold Lists", icon: Crown, badgeKey: null },
   { href: "/reviews", label: "Review Queue", icon: ClipboardCheck, badgeKey: "reviewsCount" },
   { href: "/approvals", label: "Message Approvals", icon: MailCheck, badgeKey: "approvalsCount" },
-  { href: "/actions", label: "Actions & Timeline", icon: Clock3, badgeKey: "actionsCount" },
   { href: "/admin", label: "Administration", icon: Shield, badgeKey: null },
 ] as const;
 

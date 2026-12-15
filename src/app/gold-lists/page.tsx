@@ -13,11 +13,16 @@ import { listGoldAccountsSummary } from "@/lib/gold-lists/queries";
 
 export const dynamic = "force-dynamic";
 
-export default async function GoldListsPage() {
+export default async function GoldListsPage({
+  searchParams,
+}: {
+  searchParams?: Promise<{ owner?: string }>;
+}) {
   const access = await getFounderAccessState();
   if (access.status === "unauthenticated") redirect("/sign-in");
   if (access.status === "forbidden") redirect("/access-denied");
   const founder = access.status === "authenticated" ? access.founder : null;
+  const resolvedParams = searchParams ? await searchParams : {};
 
   let dbReady = false;
   let founders: FounderOption[] = [];
@@ -97,6 +102,16 @@ export default async function GoldListsPage() {
     }
   }
 
+  const requestedOwner = resolvedParams.owner?.trim();
+  const initialOwnerFilter =
+    requestedOwner === "all_active" ||
+    requestedOwner === "archived" ||
+    (requestedOwner && founders.some((f) => f.id === requestedOwner))
+      ? requestedOwner
+      : founder?.userId && founders.some((f) => f.id === founder.userId)
+        ? founder.userId
+        : "all_active";
+
   return (
     <AppShell activePath="/gold-lists" founder={founder}>
       <GoldListsClient
@@ -104,6 +119,7 @@ export default async function GoldListsPage() {
         founders={founders}
         initialOwnerCounts={ownerCounts}
         currentFounderUserId={founder?.userId ?? null}
+        initialOwnerFilter={initialOwnerFilter}
         initialLastBulkSync={lastBulkSync}
         dbReady={dbReady}
         nowIso={new Date().toISOString()}
