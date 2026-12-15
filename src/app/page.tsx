@@ -7,8 +7,10 @@ import {
   Crown,
   ShieldAlert,
   Sparkles,
+  Users,
 } from "lucide-react";
 import { AppShell } from "@/components/app-shell";
+import { ContactQuickSearch } from "@/components/contacts/contact-quick-search";
 import { getFounderAccessState } from "@/lib/auth";
 import { formatLocaleLabel } from "@/lib/breakfasts/rules";
 import { getOverviewCockpitData, getOverviewSummary } from "@/lib/dashboard";
@@ -327,6 +329,48 @@ export default async function OverviewPage() {
                   })}
                 </ul>
               )}
+            </div>
+
+            <div className="rounded-xl border border-border bg-surface p-5 space-y-4">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-sm font-semibold flex items-center gap-2">
+                  <Users className="h-4 w-4 text-accent" />
+                  Contacts ({summary.totalContactsCount})
+                </h2>
+                <Link
+                  href="/contacts"
+                  className="text-xs text-accent hover:underline font-medium shrink-0"
+                >
+                  View all →
+                </Link>
+              </div>
+
+              <div className="grid grid-cols-3 gap-2.5 rounded-lg border border-border bg-surface-elevated p-3 text-xs">
+                <div>
+                  <span className="text-[11px] text-muted block">
+                    All Contacts
+                  </span>
+                  <span className="text-sm font-semibold text-foreground tabular-nums">
+                    {summary.totalContactsCount}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-[11px] text-muted block">
+                    Breakfast Invitees
+                  </span>
+                  <span className="text-sm font-semibold text-foreground tabular-nums">
+                    {summary.breakfastInviteesCount}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-[11px] text-muted block">Gold List</span>
+                  <span className="text-sm font-semibold text-foreground tabular-nums">
+                    {summary.goldListContactsCount}
+                  </span>
+                </div>
+              </div>
+
+              <ContactQuickSearch dbReady={summary.dbReady} />
             </div>
 
             <div className="rounded-xl border border-border bg-surface p-5 space-y-2 text-xs">

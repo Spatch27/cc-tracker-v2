@@ -1,4 +1,4 @@
-import { and, asc, count, desc, eq, inArray, lt, or } from "drizzle-orm";
+import { and, asc, count, desc, eq, inArray, isNull, lt, or } from "drizzle-orm";
 import { getDb, isDatabaseConfigured, schema } from "@/db";
 import {
   calculateBreakfastCapacity,
@@ -15,6 +15,9 @@ export interface OverviewSummary {
   dueTodayOrOpenActionsCount: number;
   activeGoldAccountsCount: number;
   upcomingBreakfastsCount: number;
+  totalContactsCount: number;
+  breakfastInviteesCount: number;
+  goldListContactsCount: number;
   lastSyncRun: {
     source: string;
     scope: string;
@@ -132,6 +135,9 @@ export async function getOverviewSummary(): Promise<OverviewSummary> {
       dueTodayOrOpenActionsCount: 0,
       activeGoldAccountsCount: 0,
       upcomingBreakfastsCount: 0,
+      totalContactsCount: 0,
+      breakfastInviteesCount: 0,
+      goldListContactsCount: 0,
       lastSyncRun: null,
     };
   }
@@ -151,6 +157,11 @@ export async function getOverviewSummary(): Promise<OverviewSummary> {
       [goldAccounts],
       [breakfasts],
       syncRuns,
+      peopleLinks,
+      invitationPersonRows,
+      queuePersonRows,
+      goldContactPersonRows,
+      goldAccountCompanyRows,
     ] = await Promise.all([
       db
         .select({ value: count() })
@@ -196,7 +207,62 @@ export async function getOverviewSummary(): Promise<OverviewSummary> {
         .from(schema.syncRuns)
         .orderBy(desc(schema.syncRuns.startedAt))
         .limit(1),
+      db
+        .select({
+          id: schema.folkPeopleLink.id,
+          folkCompanyLinkId: schema.folkPeopleLink.folkCompanyLinkId,
+        })
+        .from(schema.folkPeopleLink),
+      db
+        .select({ folkPersonLinkId: schema.breakfastInvitations.folkPersonLinkId })
+        .from(schema.breakfastInvitations),
+      db
+        .select({
+          folkPersonLinkId: schema.localeCarryForwardQueue.folkPersonLinkId,
+        })
+        .from(schema.localeCarryForwardQueue)
+        .where(isNull(schema.localeCarryForwardQueue.consumedByEventId)),
+      db
+        .select({
+          folkPersonLinkId: schema.goldAccountContacts.folkPersonLinkId,
+        })
+        .from(schema.goldAccountContacts),
+      db
+        .select({ folkCompanyLinkId: schema.goldAccounts.folkCompanyLinkId })
+        .from(schema.goldAccounts),
     ]);
+
+    const inviteePersonIds = new Set<string>();
+    for (const row of invitationPersonRows) {
+      inviteePersonIds.add(row.folkPersonLinkId);
+    }
+    for (const row of queuePersonRows) {
+      inviteePersonIds.add(row.folkPersonLinkId);
+    }
+
+    const goldDirectPersonIds = new Set<string>();
+    for (const row of goldContactPersonRows) {
+      if (row.folkPersonLinkId) {
+        goldDirectPersonIds.add(row.folkPersonLinkId);
+      }
+    }
+    const goldCompanyIds = new Set(
+      goldAccountCompanyRows.map((row) => row.folkCompanyLinkId),
+    );
+
+    let breakfastInviteesCount = 0;
+    let goldListContactsCount = 0;
+    for (const person of peopleLinks) {
+      if (inviteePersonIds.has(person.id)) {
+        breakfastInviteesCount += 1;
+      }
+      if (
+        goldDirectPersonIds.has(person.id) ||
+        (person.folkCompanyLinkId && goldCompanyIds.has(person.folkCompanyLinkId))
+      ) {
+        goldListContactsCount += 1;
+      }
+    }
 
     return {
       dbReady: true,
@@ -208,6 +274,9 @@ export async function getOverviewSummary(): Promise<OverviewSummary> {
       dueTodayOrOpenActionsCount: Number(openActions?.value ?? 0),
       activeGoldAccountsCount: Number(goldAccounts?.value ?? 0),
       upcomingBreakfastsCount: Number(breakfasts?.value ?? 0),
+      totalContactsCount: peopleLinks.length,
+      breakfastInviteesCount,
+      goldListContactsCount,
       lastSyncRun: syncRuns[0] ?? null,
     };
   } catch (err) {
@@ -224,6 +293,9 @@ export async function getOverviewSummary(): Promise<OverviewSummary> {
       dueTodayOrOpenActionsCount: 0,
       activeGoldAccountsCount: 0,
       upcomingBreakfastsCount: 0,
+      totalContactsCount: 0,
+      breakfastInviteesCount: 0,
+      goldListContactsCount: 0,
       lastSyncRun: null,
     };
   }
