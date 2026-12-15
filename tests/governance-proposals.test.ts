@@ -977,6 +977,27 @@ describe("proposal governance (Phase 1 exit check)", () => {
     });
     expect(conflicted.outcome).toBe("conflict");
     expect(conflicted.conflicts?.[0]?.liveFolkValue).toBe("Existing Folk note");
+    expect(conflicted.liveRecord).toMatchObject({
+      id: "per_123",
+      description: "Existing Folk note",
+    });
+    expect(conflicted.proposal.applyError).toContain("Notes / Description");
     expect(conflictFolkClient.updatePerson).not.toHaveBeenCalled();
+
+    // Appending new notes to existing live Folk description succeeds with refreshed liveRecord
+    const appended = await service.resolveConflictAndApply({
+      proposalId: conflictProposal.id,
+      approverUserId: "founder_tim",
+      actorType: "human",
+      resolvedChangesJson: {
+        description: "Existing Folk note\n\nNew note",
+      },
+      refreshedBaseSnapshotJson: conflicted.liveRecord!,
+      folkClient: conflictFolkClient,
+    });
+    expect(appended.outcome).toBe("applied");
+    expect(conflictFolkClient.updatePerson).toHaveBeenCalledWith("per_123", {
+      description: "Existing Folk note\n\nNew note",
+    });
   });
 });

@@ -163,9 +163,27 @@ export interface ApplyProposalResult {
   proposal: ChangeProposalRecord;
   outcome: "applied" | "already_applied" | "conflict";
   conflicts?: ConflictDetail[];
+  liveRecord?: Record<string, unknown>;
   duplicateMatches?: DuplicateFolkMatch[];
   createdFolkId?: string;
   trackerEffect?: unknown;
+}
+
+const CONFLICT_FIELD_LABELS: Record<string, string> = {
+  description: "Notes / Description",
+  jobTitle: "Job Title",
+  emails: "Email",
+  urls: "URLs",
+  firstName: "First Name",
+  lastName: "Last Name",
+  name: "Company Name",
+  industries: "Industries",
+};
+
+function formatConflictFields(conflicts: ConflictDetail[]): string {
+  return conflicts
+    .map((c) => CONFLICT_FIELD_LABELS[c.field] ?? c.field)
+    .join(", ");
 }
 
 export function isCreatePersonProposal(params: {
@@ -858,17 +876,18 @@ export class ProposalGovernanceService {
       if (existing.entityType === "person") {
         const updateInput = buildFolkUpdatePersonInput(sanitizedChanges);
         const livePerson = await params.folkClient.getPerson(folkId);
+        const liveRecord = livePerson as unknown as Record<string, unknown>;
         const conflicts = detectFolkFieldConflicts({
           proposedChanges: sanitizedChanges,
           baseSnapshot: existing.baseSnapshotJson,
-          liveRecord: livePerson as unknown as Record<string, unknown>,
+          liveRecord,
         });
         if (conflicts.length > 0) {
           const conflicted = await this.store.update(existing.id, {
             status: "conflict",
-            applyError: `Detected ${conflicts.length} live Folk field drift(s) before write`,
+            applyError: `Live Folk already has a different ${formatConflictFields(conflicts)} — review Live Folk Now to append, overwrite, or edit.`,
           });
-          return { proposal: conflicted, outcome: "conflict", conflicts };
+          return { proposal: conflicted, outcome: "conflict", conflicts, liveRecord };
         }
 
         await params.folkClient.updatePerson(folkId, updateInput);
@@ -876,17 +895,18 @@ export class ProposalGovernanceService {
       } else if (existing.entityType === "company") {
         const updateInput = buildFolkUpdateCompanyInput(sanitizedChanges);
         const liveCompany = await params.folkClient.getCompany(folkId);
+        const liveRecord = liveCompany as unknown as Record<string, unknown>;
         const conflicts = detectFolkFieldConflicts({
           proposedChanges: sanitizedChanges,
           baseSnapshot: existing.baseSnapshotJson,
-          liveRecord: liveCompany as unknown as Record<string, unknown>,
+          liveRecord,
         });
         if (conflicts.length > 0) {
           const conflicted = await this.store.update(existing.id, {
             status: "conflict",
-            applyError: `Detected ${conflicts.length} live Folk field drift(s) before write`,
+            applyError: `Live Folk already has a different ${formatConflictFields(conflicts)} — review Live Folk Now to append, overwrite, or edit.`,
           });
-          return { proposal: conflicted, outcome: "conflict", conflicts };
+          return { proposal: conflicted, outcome: "conflict", conflicts, liveRecord };
         }
 
         await params.folkClient.updateCompany(folkId, updateInput);

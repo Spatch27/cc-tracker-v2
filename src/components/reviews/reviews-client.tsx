@@ -703,6 +703,31 @@ export function ReviewsClient({
       }
       if (!res.ok) {
         if (data.outcome === "conflict") {
+          if (Array.isArray(data.conflicts)) {
+            const synthesizedLive: Record<string, unknown> = {};
+            for (const c of data.conflicts as Array<{
+              field?: string;
+              liveFolkValue?: unknown;
+            }>) {
+              if (typeof c.field === "string") {
+                synthesizedLive[c.field] = c.liveFolkValue ?? null;
+              }
+            }
+            const liveRec =
+              data.liveRecord &&
+              typeof data.liveRecord === "object" &&
+              !Array.isArray(data.liveRecord)
+                ? (data.liveRecord as Record<string, unknown>)
+                : synthesizedLive;
+            setRecheckById((prev) => ({
+              ...prev,
+              [proposal.id]: {
+                liveRecord: liveRec,
+                conflicts: data.conflicts,
+                notFoundInFolk: false,
+              },
+            }));
+          }
           setError(
             data.proposal?.applyError ||
               "Live values changed since this proposal was prepared — moved to Data Conflicts for review.",
@@ -839,12 +864,15 @@ export function ReviewsClient({
 
     let liveRec = recheckById[proposal.id]?.liveRecord ?? null;
     if (
-      mode === "fix_in_folk" &&
+      (mode === "fix_in_folk" ||
+        (mode === "proposal" &&
+          proposal.status === "conflict" &&
+          proposal.targetSystem === "folk")) &&
       proposal.folkRecordId &&
       !recheckById[proposal.id]
     ) {
       const checked = await handleRecheck(proposal.id);
-      if (checked?.notFoundInFolk) {
+      if (checked?.notFoundInFolk && mode === "fix_in_folk") {
         return;
       }
       liveRec = checked?.liveRecord ?? null;
@@ -946,21 +974,36 @@ export function ReviewsClient({
           next.groups = p.proposedChangesJson.groups;
         }
       } else {
-        if (editForm.firstName.trim() || "firstName" in p.proposedChangesJson) {
+        if (
+          editForm.firstName.trim() !== editInitialForm.firstName.trim() ||
+          "firstName" in p.proposedChangesJson
+        ) {
           next.firstName = editForm.firstName.trim() || null;
         }
-        if (editForm.lastName.trim() || "lastName" in p.proposedChangesJson) {
+        if (
+          editForm.lastName.trim() !== editInitialForm.lastName.trim() ||
+          "lastName" in p.proposedChangesJson
+        ) {
           next.lastName = editForm.lastName.trim() || null;
         }
       }
 
-      if (editForm.email.trim() || "emails" in p.proposedChangesJson) {
+      if (
+        editForm.email.trim() !== editInitialForm.email.trim() ||
+        "emails" in p.proposedChangesJson
+      ) {
         next.emails = editForm.email.trim() ? [editForm.email.trim()] : [];
       }
-      if (editForm.jobTitle.trim() || "jobTitle" in p.proposedChangesJson) {
+      if (
+        editForm.jobTitle.trim() !== editInitialForm.jobTitle.trim() ||
+        "jobTitle" in p.proposedChangesJson
+      ) {
         next.jobTitle = editForm.jobTitle.trim() || null;
       }
-      if (editForm.linkedinUrl.trim() || "urls" in p.proposedChangesJson) {
+      if (
+        editForm.linkedinUrl.trim() !== editInitialForm.linkedinUrl.trim() ||
+        "urls" in p.proposedChangesJson
+      ) {
         const nonLinkedin = editLiveUrls.filter(
           (u) => !u.toLowerCase().includes("linkedin.com"),
         );
@@ -968,12 +1011,24 @@ export function ReviewsClient({
           ? [editForm.linkedinUrl.trim(), ...nonLinkedin]
           : nonLinkedin;
       }
-      if (editForm.description.trim() || "description" in p.proposedChangesJson) {
+      if (
+        editForm.description.trim() !== editInitialForm.description.trim() ||
+        "description" in p.proposedChangesJson
+      ) {
         next.description = editForm.description.trim() || null;
       }
     } else if (p.entityType === "company") {
-      if (editForm.companyName.trim()) next.name = editForm.companyName.trim();
-      if (editForm.companyUrl.trim() || "urls" in p.proposedChangesJson) {
+      if (
+        editForm.companyName.trim() &&
+        (editForm.companyName.trim() !== editInitialForm.companyName.trim() ||
+          "name" in p.proposedChangesJson)
+      ) {
+        next.name = editForm.companyName.trim();
+      }
+      if (
+        editForm.companyUrl.trim() !== editInitialForm.companyUrl.trim() ||
+        "urls" in p.proposedChangesJson
+      ) {
         const linkedinOnly = editLiveUrls.filter((u) =>
           u.toLowerCase().includes("linkedin.com"),
         );
@@ -985,7 +1040,8 @@ export function ReviewsClient({
           : linkedinOnly;
       }
       if (
-        editForm.companyIndustries.trim() ||
+        editForm.companyIndustries.trim() !==
+          editInitialForm.companyIndustries.trim() ||
         "industries" in p.proposedChangesJson
       ) {
         next.industries = editForm.companyIndustries
@@ -993,7 +1049,10 @@ export function ReviewsClient({
           .map((s) => s.trim())
           .filter(Boolean);
       }
-      if (editForm.description.trim() || "description" in p.proposedChangesJson) {
+      if (
+        editForm.description.trim() !== editInitialForm.description.trim() ||
+        "description" in p.proposedChangesJson
+      ) {
         next.description = editForm.description.trim() || null;
       }
     }
@@ -2421,7 +2480,8 @@ export function ReviewsClient({
                                 onClick={() =>
                                   handleDecision(p, "resolve_conflict_apply", {
                                     resolvedChangesJson: p.proposedChangesJson,
-                                    refreshedBaseSnapshotJson: p.baseSnapshotJson,
+                                    refreshedBaseSnapshotJson:
+                                      recheck?.liveRecord ?? p.baseSnapshotJson,
                                   })
                                 }
                                 className="inline-flex items-center gap-1 rounded-lg bg-accent px-3 py-1.5 text-xs font-semibold text-accent-foreground hover:opacity-90"
@@ -2429,6 +2489,68 @@ export function ReviewsClient({
                                 {recheck ? "Apply to Folk" : "Retry Apply to Folk"}
                               </button>
                             )}
+
+                          {p.status === "conflict" &&
+                            p.targetSystem === "folk" &&
+                            !isCreatePerson &&
+                            recheck?.liveRecord &&
+                            recheck.conflicts.length > 0 &&
+                            (() => {
+                              const isDescConflict =
+                                recheck.conflicts.length === 1 &&
+                                recheck.conflicts[0]?.field === "description";
+                              const liveDesc =
+                                typeof recheck.liveRecord.description === "string"
+                                  ? recheck.liveRecord.description.trim()
+                                  : "";
+                              const proposedDesc =
+                                typeof p.proposedChangesJson.description === "string"
+                                  ? p.proposedChangesJson.description.trim()
+                                  : "";
+                              const canAppendDesc =
+                                isDescConflict && Boolean(liveDesc) && Boolean(proposedDesc);
+
+                              return (
+                                <>
+                                  {canAppendDesc && (
+                                    <button
+                                      type="button"
+                                      disabled={busyId === p.id}
+                                      onClick={() =>
+                                        handleDecision(p, "resolve_conflict_apply", {
+                                          resolvedChangesJson: {
+                                            ...p.proposedChangesJson,
+                                            description: `${liveDesc}\n\n${proposedDesc}`,
+                                          },
+                                          refreshedBaseSnapshotJson:
+                                            recheck.liveRecord!,
+                                        })
+                                      }
+                                      className="inline-flex items-center gap-1 rounded-lg bg-accent px-3 py-1.5 text-xs font-semibold text-accent-foreground hover:opacity-90"
+                                    >
+                                      Append to Folk Notes
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    disabled={busyId === p.id}
+                                    onClick={() =>
+                                      handleDecision(p, "resolve_conflict_apply", {
+                                        resolvedChangesJson: p.proposedChangesJson,
+                                        refreshedBaseSnapshotJson: recheck.liveRecord!,
+                                      })
+                                    }
+                                    className={
+                                      canAppendDesc
+                                        ? "inline-flex items-center gap-1 rounded-lg border border-warning/40 bg-warning/10 px-3 py-1.5 text-xs font-medium text-warning hover:bg-warning/20"
+                                        : "inline-flex items-center gap-1 rounded-lg bg-accent px-3 py-1.5 text-xs font-semibold text-accent-foreground hover:opacity-90"
+                                    }
+                                  >
+                                    Overwrite Folk with Proposed
+                                  </button>
+                                </>
+                              );
+                            })()}
 
                           {p.status === "approved" && (
                             <button
