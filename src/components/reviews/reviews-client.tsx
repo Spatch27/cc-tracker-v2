@@ -5,6 +5,10 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import type { ProposalContext } from "@/lib/governance/review-context";
 import {
+  getProposalDiffRows,
+  getSnapshotDisplayFields,
+} from "@/lib/governance/review-diff";
+import {
   AlertTriangle,
   Check,
   CheckCircle2,
@@ -1502,12 +1506,9 @@ export function ReviewsClient({
               p.status,
             );
 
-            const displayFields = Array.from(
-              new Set([
-                ...Object.keys(p.baseSnapshotJson ?? {}),
-                ...Object.keys(p.proposedChangesJson ?? {}),
-              ]),
-            ).filter((k) => !k.startsWith("_"));
+            const { rows: diffRows, unchangedFieldCount } =
+              getProposalDiffRows(p);
+            const snapshotFields = getSnapshotDisplayFields(p.baseSnapshotJson);
 
             const warningSourceMeta = [
               typeof p.proposedChangesJson.sourceTab === "string"
@@ -1970,7 +1971,7 @@ export function ReviewsClient({
                       Stored Tracker Details (Folk link missing — HTTP 404)
                     </p>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1 text-muted">
-                      {displayFields.map((field) => (
+                      {snapshotFields.map((field) => (
                         <div key={field} className="break-all">
                           {formatFieldLabel(field)}:{" "}
                           <span className="text-foreground">
@@ -2105,25 +2106,37 @@ export function ReviewsClient({
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-border">
-                          {displayFields.map((field) => {
+                          {diffRows.map((row) => {
                             const liveConflict = recheck?.conflicts.find(
-                              (c) => c.field === field,
+                              (c) => c.field === row.field,
                             );
                             return (
-                              <tr key={field}>
+                              <tr key={row.field}>
                                 <td className="px-3 py-2 font-medium text-foreground">
-                                  {formatFieldLabel(field)}
+                                  {formatFieldLabel(row.field)}
                                 </td>
                                 <td className="px-3 py-2 text-muted break-all">
                                   {formatFriendlyValue(
-                                    field,
-                                    p.baseSnapshotJson?.[field],
+                                    row.field,
+                                    row.beforeValue,
                                   )}
                                 </td>
                                 <td className="px-3 py-2 text-foreground font-medium break-all">
-                                  {formatFriendlyValue(
-                                    field,
-                                    p.proposedChangesJson?.[field],
+                                  {!row.hasProposedValue ? (
+                                    <span className="text-muted italic font-normal">
+                                      Unchanged
+                                    </span>
+                                  ) : row.isClearingValue ? (
+                                    <span className="inline-flex items-center rounded bg-danger/15 px-1.5 py-0.5 text-[11px] font-medium text-danger">
+                                      {isFolkDrift || isCompanyMove
+                                        ? "Blank in Folk"
+                                        : "Will clear value"}
+                                    </span>
+                                  ) : (
+                                    formatFriendlyValue(
+                                      row.field,
+                                      row.proposedValue,
+                                    )
                                   )}
                                 </td>
                                 {recheck?.liveRecord && (
@@ -2135,8 +2148,8 @@ export function ReviewsClient({
                                     }`}
                                   >
                                     {formatFriendlyValue(
-                                      field,
-                                      recheck.liveRecord[field],
+                                      row.field,
+                                      recheck.liveRecord[row.field],
                                     )}
                                   </td>
                                 )}
@@ -2146,6 +2159,14 @@ export function ReviewsClient({
                         </tbody>
                       </table>
                     </div>
+                    {unchangedFieldCount > 0 &&
+                      !isFolkDrift &&
+                      !isCompanyMove && (
+                        <p className="text-[11px] text-muted">
+                          Other fields on this record are unchanged and will not
+                          be modified.
+                        </p>
+                      )}
 
                     {isCompanyMove && affectedGoldAccounts.length > 0 && canAct && (
                       <div className="rounded-lg border border-warning/30 bg-warning/5 px-3.5 py-2.5 text-xs space-y-2">
