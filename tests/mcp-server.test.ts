@@ -1268,5 +1268,28 @@ describe("Tracker MCP server (Phase 4)", () => {
         contactId,
       }),
     );
+
+    const { getGoldAccountsNextActions } = await import("@/lib/gold-lists/queries");
+    const founderUuid = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+    const byIdRes = await handleMcpJsonRpc(
+      {
+        jsonrpc: "2.0",
+        id: 66,
+        method: "tools/call",
+        params: {
+          name: "get_next_actions",
+          arguments: { ownerUserId: founderUuid, limit: 15 },
+        },
+      },
+      { agent: readOnlyAgent },
+    );
+    expect(byIdRes.status).toBe(200);
+    expect(getGoldAccountsNextActions).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        ownerUserId: founderUuid,
+        limit: 15,
+      }),
+    );
   });
 });

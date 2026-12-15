@@ -4,9 +4,12 @@ import { schema } from "@/db";
 import { ensureAllowlistedFounders } from "@/lib/founders";
 import {
   computeAccountMomentumCue,
+  computeSignalStrengthScore,
   deduplicateTimelineActivities,
   evaluateAccountFit,
   isAccountOnHold,
+  isRealOutreachActivity,
+  selectLatestBuyingSignal,
   type GoldDimension,
 } from "./rules";
 
@@ -137,14 +140,23 @@ export async function listGoldAccountsSummary(db: AppDatabase) {
     dimensionsByAcc.set(row.goldAccountId, set);
   }
 
+  const signalsByAcc = new Map<
+    string,
+    Array<typeof schema.buyingSignals.$inferSelect>
+  >();
+  for (const s of signals) {
+    const arr = signalsByAcc.get(s.goldAccountId) ?? [];
+    arr.push(s);
+    signalsByAcc.set(s.goldAccountId, arr);
+  }
   const latestSignalByAcc = new Map<
     string,
     typeof schema.buyingSignals.$inferSelect
   >();
-  for (const s of signals) {
-    if (s.supersededAt) continue;
-    if (!latestSignalByAcc.has(s.goldAccountId)) {
-      latestSignalByAcc.set(s.goldAccountId, s);
+  for (const [accId, accSignals] of signalsByAcc.entries()) {
+    const picked = selectLatestBuyingSignal(accSignals);
+    if (picked) {
+      latestSignalByAcc.set(accId, picked);
     }
   }
 
@@ -179,6 +191,7 @@ export async function listGoldAccountsSummary(db: AppDatabase) {
   const lastActivityByAcc = new Map<string, Date>();
   for (const act of activities) {
     if (!act.goldAccountId) continue;
+    if (!isRealOutreachActivity(act)) continue;
     if (!lastActivityByAcc.has(act.goldAccountId)) {
       lastActivityByAcc.set(act.goldAccountId, act.occurredAt);
     }
@@ -257,6 +270,7 @@ export async function listGoldAccountsSummary(db: AppDatabase) {
             id: latestSignal.id,
             signalType: latestSignal.signalType,
             title: latestSignal.title,
+            factType: latestSignal.factType,
             signalDate: latestSignal.signalDate,
           }
         : null,
@@ -279,6 +293,7 @@ export async function listGoldAccountsSummary(db: AppDatabase) {
 export async function getGoldAccountsNextActions(
   db: AppDatabase,
   params?: {
+    ownerUserId?: string | null;
     ownerEmail?: string | null;
     includeOnHold?: boolean;
     onlyStale?: boolean;
@@ -291,10 +306,24 @@ export async function getGoldAccountsNextActions(
   const summary = await listGoldAccountsSummary(db);
 
   let matchingOwnerId: string | null = null;
-  if (params?.ownerEmail && params.ownerEmail.trim()) {
-    const wanted = params.ownerEmail.trim().toLowerCase();
+  if (params?.ownerUserId && params.ownerUserId.trim()) {
+    const wantedId = params.ownerUserId.trim();
+    const matchedFounder = summary.founders.find((f) => f.id === wantedId);
+    if (!matchedFounder) {
+      return {
+        generatedAt: now.toISOString(),
+        totalActive: 0,
+        totalOnHold: 0,
+        returnedCount: 0,
+        items: [],
+      };
+    }
+    matchingOwnerId = matchedFounder.id;
+  } else if (params?.ownerEmail && params.ownerEmail.trim()) {
+    const wantedRaw = params.ownerEmail.trim();
+    const wantedLower = wantedRaw.toLowerCase();
     const matchedFounder = summary.founders.find(
-      (f) => f.email.toLowerCase() === wanted,
+      (f) => f.email.toLowerCase() === wantedLower || f.id === wantedRaw,
     );
     if (!matchedFounder) {
       return {
@@ -359,6 +388,10 @@ export async function getGoldAccountsNextActions(
 
     const needsVerification =
       daysSinceVerified === null || daysSinceVerified >= 30;
+    const triggerStrengthScore = computeSignalStrengthScore(
+      acc.latestSignal,
+      now,
+    );
 
     return {
       accountId: acc.id,
@@ -367,6 +400,7 @@ export async function getGoldAccountsNextActions(
       ownerUserId: acc.ownerUserId,
       ownerName: acc.ownerName,
       cue,
+      triggerStrengthScore,
       isOnHold: onHold,
       holdUntil: acc.holdUntil ? acc.holdUntil.toISOString() : null,
       holdReason: acc.holdReason ?? null,
@@ -413,15 +447,17 @@ export async function getGoldAccountsNextActions(
       if (b.cue.priorityScore !== a.cue.priorityScore) {
         return b.cue.priorityScore - a.cue.priorityScore;
       }
-      const aUnverified = a.daysSinceVerified === null ? 1 : 0;
-      const bUnverified = b.daysSinceVerified === null ? 1 : 0;
-      if (bUnverified !== aUnverified) {
-        return bUnverified - aUnverified;
+      if (b.triggerStrengthScore !== a.triggerStrengthScore) {
+        return b.triggerStrengthScore - a.triggerStrengthScore;
       }
-      const aDays = a.daysSinceVerified ?? 0;
-      const bDays = b.daysSinceVerified ?? 0;
-      if (bDays !== aDays) {
-        return bDays - aDays;
+      const aSignalMs = a.latestSignal?.signalDate
+        ? new Date(a.latestSignal.signalDate).getTime()
+        : 0;
+      const bSignalMs = b.latestSignal?.signalDate
+        ? new Date(b.latestSignal.signalDate).getTime()
+        : 0;
+      if (bSignalMs !== aSignalMs) {
+        return bSignalMs - aSignalMs;
       }
       return a.companyName.localeCompare(b.companyName);
     })

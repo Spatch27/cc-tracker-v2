@@ -426,6 +426,8 @@ export function GoldAccountWorkspaceClient({
       activities: ws.activities.map((a) => ({
         direction: a.direction,
         occurredAt: new Date(a.occurredAt),
+        channel: a.channel,
+        sourceSystem: a.sourceSystem,
       })),
       actions: ws.actions.map((a) => ({
         id: a.id,

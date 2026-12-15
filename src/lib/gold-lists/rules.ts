@@ -75,6 +75,153 @@ export type ActivityChannel =
 
 export type ActivityDirection = "outbound" | "inbound" | "note";
 
+export const REAL_OUTREACH_CHANNELS = new Set<string>([
+  "email",
+  "linkedin",
+  "postcard",
+  "call",
+  "meeting",
+]);
+
+/**
+ * Counts only genuine outreach & reply touchpoints (outbound/inbound across real
+ * channels, plus synced Folk email/meeting entries even when sender is masked).
+ * Notes, research updates, and channel="other" entries never reset outreach recency.
+ */
+export function isRealOutreachActivity(activity: {
+  channel?: string | null;
+  direction?: string | null;
+  sourceSystem?: string | null;
+}): boolean {
+  const dir = (activity.direction ?? "").toLowerCase();
+  // Backward compatibility for callers that only provide direction without channel
+  if (activity.channel === undefined) {
+    return dir !== "note";
+  }
+  const channel = (activity.channel ?? "").toLowerCase();
+  if (!REAL_OUTREACH_CHANNELS.has(channel)) {
+    return false;
+  }
+  if (dir === "outbound" || dir === "inbound") {
+    return true;
+  }
+  if (
+    dir === "note" &&
+    (activity.sourceSystem === "folk_gmail" ||
+      activity.sourceSystem === "folk_logged")
+  ) {
+    return true;
+  }
+  return false;
+}
+
+const CORRECTION_SIGNAL_PREFIX =
+  /^(correction|erratum|data\s+fix|duplicate|retraction)\s*:/i;
+
+export function isCorrectionSignalTitle(
+  title: string | null | undefined,
+): boolean {
+  if (!title) return false;
+  return CORRECTION_SIGNAL_PREFIX.test(title.trim());
+}
+
+const SIGNAL_BASE_WEIGHTS: Record<string, number> = {
+  leadership_change: 50,
+  acquisition: 45,
+  consolidation: 42,
+  integration: 38,
+  funding: 35,
+  other: 15,
+};
+
+/**
+ * Scores a buying signal by trigger type strength, recency (dated triggers outrank
+ * undated headlines), and verification confidence. Returns 0 for superseded or correction notes.
+ */
+export function computeSignalStrengthScore(
+  signal:
+    | {
+        signalType: string;
+        title?: string | null;
+        factType?: string | null;
+        signalDate: Date | null;
+        supersededAt?: Date | null;
+      }
+    | null
+    | undefined,
+  now: Date = new Date(),
+): number {
+  if (!signal) return 0;
+  if (signal.supersededAt) return 0;
+  if (isCorrectionSignalTitle(signal.title)) return 0;
+
+  const base = SIGNAL_BASE_WEIGHTS[signal.signalType] ?? 15;
+  let score: number;
+  if (signal.signalDate) {
+    const daysAgo = Math.max(
+      0,
+      Math.floor(
+        (now.getTime() - signal.signalDate.getTime()) / (24 * 60 * 60 * 1000),
+      ),
+    );
+    const recencyBonus =
+      daysAgo <= 30
+        ? 40
+        : daysAgo <= 90
+          ? 30
+          : daysAgo <= 180
+            ? 20
+            : daysAgo <= 365
+              ? 10
+              : 5;
+    score = base + recencyBonus;
+  } else {
+    score = Math.floor(base / 2);
+  }
+
+  if (signal.factType === "verified") score += 5;
+  else if (signal.factType === "interpretation") score += 2;
+
+  return score;
+}
+
+/**
+ * Selects the newest dated, active buying signal (skipping superseded signals and
+ * correction headlines), falling back to undated active signals only if no dated signal exists.
+ */
+export function selectLatestBuyingSignal<
+  T extends {
+    signalType: string;
+    title: string;
+    factType?: string | null;
+    signalDate: Date | null;
+    observedAt: Date;
+    supersededAt?: Date | null;
+  },
+>(signals: readonly T[], now: Date = new Date()): T | null {
+  const candidates = signals.filter(
+    (s) => !s.supersededAt && !isCorrectionSignalTitle(s.title),
+  );
+  if (candidates.length === 0) return null;
+
+  return [...candidates].sort((a, b) => {
+    const aHasDate = a.signalDate ? 1 : 0;
+    const bHasDate = b.signalDate ? 1 : 0;
+    if (bHasDate !== aHasDate) return bHasDate - aHasDate;
+
+    if (a.signalDate && b.signalDate) {
+      const dateDiff = b.signalDate.getTime() - a.signalDate.getTime();
+      if (dateDiff !== 0) return dateDiff;
+    }
+
+    const strengthDiff =
+      computeSignalStrengthScore(b, now) - computeSignalStrengthScore(a, now);
+    if (strengthDiff !== 0) return strengthDiff;
+
+    return b.observedAt.getTime() - a.observedAt.getTime();
+  })[0];
+}
+
 export function inferFolkInteractionChannel(
   interaction: FolkInteraction,
 ): ActivityChannel {
@@ -414,6 +561,8 @@ export interface SuggestedMovesInput {
   activities: ReadonlyArray<{
     direction: string;
     occurredAt: Date;
+    channel?: string | null;
+    sourceSystem?: string | null;
   }>;
   actions: ReadonlyArray<{
     id: string;
@@ -553,6 +702,7 @@ export function computeSuggestedNextMoves(
   const ninetyDaysMs = 90 * 24 * 60 * 60 * 1000;
   const recentLeadershipSignal = input.signals.find((s) => {
     if (s.signalType !== "leadership_change") return false;
+    if (isCorrectionSignalTitle(s.title)) return false;
     const refDate = s.signalDate ?? s.observedAt;
     return now.getTime() - refDate.getTime() <= ninetyDaysMs;
   });
@@ -599,11 +749,13 @@ export function computeSuggestedNextMoves(
 
   // 6. Quiet > 30 days or untouched
   if (primaryCanBeContacted && primary) {
-    const latestActivity = input.activities.reduce<Date | null>(
-      (latest, act) =>
-        !latest || act.occurredAt > latest ? act.occurredAt : latest,
-      null,
-    );
+    const latestActivity = input.activities
+      .filter((act) => isRealOutreachActivity(act))
+      .reduce<Date | null>(
+        (latest, act) =>
+          !latest || act.occurredAt > latest ? act.occurredAt : latest,
+        null,
+      );
     const daysQuiet = latestActivity
       ? Math.floor(
           (now.getTime() - latestActivity.getTime()) / (24 * 60 * 60 * 1000),

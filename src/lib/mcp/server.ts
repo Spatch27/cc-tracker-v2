@@ -109,6 +109,7 @@ export const MCP_TOOLS: readonly McpToolDefinition[] = [
     inputSchema: {
       type: "object",
       properties: {
+        ownerUserId: { type: "string", description: "Optional founder user UUID filter." },
         ownerEmail: { type: "string", description: "Optional founder email filter." },
       },
     },
@@ -134,6 +135,7 @@ export const MCP_TOOLS: readonly McpToolDefinition[] = [
     inputSchema: {
       type: "object",
       properties: {
+        ownerUserId: { type: "string", description: "Optional founder user UUID filter." },
         ownerEmail: { type: "string", description: "Optional founder email filter." },
         includeOnHold: { type: "boolean", description: "Include held accounts without replies (default false)." },
         onlyStale: { type: "boolean", description: "Only return accounts unverified or verified >= 30 days ago." },
@@ -907,6 +909,7 @@ const listProposalsArgsSchema = z.object({
 });
 
 const getNextActionsArgsSchema = z.object({
+  ownerUserId: z.string().uuid().nullable().optional(),
   ownerEmail: z.string().nullable().optional(),
   includeOnHold: z.boolean().optional(),
   onlyStale: z.boolean().optional(),
@@ -1081,12 +1084,16 @@ export function createDefaultMcpHandlers(agent: AgentIdentityRecord): McpToolHan
       if (!isDatabaseConfigured()) throw new Error("Database is not configured");
       const db = getDb();
       const summary = await listGoldAccountsSummary(db);
+      const ownerUserId =
+        typeof args.ownerUserId === "string" ? args.ownerUserId.trim() : null;
       const ownerEmail =
         typeof args.ownerEmail === "string" ? args.ownerEmail.trim().toLowerCase() : null;
-      if (!ownerEmail) return summary;
-      const matchingFounder = summary.founders.find(
-        (f) => f.email.toLowerCase() === ownerEmail,
-      );
+      if (!ownerUserId && !ownerEmail) return summary;
+      const matchingFounder = ownerUserId
+        ? summary.founders.find((f) => f.id === ownerUserId)
+        : summary.founders.find(
+            (f) => f.email.toLowerCase() === ownerEmail || f.id === ownerEmail,
+          );
       return {
         ...summary,
         accounts: matchingFounder

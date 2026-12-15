@@ -20,6 +20,7 @@ import {
 import type { FounderOption } from "@/lib/founders";
 import {
   computeAccountMomentumCue,
+  computeSignalStrengthScore,
   formatGoldRoleLabel,
   formatGoldSignalTypeLabel,
   GOLD_DIMENSION_META,
@@ -57,6 +58,7 @@ export interface GoldListItem {
     id: string;
     signalType: string;
     title: string;
+    factType?: string;
     signalDate: string | null;
   } | null;
   openActionsCount: number;
@@ -333,42 +335,60 @@ export function GoldListsClient({
         .toLowerCase();
       return hay.includes(qLower);
     })
-    .map((acc) => ({
-      acc,
-      cue: computeAccountMomentumCue(
-        {
-          mappedContactsCount: acc.mappedContactsCount,
-          formerContactsCount: acc.formerContactsCount ?? 0,
-          needsReviewActionsCount: acc.needsReviewActionsCount ?? 0,
-          overdueActionsCount: acc.overdueActionsCount ?? 0,
-          latestSignal: acc.latestSignal
-            ? {
-                signalType: acc.latestSignal.signalType,
-                signalDate: acc.latestSignal.signalDate
-                  ? new Date(acc.latestSignal.signalDate)
-                  : null,
-              }
-            : null,
-          lastActivityAt: acc.lastActivityAt
-            ? new Date(acc.lastActivityAt)
-            : null,
-          upcomingBreakfastLabel: acc.upcomingBreakfastLabel ?? null,
-          dimensionsCoveredCount: acc.dimensionsCovered?.length ?? 0,
-          holdUntil: acc.holdUntil ? new Date(acc.holdUntil) : null,
-          holdReason: acc.holdReason ?? null,
-          lastVerifiedAt: acc.lastVerifiedAt
-            ? new Date(acc.lastVerifiedAt)
-            : null,
-        },
+    .map((acc) => {
+      const latestSignalDate = acc.latestSignal?.signalDate
+        ? new Date(acc.latestSignal.signalDate)
+        : null;
+      const triggerScore = computeSignalStrengthScore(
+        acc.latestSignal
+          ? {
+              signalType: acc.latestSignal.signalType,
+              title: acc.latestSignal.title,
+              factType: acc.latestSignal.factType,
+              signalDate: latestSignalDate,
+            }
+          : null,
         referenceNow,
-      ),
-    }))
+      );
+      return {
+        acc,
+        triggerScore,
+        latestSignalMs: latestSignalDate ? latestSignalDate.getTime() : 0,
+        cue: computeAccountMomentumCue(
+          {
+            mappedContactsCount: acc.mappedContactsCount,
+            formerContactsCount: acc.formerContactsCount ?? 0,
+            needsReviewActionsCount: acc.needsReviewActionsCount ?? 0,
+            overdueActionsCount: acc.overdueActionsCount ?? 0,
+            latestSignal: acc.latestSignal
+              ? {
+                  signalType: acc.latestSignal.signalType,
+                  signalDate: latestSignalDate,
+                }
+              : null,
+            lastActivityAt: acc.lastActivityAt
+              ? new Date(acc.lastActivityAt)
+              : null,
+            upcomingBreakfastLabel: acc.upcomingBreakfastLabel ?? null,
+            dimensionsCoveredCount: acc.dimensionsCovered?.length ?? 0,
+            holdUntil: acc.holdUntil ? new Date(acc.holdUntil) : null,
+            holdReason: acc.holdReason ?? null,
+            lastVerifiedAt: acc.lastVerifiedAt
+              ? new Date(acc.lastVerifiedAt)
+              : null,
+          },
+          referenceNow,
+        ),
+      };
+    })
     .sort((x, y) => {
       const a = x.acc;
       const b = y.acc;
       if (sortMode === "needs_attention") {
         return (
           y.cue.priorityScore - x.cue.priorityScore ||
+          y.triggerScore - x.triggerScore ||
+          y.latestSignalMs - x.latestSignalMs ||
           a.companyName.localeCompare(b.companyName)
         );
       }

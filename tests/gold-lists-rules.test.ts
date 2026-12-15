@@ -4,6 +4,7 @@ import {
   assertFounderGoldCap,
   classifyFollowUpActions,
   computeAccountMomentumCue,
+  computeSignalStrengthScore,
   computeSuggestedNextMoves,
   deduplicateTimelineActivities,
   evaluateAccountFit,
@@ -12,8 +13,10 @@ import {
   GoldListRuleError,
   inferFolkInteractionDirection,
   isAccountOnHold,
+  isRealOutreachActivity,
   MAX_GOLD_ACCOUNTS_PER_FOUNDER,
   normalizeFolkInteraction,
+  selectLatestBuyingSignal,
 } from "@/lib/gold-lists/rules";
 
 describe("Gold-list domain rules & priority outreach acceptance scenario", () => {
@@ -581,5 +584,169 @@ describe("Gold-list formatting, next moves & momentum cues", () => {
       tone: "success",
       priorityScore: 10,
     });
+  });
+
+  it("counts only real outreach & replies as activity, ignoring manual notes and channel=other", () => {
+    expect(
+      isRealOutreachActivity({
+        channel: "email",
+        direction: "outbound",
+        sourceSystem: "folk_gmail",
+      }),
+    ).toBe(true);
+    expect(
+      isRealOutreachActivity({
+        channel: "linkedin",
+        direction: "inbound",
+        sourceSystem: "tracker_manual",
+      }),
+    ).toBe(true);
+    expect(
+      isRealOutreachActivity({
+        channel: "postcard",
+        direction: "outbound",
+        sourceSystem: "tracker_manual",
+      }),
+    ).toBe(true);
+    expect(
+      isRealOutreachActivity({
+        channel: "email",
+        direction: "note",
+        sourceSystem: "folk_gmail",
+      }),
+    ).toBe(true);
+    expect(
+      isRealOutreachActivity({
+        channel: "other",
+        direction: "note",
+        sourceSystem: "tracker_manual",
+      }),
+    ).toBe(false);
+    expect(
+      isRealOutreachActivity({
+        channel: "other",
+        direction: "outbound",
+        sourceSystem: "tracker_manual",
+      }),
+    ).toBe(false);
+    expect(
+      isRealOutreachActivity({
+        channel: "email",
+        direction: "note",
+        sourceSystem: "tracker_manual",
+      }),
+    ).toBe(false);
+
+    const now = new Date("2026-12-15T12:00:00.000Z");
+    const movesWithOnlyNote = computeSuggestedNextMoves(
+      {
+        contacts: [
+          {
+            id: "c1",
+            folkPersonLinkId: "per_1",
+            roleCategory: "cmo",
+            isPrimaryDecisionMaker: true,
+            coverageStatus: "mapped",
+            fullName: "The AA CMO",
+            email: "cmo@theaa.com",
+          },
+        ],
+        signals: [],
+        activities: [
+          {
+            channel: "other",
+            direction: "note",
+            sourceSystem: "tracker_manual",
+            occurredAt: new Date("2026-12-15T10:00:00.000Z"),
+          },
+        ],
+        actions: [],
+        coveredDimensions: ["team", "tech"],
+        marketingTeamSize: 30,
+        hasUpcomingBreakfastInvite: true,
+        hasAvailableUpcomingBreakfasts: true,
+      },
+      now,
+    );
+    expect(movesWithOnlyNote[0]?.badge).toBe("No outreach");
+  });
+
+  it("picks newest dated active signal skipping superseded & correction titles, and scores trigger strength properly", () => {
+    const now = new Date("2026-12-15T12:00:00.000Z");
+
+    const picked = selectLatestBuyingSignal(
+      [
+        {
+          id: "s_undated",
+          signalType: "other",
+          title: "PE-owned, refinancing",
+          factType: "verified",
+          signalDate: null,
+          observedAt: new Date("2026-12-15T11:00:00.000Z"),
+          supersededAt: null,
+        },
+        {
+          id: "s_correction",
+          signalType: "leadership_change",
+          title: "Correction: Jo Monro appointed Feb 2024",
+          factType: "verified",
+          signalDate: new Date("2026-12-15T00:00:00.000Z"),
+          observedAt: new Date("2026-12-15T10:00:00.000Z"),
+          supersededAt: null,
+        },
+        {
+          id: "s_superseded",
+          signalType: "leadership_change",
+          title: "Old superseded headline",
+          factType: "verified",
+          signalDate: new Date("2026-12-14T00:00:00.000Z"),
+          observedAt: new Date("2026-12-14T10:00:00.000Z"),
+          supersededAt: new Date("2026-12-15T00:00:00.000Z"),
+        },
+        {
+          id: "s_dated",
+          signalType: "leadership_change",
+          title: "Christina Rees joined as Head of Marketing",
+          factType: "verified",
+          signalDate: new Date("2026-11-15T00:00:00.000Z"),
+          observedAt: new Date("2026-12-15T09:00:00.000Z"),
+          supersededAt: null,
+        },
+      ],
+      now,
+    );
+
+    expect(picked?.id).toBe("s_dated");
+
+    const strongDated = computeSignalStrengthScore(
+      {
+        signalType: "leadership_change",
+        title: "New CMO appointed",
+        factType: "verified",
+        signalDate: new Date("2026-12-01T00:00:00.000Z"),
+      },
+      now,
+    );
+    const undatedWeak = computeSignalStrengthScore(
+      {
+        signalType: "other",
+        title: "Legacy spreadsheet headline",
+        factType: "verified",
+        signalDate: null,
+      },
+      now,
+    );
+    const correctionZero = computeSignalStrengthScore(
+      {
+        signalType: "leadership_change",
+        title: "Correction: Jo Monro",
+        factType: "verified",
+        signalDate: new Date("2026-12-15T00:00:00.000Z"),
+      },
+      now,
+    );
+
+    expect(strongDated).toBeGreaterThan(undatedWeak);
+    expect(correctionZero).toBe(0);
   });
 });
