@@ -8,6 +8,7 @@ import {
   DisallowedFolkFieldError,
   ProposalGovernanceService,
 } from "@/lib/governance/proposals";
+import { buildProposalContextMap } from "@/lib/governance/review-context";
 
 export const dynamic = "force-dynamic";
 
@@ -61,7 +62,8 @@ export async function GET(request: Request) {
     const proposals = [...activeRows, ...historyRows].sort(
       (a, b) => b.createdAt.getTime() - a.createdAt.getTime(),
     );
-    return Response.json({ proposals });
+    const contextById = await buildProposalContextMap(db, proposals);
+    return Response.json({ proposals, contextById });
   } catch (err) {
     if (err instanceof DisallowedFolkFieldError) {
       return Response.json({ error: err.message }, { status: 400 });

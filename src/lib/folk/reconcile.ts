@@ -44,8 +44,18 @@ export interface FolkReconciliationSummary {
   recordsChecked: number;
   conflictsCreated: number;
   conflictsAlreadyOpen: number;
+  autoFilledRecords: number;
+  autoFilledFieldsCount: number;
   errors: ReconciliationErrorItem[];
 }
+
+export type PersonAutoFillPatch = Partial<
+  Pick<LinkedPersonSnapshot, "fullName" | "email" | "jobTitle" | "linkedinUrl">
+>;
+
+export type CompanyAutoFillPatch = Partial<
+  Pick<LinkedCompanySnapshot, "name" | "domain">
+>;
 
 export function extractLinkedinUrl(urls: string[]): string | null {
   const match = urls.find((u) => u.toLowerCase().includes("linkedin.com"));
@@ -79,62 +89,95 @@ function resolveFolkPersonFullName(live: FolkPerson): string {
   return combined || "Unknown";
 }
 
-export function diffPersonLinkVsFolk(
-  local: Pick<LinkedPersonSnapshot, "fullName" | "email" | "jobTitle" | "linkedinUrl">,
-  live: FolkPerson,
+function partitionDiffPairs<TPatch extends Record<string, string | null>>(
+  pairs: Array<[keyof TPatch & string, string | null, string | null]>,
 ): {
+  autoFillValues: TPatch;
+  autoFilledFields: string[];
   trackerValues: Record<string, unknown>;
   liveFolkValues: Record<string, unknown>;
   changedFields: string[];
 } {
-  const pairs: Array<[string, string | null, string | null]> = [
-    ["fullName", local.fullName.trim() || null, resolveFolkPersonFullName(live)],
-    ["email", local.email?.trim() || null, live.emails?.[0]?.trim() || null],
-    ["jobTitle", local.jobTitle?.trim() || null, live.jobTitle?.trim() || null],
-    ["linkedinUrl", local.linkedinUrl?.trim() || null, extractLinkedinUrl(live.urls ?? [])],
-  ];
-
+  const autoFillValues = {} as TPatch;
+  const autoFilledFields: string[] = [];
   const trackerValues: Record<string, unknown> = {};
   const liveFolkValues: Record<string, unknown> = {};
   const changedFields: string[] = [];
 
-  for (const [field, localVal, liveVal] of pairs) {
-    if ((localVal ?? null) !== (liveVal ?? null)) {
-      trackerValues[field] = localVal ?? null;
-      liveFolkValues[field] = liveVal ?? null;
+  for (const [field, rawLocal, rawLive] of pairs) {
+    const localVal = rawLocal ?? null;
+    const liveVal = rawLive ?? null;
+    if (localVal === liveVal) continue;
+
+    if (localVal === null && liveVal !== null) {
+      (autoFillValues as Record<string, string | null>)[field] = liveVal;
+      autoFilledFields.push(field);
+    } else {
+      trackerValues[field] = localVal;
+      liveFolkValues[field] = liveVal;
       changedFields.push(field);
     }
   }
 
-  return { trackerValues, liveFolkValues, changedFields };
+  return {
+    autoFillValues,
+    autoFilledFields,
+    trackerValues,
+    liveFolkValues,
+    changedFields,
+  };
+}
+
+export function diffPersonLinkVsFolk(
+  local: Pick<LinkedPersonSnapshot, "fullName" | "email" | "jobTitle" | "linkedinUrl">,
+  live: FolkPerson,
+) {
+  return partitionDiffPairs<PersonAutoFillPatch>([
+    ["fullName", local.fullName.trim() || null, resolveFolkPersonFullName(live)],
+    ["email", local.email?.trim() || null, live.emails?.[0]?.trim() || null],
+    ["jobTitle", local.jobTitle?.trim() || null, live.jobTitle?.trim() || null],
+    ["linkedinUrl", local.linkedinUrl?.trim() || null, extractLinkedinUrl(live.urls ?? [])],
+  ]);
 }
 
 export function diffCompanyLinkVsFolk(
   local: Pick<LinkedCompanySnapshot, "name" | "domain">,
   live: FolkCompany,
-): {
-  trackerValues: Record<string, unknown>;
-  liveFolkValues: Record<string, unknown>;
-  changedFields: string[];
-} {
-  const pairs: Array<[string, string | null, string | null]> = [
-    ["name", local.name.trim(), live.name.trim()],
+) {
+  return partitionDiffPairs<CompanyAutoFillPatch>([
+    ["name", local.name.trim() || null, live.name.trim() || null],
     ["domain", local.domain?.trim().toLowerCase() || null, extractPrimaryDomain(live.urls ?? [])],
-  ];
+  ]);
+}
 
-  const trackerValues: Record<string, unknown> = {};
-  const liveFolkValues: Record<string, unknown> = {};
-  const changedFields: string[] = [];
-
-  for (const [field, localVal, liveVal] of pairs) {
-    if ((localVal ?? null) !== (liveVal ?? null)) {
-      trackerValues[field] = localVal ?? null;
-      liveFolkValues[field] = liveVal ?? null;
-      changedFields.push(field);
-    }
+export function isBlankOnlyDriftConflict(proposal: {
+  targetSystem: string;
+  status: string;
+  sourceNote: string | null;
+  baseSnapshotJson: Record<string, unknown>;
+  proposedChangesJson: Record<string, unknown>;
+}): boolean {
+  if (
+    proposal.status !== "conflict" ||
+    proposal.targetSystem !== "tracker" ||
+    proposal.sourceNote !== "Automated Folk reconciliation comparison"
+  ) {
+    return false;
   }
-
-  return { trackerValues, liveFolkValues, changedFields };
+  if (proposal.proposedChangesJson._operation === "broken_folk_link") {
+    return false;
+  }
+  const fields = Object.keys(proposal.proposedChangesJson).filter(
+    (k) => !k.startsWith("_"),
+  );
+  if (fields.length === 0) {
+    return false;
+  }
+  return fields.every((field) => {
+    const baseVal = proposal.baseSnapshotJson?.[field];
+    if (baseVal === null || baseVal === undefined) return true;
+    return typeof baseVal === "string" && baseVal.trim() === "";
+  });
 }
 
 async function recordDriftConflict(params: {
@@ -275,9 +318,9 @@ async function recordBrokenLinkConflict(params: {
 
 /**
  * Compares linked Tracker people and companies against live Folk records.
- * Every mismatch (or HTTP 404 broken link) creates a `conflict` item in
- * `change_proposals` for human resolution rather than silently overwriting
- * either system.
+ * Blank Tracker cache fields are auto-filled from live Folk (read-only from Folk),
+ * while any mismatch on an existing non-empty Tracker value (or HTTP 404 broken link)
+ * creates a `conflict` item in `change_proposals` for human resolution.
  */
 export async function runFolkReconciliation(deps: {
   peopleLinks: LinkedPersonSnapshot[];
@@ -286,10 +329,20 @@ export async function runFolkReconciliation(deps: {
   proposalStore: ProposalStore;
   initiatedByUserId?: string | null;
   concurrency?: number;
+  onAutoFillPerson?: (
+    personLinkId: string,
+    patch: PersonAutoFillPatch,
+  ) => Promise<void>;
+  onAutoFillCompany?: (
+    companyLinkId: string,
+    patch: CompanyAutoFillPatch,
+  ) => Promise<void>;
 }): Promise<FolkReconciliationSummary> {
   let recordsChecked = 0;
   let conflictsCreated = 0;
   let conflictsAlreadyOpen = 0;
+  let autoFilledRecords = 0;
+  let autoFilledFieldsCount = 0;
   const errors: ReconciliationErrorItem[] = [];
   const concurrency = deps.concurrency ?? 6;
 
@@ -298,6 +351,13 @@ export async function runFolkReconciliation(deps: {
       const live = await deps.folkClient.getPerson(person.folkPersonId);
       recordsChecked += 1;
       const diff = diffPersonLinkVsFolk(person, live);
+      if (diff.autoFilledFields.length > 0) {
+        if (deps.onAutoFillPerson) {
+          await deps.onAutoFillPerson(person.id, diff.autoFillValues);
+        }
+        autoFilledRecords += 1;
+        autoFilledFieldsCount += diff.autoFilledFields.length;
+      }
       if (diff.changedFields.length === 0) return;
 
       const outcome = await recordDriftConflict({
@@ -346,6 +406,13 @@ export async function runFolkReconciliation(deps: {
       const live = await deps.folkClient.getCompany(company.folkCompanyId);
       recordsChecked += 1;
       const diff = diffCompanyLinkVsFolk(company, live);
+      if (diff.autoFilledFields.length > 0) {
+        if (deps.onAutoFillCompany) {
+          await deps.onAutoFillCompany(company.id, diff.autoFillValues);
+        }
+        autoFilledRecords += 1;
+        autoFilledFieldsCount += diff.autoFilledFields.length;
+      }
       if (diff.changedFields.length === 0) return;
 
       const outcome = await recordDriftConflict({
@@ -398,6 +465,8 @@ export async function runFolkReconciliation(deps: {
     recordsChecked,
     conflictsCreated,
     conflictsAlreadyOpen,
+    autoFilledRecords,
+    autoFilledFieldsCount,
     errors,
   };
 }

@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { FolkApiError } from "@/lib/folk/client";
 import {
   isAuthorizedCronRequest,
+  isBlankOnlyDriftConflict,
   runFolkReconciliation,
 } from "@/lib/folk/reconcile";
 import type { FolkClientInterface, FolkCompany, FolkPerson } from "@/lib/folk/types";
@@ -444,5 +445,177 @@ describe("Folk reconciliation engine (Phase 4)", () => {
     expect(rows).toHaveLength(0);
     expect(maxInFlight).toBeGreaterThan(1);
     expect(maxInFlight).toBeLessThanOrEqual(3);
+  });
+
+  it("auto-fills blank Tracker cache fields from live Folk without creating conflicts or writing to Folk", async () => {
+    const { store, rows } = createInMemoryProposalStore();
+    const autoFillPerson = vi.fn(async () => {});
+    const autoFillCompany = vi.fn(async () => {});
+
+    const folkClient = makeFakeFolkClient({
+      getPerson: vi.fn(async () => ({
+        id: "per_blank",
+        fullName: "Gabby Tomlinson",
+        emails: ["gtomlinson@tortilla.co.uk"],
+        phones: [],
+        jobTitle: "Marketing Director",
+        urls: ["https://www.linkedin.com/in/gabby-tomlinson"],
+        companies: [],
+        groups: [],
+      })),
+      getCompany: vi.fn(async () => ({
+        id: "cmp_blank",
+        name: "Tortilla",
+        urls: ["https://www.tortillagroup.co.uk"],
+        industries: [],
+        groups: [],
+      })),
+    });
+
+    const summary = await runFolkReconciliation({
+      peopleLinks: [
+        {
+          id: "link_p_blank",
+          folkPersonId: "per_blank",
+          fullName: "Gabby Tomlinson",
+          email: "gtomlinson@tortilla.co.uk",
+          jobTitle: null,
+          linkedinUrl: null,
+        },
+      ],
+      companyLinks: [
+        {
+          id: "link_c_blank",
+          folkCompanyId: "cmp_blank",
+          name: "Tortilla",
+          domain: null,
+        },
+      ],
+      folkClient,
+      proposalStore: store,
+      onAutoFillPerson: autoFillPerson,
+      onAutoFillCompany: autoFillCompany,
+    });
+
+    expect(summary.status).toBe("succeeded");
+    expect(summary.conflictsCreated).toBe(0);
+    expect(summary.autoFilledRecords).toBe(2);
+    expect(summary.autoFilledFieldsCount).toBe(3);
+    expect(rows).toHaveLength(0);
+    expect(autoFillPerson).toHaveBeenCalledWith("link_p_blank", {
+      jobTitle: "Marketing Director",
+      linkedinUrl: "https://www.linkedin.com/in/gabby-tomlinson",
+    });
+    expect(autoFillCompany).toHaveBeenCalledWith("link_c_blank", {
+      domain: "tortillagroup.co.uk",
+    });
+    expect(folkClient.updatePerson).not.toHaveBeenCalled();
+    expect(folkClient.updateCompany).not.toHaveBeenCalled();
+  });
+
+  it("auto-fills blank fields while raising a conflict ONLY for genuinely differing non-empty fields", async () => {
+    const { store, rows } = createInMemoryProposalStore();
+    const autoFillCompany = vi.fn(async () => {});
+
+    const folkClient = makeFakeFolkClient({
+      getCompany: vi.fn(async () => ({
+        id: "cmp_mix",
+        name: "Tortilla Mexican Grill",
+        urls: ["https://tortillagroup.co.uk"],
+        industries: [],
+        groups: [],
+      })),
+    });
+
+    const summary = await runFolkReconciliation({
+      peopleLinks: [],
+      companyLinks: [
+        {
+          id: "link_c_mix",
+          folkCompanyId: "cmp_mix",
+          name: "Tortilla",
+          domain: null,
+        },
+      ],
+      folkClient,
+      proposalStore: store,
+      onAutoFillCompany: autoFillCompany,
+    });
+
+    expect(summary.autoFilledRecords).toBe(1);
+    expect(summary.autoFilledFieldsCount).toBe(1);
+    expect(summary.conflictsCreated).toBe(1);
+    expect(autoFillCompany).toHaveBeenCalledWith("link_c_mix", {
+      domain: "tortillagroup.co.uk",
+    });
+    expect(rows).toHaveLength(1);
+    expect(rows[0].baseSnapshotJson).toEqual({ name: "Tortilla" });
+    expect(rows[0].proposedChangesJson).toEqual({
+      name: "Tortilla Mexican Grill",
+    });
+  });
+
+  it("still creates a conflict when Folk clears a non-empty Tracker value to null", async () => {
+    const { store, rows } = createInMemoryProposalStore();
+    const folkClient = makeFakeFolkClient({
+      getCompany: vi.fn(async () => ({
+        id: "cmp_cleared",
+        name: "Tortilla",
+        urls: [],
+        industries: [],
+        groups: [],
+      })),
+    });
+
+    const summary = await runFolkReconciliation({
+      peopleLinks: [],
+      companyLinks: [
+        {
+          id: "link_c_cleared",
+          folkCompanyId: "cmp_cleared",
+          name: "Tortilla",
+          domain: "tortillagroup.co.uk",
+        },
+      ],
+      folkClient,
+      proposalStore: store,
+    });
+
+    expect(summary.autoFilledRecords).toBe(0);
+    expect(summary.conflictsCreated).toBe(1);
+    expect(rows[0].baseSnapshotJson).toEqual({ domain: "tortillagroup.co.uk" });
+    expect(rows[0].proposedChangesJson).toEqual({ domain: null });
+  });
+
+  it("detects blank-only automated Folk drift conflicts for cleanup without touching real conflicts", () => {
+    expect(
+      isBlankOnlyDriftConflict({
+        targetSystem: "tracker",
+        status: "conflict",
+        sourceNote: "Automated Folk reconciliation comparison",
+        baseSnapshotJson: { domain: null },
+        proposedChangesJson: { domain: "tortillagroup.co.uk" },
+      }),
+    ).toBe(true);
+
+    expect(
+      isBlankOnlyDriftConflict({
+        targetSystem: "tracker",
+        status: "conflict",
+        sourceNote: "Automated Folk reconciliation comparison",
+        baseSnapshotJson: { domain: "tortilla.co.uk" },
+        proposedChangesJson: { domain: "tortillagroup.co.uk" },
+      }),
+    ).toBe(false);
+
+    expect(
+      isBlankOnlyDriftConflict({
+        targetSystem: "tracker",
+        status: "conflict",
+        sourceNote: "Automated Folk reconciliation comparison",
+        baseSnapshotJson: { fullName: "Chris Doe" },
+        proposedChangesJson: { _operation: "broken_folk_link", folkRecordId: "per_1" },
+      }),
+    ).toBe(false);
   });
 });

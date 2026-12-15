@@ -9,6 +9,10 @@ import {
 import { getDb, isDatabaseConfigured, schema } from "@/db";
 import { getFounderAccessState } from "@/lib/auth";
 import { getIntegrationStatus } from "@/lib/env";
+import {
+  buildProposalContextMap,
+  type ProposalContext,
+} from "@/lib/governance/review-context";
 
 export const dynamic = "force-dynamic";
 
@@ -20,6 +24,7 @@ export default async function ReviewsPage() {
   const envStatus = getIntegrationStatus();
 
   let proposals: SerializedProposal[] = [];
+  let contextById: Record<string, ProposalContext> = {};
   let lastReconcileRun: SerializedSyncRun | null = null;
   let dbReady = false;
 
@@ -60,6 +65,7 @@ export default async function ReviewsPage() {
       const proposalRows = [...activeRows, ...historyRows].sort(
         (a, b) => b.createdAt.getTime() - a.createdAt.getTime(),
       );
+      contextById = await buildProposalContextMap(db, proposalRows);
       dbReady = true;
       proposals = proposalRows.map((p) => ({
         ...p,
@@ -81,6 +87,7 @@ export default async function ReviewsPage() {
       }
     } catch {
       proposals = [];
+      contextById = {};
       lastReconcileRun = null;
     }
   }
@@ -89,6 +96,7 @@ export default async function ReviewsPage() {
     <AppShell activePath="/reviews" founder={founder}>
       <ReviewsClient
         initialProposals={proposals}
+        initialContextById={contextById}
         initialLastReconcileRun={lastReconcileRun}
         dbReady={dbReady}
         folkConfigured={envStatus.folkConfigured}

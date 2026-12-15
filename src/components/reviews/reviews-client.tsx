@@ -1,7 +1,9 @@
 "use client";
 
 import { useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
+import type { ProposalContext } from "@/lib/governance/review-context";
 import {
   AlertTriangle,
   Check,
@@ -136,7 +138,7 @@ const FIELD_LABELS: Record<string, string> = {
   urls: "URLs",
   description: "Notes / Description",
   name: "Company Name",
-  domain: "Website Domain",
+  domain: "Company Website",
   industries: "Industries",
   responseStatus: "Invite Status",
   chaseStatus: "Chase Status",
@@ -382,19 +384,38 @@ function extractStructuredFormFromRecord(
   };
 }
 
+function getEntityLabelFallback(
+  entityType: SerializedProposal["entityType"],
+): ProposalContext["entityLabel"] {
+  switch (entityType) {
+    case "person":
+      return "Contact";
+    case "company":
+      return "Company";
+    case "breakfast_event":
+      return "Breakfast";
+    case "gold_account":
+      return "Gold Account";
+  }
+}
+
 export function ReviewsClient({
   initialProposals,
+  initialContextById = {},
   initialLastReconcileRun,
   dbReady,
   folkConfigured,
 }: {
   initialProposals: SerializedProposal[];
+  initialContextById?: Record<string, ProposalContext>;
   initialLastReconcileRun: SerializedSyncRun | null;
   dbReady: boolean;
   folkConfigured: boolean;
 }) {
   const router = useRouter();
   const [proposals, setProposals] = useState<SerializedProposal[]>(initialProposals);
+  const [contextById, setContextById] =
+    useState<Record<string, ProposalContext>>(initialContextById);
   const [lastRun, setLastRun] = useState<SerializedSyncRun | null>(
     initialLastReconcileRun,
   );
@@ -465,12 +486,15 @@ export function ReviewsClient({
     if (!matchesTab) return false;
     if (targetFilter !== "all" && p.targetSystem !== targetFilter) return false;
     if (!qLower) return true;
+    const ctx = contextById[p.id];
     const hay = [
       p.summary,
       p.entityType,
       p.entityId,
       p.folkRecordId,
       p.sourceNote,
+      ...(ctx?.relatedContactNames ?? []),
+      ...(ctx?.links.map((l) => l.label) ?? []),
       JSON.stringify(p.proposedChangesJson),
       JSON.stringify(p.baseSnapshotJson),
     ]
@@ -502,10 +526,25 @@ export function ReviewsClient({
       if (listRes.ok) {
         const listData = await listRes.json();
         setProposals(listData.proposals ?? []);
+        if (listData.contextById) {
+          setContextById(listData.contextById);
+        }
       }
-      setNotice(
-        `Folk check finished (${data.summary.status}): ${data.summary.recordsChecked} linked record(s) checked, ${data.summary.conflictsCreated} new conflict(s) flagged.`,
-      );
+      const noticeParts = [
+        `Folk check finished (${data.summary.status}): ${data.summary.recordsChecked} linked record(s) checked`,
+        `${data.summary.conflictsCreated} new conflict(s) flagged`,
+      ];
+      if ((data.summary.autoFilledRecords ?? 0) > 0) {
+        noticeParts.push(
+          `${data.summary.autoFilledRecords} record(s) auto-filled from Folk`,
+        );
+      }
+      if ((data.summary.autoResolvedConflicts ?? 0) > 0) {
+        noticeParts.push(
+          `${data.summary.autoResolvedConflicts} blank-field conflict(s) auto-cleared`,
+        );
+      }
+      setNotice(`${noticeParts.join(", ")}.`);
       if (data.summary.conflictsCreated > 0) {
         setTab("conflict");
       }
@@ -1359,6 +1398,11 @@ export function ReviewsClient({
             const isFolkDrift = isFolkDriftProposal(p);
             const categoryMeta = getProposalCategoryMeta(p);
             const historyMeta = getHistoryStatusMeta(p.status);
+            const context = contextById[p.id];
+            const entityLabel =
+              context?.entityLabel ?? getEntityLabelFallback(p.entityType);
+            const contactNames = context?.relatedContactNames ?? [];
+            const contextLinks = context?.links ?? [];
             const canAct = ["pending_review", "conflict", "approved"].includes(
               p.status,
             );
@@ -1406,6 +1450,9 @@ export function ReviewsClient({
                       >
                         {categoryMeta.label}
                       </span>
+                      <span className="rounded-full px-2 py-0.5 text-[11px] font-medium border border-border bg-surface-elevated text-muted">
+                        {entityLabel}
+                      </span>
                       {tab === "history" && (
                         <span
                           className={`rounded-full px-2.5 py-0.5 text-[11px] font-medium border ${historyMeta.className}`}
@@ -1442,6 +1489,32 @@ export function ReviewsClient({
                         </span>
                       </details>
                     </div>
+
+                    {(contactNames.length > 0 || contextLinks.length > 0) && (
+                      <div className="flex flex-wrap items-center gap-1.5 pt-1 text-[11px]">
+                        {contactNames.length > 0 && (
+                          <span className="text-muted mr-1">
+                            {p.entityType === "company" ? "Contacts:" : "Contact:"}{" "}
+                            <span className="text-foreground font-medium">
+                              {contactNames.slice(0, 4).join(", ")}
+                              {contactNames.length > 4
+                                ? ` +${contactNames.length - 4} more`
+                                : ""}
+                            </span>
+                          </span>
+                        )}
+                        {contextLinks.map((link) => (
+                          <Link
+                            key={link.href}
+                            href={link.href}
+                            className="inline-flex items-center gap-1 rounded-md border border-border bg-surface-elevated px-2 py-0.5 text-accent hover:border-accent hover:underline"
+                          >
+                            {link.label}
+                            <span aria-hidden="true">→</span>
+                          </Link>
+                        ))}
+                      </div>
+                    )}
                   </div>
 
                   {p.sourceUrl && (
