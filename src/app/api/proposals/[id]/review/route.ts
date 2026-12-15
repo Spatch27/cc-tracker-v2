@@ -48,6 +48,8 @@ const reviewSchema = z.object({
     "mark_resolved",
     "relink_broken_folk_link",
     "unlink_broken_folk_link",
+    "apply_company_move",
+    "add_gold_list_contact",
   ]),
   expectedPayloadHash: z.string().optional(),
   reviewNote: z.string().nullable().optional(),
@@ -56,6 +58,11 @@ const reviewSchema = z.object({
   refreshedBaseSnapshotJson: z.record(z.unknown()).optional(),
   allowDuplicateCreate: z.boolean().optional(),
   folkPatch: z.record(z.unknown()).optional(),
+  logBuyingSignal: z.boolean().optional(),
+  roleCategory: z
+    .enum(["cmo", "vp_marketing", "marketing_director", "marketing_ops", "other"])
+    .optional(),
+  isPrimaryDecisionMaker: z.boolean().optional(),
   existingFolkPerson: z
     .object({
       folkPersonId: z.string().min(1),
@@ -358,6 +365,434 @@ export async function POST(
       return Response.json({ proposal: applied, outcome: "applied" });
     }
 
+    if (body.decision === "apply_company_move") {
+      const existing = await store.getById(id);
+      if (!existing) {
+        return Response.json({ error: "Proposal not found" }, { status: 404 });
+      }
+      if (
+        existing.status !== "pending_review" &&
+        existing.status !== "conflict" &&
+        existing.status !== "approved"
+      ) {
+        return Response.json(
+          { error: `Cannot apply move from status '${existing.status}'` },
+          { status: 409 },
+        );
+      }
+
+      const changes = existing.proposedChangesJson ?? {};
+      const newFolkCompanyId =
+        typeof changes._newFolkCompanyId === "string"
+          ? changes._newFolkCompanyId.trim()
+          : "";
+      const newCompanyName =
+        typeof changes._newCompanyName === "string"
+          ? changes._newCompanyName.trim()
+          : typeof changes.companyName === "string"
+            ? changes.companyName.trim()
+            : "";
+      const oldCompanyName =
+        typeof changes._previousCompanyName === "string"
+          ? changes._previousCompanyName.trim()
+          : typeof existing.baseSnapshotJson?.companyName === "string"
+            ? existing.baseSnapshotJson.companyName.trim()
+            : "Previous company";
+
+      if (
+        changes._operation !== "person_company_move" ||
+        !newFolkCompanyId ||
+        !newCompanyName
+      ) {
+        return Response.json(
+          { error: "Proposal is not a valid company move record." },
+          { status: 400 },
+        );
+      }
+
+      const db = getDb();
+      const now = new Date();
+
+      const personWhere = UUID_REGEX.test(existing.entityId)
+        ? eq(schema.folkPeopleLink.id, existing.entityId)
+        : eq(
+            schema.folkPeopleLink.folkPersonId,
+            existing.folkRecordId ?? existing.entityId,
+          );
+      const [personLink] = await db
+        .select()
+        .from(schema.folkPeopleLink)
+        .where(personWhere)
+        .limit(1);
+
+      if (!personLink) {
+        return Response.json(
+          { error: "Linked person was not found in the tracker." },
+          { status: 404 },
+        );
+      }
+
+      const [newCompanyLink] = await db
+        .insert(schema.folkCompaniesLink)
+        .values({
+          folkCompanyId: newFolkCompanyId,
+          name: newCompanyName,
+          lastSyncedAt: now,
+          syncStatus: "linked",
+        })
+        .onConflictDoUpdate({
+          target: schema.folkCompaniesLink.folkCompanyId,
+          set: {
+            name: newCompanyName,
+            lastSyncedAt: now,
+            syncStatus: "linked",
+            syncError: null,
+            updatedAt: now,
+          },
+        })
+        .returning();
+
+      const personPatch: Partial<typeof schema.folkPeopleLink.$inferInsert> = {
+        folkCompanyLinkId: newCompanyLink.id,
+        lastSyncedAt: now,
+        updatedAt: now,
+      };
+      if ("email" in changes) {
+        personPatch.email =
+          typeof changes.email === "string" ? changes.email.trim() || null : null;
+      }
+      if ("jobTitle" in changes) {
+        personPatch.jobTitle =
+          typeof changes.jobTitle === "string"
+            ? changes.jobTitle.trim() || null
+            : null;
+      }
+
+      await db
+        .update(schema.folkPeopleLink)
+        .set(personPatch)
+        .where(eq(schema.folkPeopleLink.id, personLink.id));
+
+      const activeGoldContacts = await db
+        .select({
+          contactId: schema.goldAccountContacts.id,
+          goldAccountId: schema.goldAccounts.id,
+          folkCompanyLinkId: schema.goldAccounts.folkCompanyLinkId,
+          coverageStatus: schema.goldAccountContacts.coverageStatus,
+          companyName: schema.folkCompaniesLink.name,
+        })
+        .from(schema.goldAccountContacts)
+        .innerJoin(
+          schema.goldAccounts,
+          eq(schema.goldAccountContacts.goldAccountId, schema.goldAccounts.id),
+        )
+        .innerJoin(
+          schema.folkCompaniesLink,
+          eq(schema.goldAccounts.folkCompanyLinkId, schema.folkCompaniesLink.id),
+        )
+        .where(eq(schema.goldAccountContacts.folkPersonLinkId, personLink.id));
+
+      let markedFormerCount = 0;
+      let signalsLogged = 0;
+      const loggedSignalGoldIds = new Set<string>();
+
+      for (const gc of activeGoldContacts) {
+        if (gc.folkCompanyLinkId === newCompanyLink.id) continue;
+        if (gc.coverageStatus === "mapped") {
+          await db
+            .update(schema.goldAccountContacts)
+            .set({
+              coverageStatus: "former",
+              isPrimaryDecisionMaker: false,
+              updatedAt: now,
+            })
+            .where(eq(schema.goldAccountContacts.id, gc.contactId));
+          markedFormerCount += 1;
+
+          if (
+            body.logBuyingSignal !== false &&
+            !loggedSignalGoldIds.has(gc.goldAccountId)
+          ) {
+            loggedSignalGoldIds.add(gc.goldAccountId);
+            await db.insert(schema.buyingSignals).values({
+              goldAccountId: gc.goldAccountId,
+              signalType: "leadership_change",
+              title: `${personLink.fullName} left ${gc.companyName} for ${newCompanyName}`,
+              details:
+                "Confirmed from live Folk CRM company move in Review Queue.",
+              factType: "verified",
+              signalDate: now,
+              observedAt: now,
+              recordedByUserId: founder.userId,
+            });
+            signalsLogged += 1;
+          }
+        }
+      }
+
+      const applied = await store.update(existing.id, {
+        status: "applied",
+        reviewedByUserId: founder.userId,
+        reviewedAt: now,
+        appliedAt: now,
+        reviewNote:
+          body.reviewNote ||
+          `Updated company to ${newCompanyName}${markedFormerCount > 0 ? ` and marked Former on ${markedFormerCount} Gold List account(s)` : ""}.`,
+        applyError: null,
+      });
+
+      await recordAuditEvent({
+        actorType: "human",
+        actorUserId: founder.userId,
+        action: "person_company_move_applied",
+        entityType: "change_proposal",
+        entityId: applied.id,
+        previousValue: { companyName: oldCompanyName },
+        newValue: {
+          companyName: newCompanyName,
+          markedFormerCount,
+          signalsLogged,
+        },
+        outcome: "succeeded",
+      });
+
+      return Response.json({
+        proposal: applied,
+        outcome: "applied",
+        trackerEffect: {
+          movedToCompany: newCompanyName,
+          markedFormerCount,
+          signalsLogged,
+        },
+      });
+    }
+
+    if (body.decision === "add_gold_list_contact") {
+      const existing = await store.getById(id);
+      if (!existing) {
+        return Response.json({ error: "Proposal not found" }, { status: 404 });
+      }
+      if (
+        existing.status !== "pending_review" &&
+        existing.status !== "conflict" &&
+        existing.status !== "approved"
+      ) {
+        return Response.json(
+          { error: `Cannot add contact from status '${existing.status}'` },
+          { status: 409 },
+        );
+      }
+
+      const changes = existing.proposedChangesJson ?? {};
+      const goldAccountId =
+        typeof changes._goldAccountId === "string" &&
+        UUID_REGEX.test(changes._goldAccountId)
+          ? changes._goldAccountId
+          : UUID_REGEX.test(existing.entityId)
+            ? existing.entityId
+            : "";
+      const companyLinkId =
+        typeof changes._companyLinkId === "string" &&
+        UUID_REGEX.test(changes._companyLinkId)
+          ? changes._companyLinkId
+          : null;
+      const folkPersonId =
+        typeof changes._folkPersonId === "string"
+          ? changes._folkPersonId.trim()
+          : existing.folkRecordId?.trim() ?? "";
+      const fullName =
+        typeof changes.fullName === "string" && changes.fullName.trim()
+          ? changes.fullName.trim()
+          : "";
+      const companyName =
+        typeof changes._companyName === "string"
+          ? changes._companyName.trim()
+          : "Gold Account";
+
+      if (
+        changes._operation !== "new_gold_list_contact" ||
+        !goldAccountId ||
+        !folkPersonId ||
+        !fullName
+      ) {
+        return Response.json(
+          { error: "Proposal is not a valid Gold List contact discovery." },
+          { status: 400 },
+        );
+      }
+
+      const db = getDb();
+      const [goldAccount] = await db
+        .select()
+        .from(schema.goldAccounts)
+        .where(eq(schema.goldAccounts.id, goldAccountId))
+        .limit(1);
+
+      if (!goldAccount) {
+        return Response.json(
+          { error: "Target Gold List account no longer exists." },
+          { status: 404 },
+        );
+      }
+
+      const resolvedCompanyLinkId = companyLinkId ?? goldAccount.folkCompanyLinkId;
+      const email =
+        typeof changes.email === "string" ? changes.email.trim() || null : null;
+      const jobTitle =
+        typeof changes.jobTitle === "string"
+          ? changes.jobTitle.trim() || null
+          : null;
+      const linkedinUrl =
+        typeof changes.linkedinUrl === "string"
+          ? changes.linkedinUrl.trim() || null
+          : null;
+      const rawRole =
+        body.roleCategory ??
+        (typeof changes.roleCategory === "string"
+          ? changes.roleCategory
+          : typeof changes._inferredRoleCategory === "string"
+            ? changes._inferredRoleCategory
+            : "other");
+      const validRoles = new Set([
+        "cmo",
+        "vp_marketing",
+        "marketing_director",
+        "marketing_ops",
+        "other",
+      ]);
+      const roleCategory = (
+        validRoles.has(rawRole) ? rawRole : "other"
+      ) as "cmo" | "vp_marketing" | "marketing_director" | "marketing_ops" | "other";
+
+      const now = new Date();
+      const [personLink] = await db
+        .insert(schema.folkPeopleLink)
+        .values({
+          folkPersonId,
+          folkCompanyLinkId: resolvedCompanyLinkId,
+          fullName,
+          email,
+          jobTitle,
+          linkedinUrl,
+          lastSyncedAt: now,
+          syncStatus: "linked",
+        })
+        .onConflictDoUpdate({
+          target: schema.folkPeopleLink.folkPersonId,
+          set: {
+            folkCompanyLinkId: resolvedCompanyLinkId,
+            fullName,
+            ...(email !== null ? { email } : {}),
+            ...(jobTitle !== null ? { jobTitle } : {}),
+            ...(linkedinUrl !== null ? { linkedinUrl } : {}),
+            lastSyncedAt: now,
+            syncStatus: "linked",
+            syncError: null,
+            updatedAt: now,
+          },
+        })
+        .returning();
+
+      const [existingGoldContact] = await db
+        .select()
+        .from(schema.goldAccountContacts)
+        .where(
+          and(
+            eq(schema.goldAccountContacts.goldAccountId, goldAccount.id),
+            eq(schema.goldAccountContacts.folkPersonLinkId, personLink.id),
+          ),
+        )
+        .limit(1);
+
+      const isPrimary =
+        body.isPrimaryDecisionMaker ??
+        (existingGoldContact
+          ? existingGoldContact.isPrimaryDecisionMaker
+          : roleCategory === "cmo");
+
+      if (existingGoldContact) {
+        await db
+          .update(schema.goldAccountContacts)
+          .set({
+            roleCategory,
+            isPrimaryDecisionMaker: isPrimary,
+            coverageStatus: "mapped",
+            updatedAt: now,
+          })
+          .where(eq(schema.goldAccountContacts.id, existingGoldContact.id));
+      } else {
+        await db.insert(schema.goldAccountContacts).values({
+          goldAccountId: goldAccount.id,
+          folkPersonLinkId: personLink.id,
+          roleCategory,
+          isPrimaryDecisionMaker: isPrimary,
+          coverageStatus: "mapped",
+        });
+      }
+
+      let signalLogged = false;
+      if (body.logBuyingSignal) {
+        const roleLabels: Record<string, string> = {
+          cmo: "CMO",
+          vp_marketing: "VP Marketing",
+          marketing_director: "Marketing Director",
+          marketing_ops: "Marketing Ops",
+          other: "Marketing Contact",
+        };
+        await db.insert(schema.buyingSignals).values({
+          goldAccountId: goldAccount.id,
+          signalType: "leadership_change",
+          title: `New ${roleLabels[roleCategory] ?? "Leader"} at ${companyName}: ${fullName}`,
+          details: `${jobTitle ? `${jobTitle} · ` : ""}Added from Folk CRM via Review Queue.`,
+          factType: "verified",
+          signalDate: now,
+          observedAt: now,
+          recordedByUserId: founder.userId,
+        });
+        signalLogged = true;
+      }
+
+      const applied = await store.update(existing.id, {
+        status: "applied",
+        reviewedByUserId: founder.userId,
+        reviewedAt: now,
+        appliedAt: now,
+        reviewNote:
+          body.reviewNote ||
+          `Added ${fullName} to ${companyName} Gold List (${roleCategory}).`,
+        applyError: null,
+      });
+
+      await recordAuditEvent({
+        actorType: "human",
+        actorUserId: founder.userId,
+        action: "gold_list_contact_added_from_folk",
+        entityType: "gold_account",
+        entityId: goldAccount.id,
+        newValue: {
+          personLinkId: personLink.id,
+          folkPersonId,
+          fullName,
+          roleCategory,
+          signalLogged,
+        },
+        outcome: "succeeded",
+      });
+
+      return Response.json({
+        proposal: applied,
+        outcome: "applied",
+        trackerEffect: {
+          goldAccountId: goldAccount.id,
+          companyName,
+          fullName,
+          roleCategory,
+          signalLogged,
+        },
+      });
+    }
+
+
     if (body.decision === "fix_in_folk") {
       const existing = await store.getById(id);
       if (!existing) {
@@ -473,6 +908,7 @@ export async function POST(
       return Response.json({ proposal: applied, outcome: "applied" });
     }
 
+
     if (body.decision === "unlink_broken_folk_link") {
       const existing = await store.getById(id);
       if (!existing) {
@@ -546,6 +982,7 @@ export async function POST(
 
       return Response.json({ proposal: applied, outcome: "applied" });
     }
+
 
     if (body.decision === "relink_broken_folk_link") {
       const existing = await store.getById(id);
@@ -1175,6 +1612,7 @@ export async function POST(
 
       return Response.json({ proposal: applied, outcome: "applied" });
     }
+
 
     if (body.decision === "resolve_conflict_apply") {
       const folkClient = createFolkClientFromEnv();

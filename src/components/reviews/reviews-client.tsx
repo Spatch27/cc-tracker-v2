@@ -168,6 +168,16 @@ const FIELD_LABELS: Record<string, string> = {
   marketingTeamSize: "Marketing Team Size",
   fitNotes: "Fit Notes",
   legacySetupNotes: "Legacy Setup Notes",
+  companyName: "Company",
+  roleCategory: "Gold List Role",
+};
+
+const GOLD_ROLE_LABELS: Record<string, string> = {
+  cmo: "CMO",
+  vp_marketing: "VP Marketing",
+  marketing_director: "Marketing Director",
+  marketing_ops: "Marketing Ops",
+  other: "Other",
 };
 
 const RESPONSE_STATUS_LABELS: Record<string, string> = {
@@ -198,6 +208,9 @@ function formatFriendlyValue(field: string, val: unknown): string {
   }
   if (field === "chaseStatus" && typeof val === "string") {
     return CHASE_STATUS_LABELS[val] ?? val;
+  }
+  if (field === "roleCategory" && typeof val === "string") {
+    return GOLD_ROLE_LABELS[val] ?? val;
   }
   if (field.endsWith("AmountPence") && typeof val === "number") {
     return `£${(val / 100).toFixed(2)}`;
@@ -243,13 +256,29 @@ function isBreakfastStatusChangeProposal(p: SerializedProposal): boolean {
   );
 }
 
+function isCompanyMoveProposal(p: SerializedProposal): boolean {
+  return (
+    p.targetSystem === "tracker" &&
+    p.proposedChangesJson._operation === "person_company_move"
+  );
+}
+
+function isNewGoldListContactProposal(p: SerializedProposal): boolean {
+  return (
+    p.targetSystem === "tracker" &&
+    p.proposedChangesJson._operation === "new_gold_list_contact"
+  );
+}
+
 function isFolkDriftProposal(p: SerializedProposal): boolean {
   return (
     p.status === "conflict" &&
     p.targetSystem === "tracker" &&
     !isBreakfastStatusChangeProposal(p) &&
     !isBrokenFolkLinkProposal(p) &&
-    !isDataIssueProposal(p)
+    !isDataIssueProposal(p) &&
+    !isCompanyMoveProposal(p) &&
+    !isNewGoldListContactProposal(p)
   );
 }
 
@@ -261,6 +290,18 @@ function getProposalCategoryMeta(p: SerializedProposal): {
     return {
       label: "Broken Folk Link",
       className: "border-danger/40 bg-danger/10 text-danger",
+    };
+  }
+  if (isCompanyMoveProposal(p)) {
+    return {
+      label: "Company Move",
+      className: "border-warning/40 bg-warning/10 text-warning",
+    };
+  }
+  if (isNewGoldListContactProposal(p)) {
+    return {
+      label: "New Gold List Contact",
+      className: "border-accent/40 bg-accent/10 text-accent",
     };
   }
   if (isDataIssueProposal(p)) {
@@ -444,6 +485,10 @@ export function ReviewsClient({
   const [showRawJsonEditor, setShowRawJsonEditor] = useState(false);
 
   const [reviewNotes, setReviewNotes] = useState<Record<string, string>>({});
+  const [goldRoleById, setGoldRoleById] = useState<Record<string, string>>({});
+  const [logSignalById, setLogSignalById] = useState<Record<string, boolean>>(
+    {},
+  );
 
   // Pick existing / replacement Folk record state
   const [linkingProposalId, setLinkingProposalId] = useState<string | null>(null);
@@ -534,6 +579,16 @@ export function ReviewsClient({
         `Folk check finished (${data.summary.status}): ${data.summary.recordsChecked} linked record(s) checked`,
         `${data.summary.conflictsCreated} new conflict(s) flagged`,
       ];
+      if ((data.summary.companyMovesCreated ?? 0) > 0) {
+        noticeParts.push(
+          `${data.summary.companyMovesCreated} company move(s)`,
+        );
+      }
+      if ((data.summary.newGoldContactsCreated ?? 0) > 0) {
+        noticeParts.push(
+          `${data.summary.newGoldContactsCreated} new Gold List contact(s)`,
+        );
+      }
       if ((data.summary.autoFilledRecords ?? 0) > 0) {
         noticeParts.push(
           `${data.summary.autoFilledRecords} record(s) auto-filled from Folk`,
@@ -606,12 +661,16 @@ export function ReviewsClient({
       | "accept_live_folk_to_tracker"
       | "fix_in_folk"
       | "mark_resolved"
-      | "unlink_broken_folk_link",
+      | "unlink_broken_folk_link"
+      | "apply_company_move"
+      | "add_gold_list_contact",
     extra?: {
       resolvedChangesJson?: Record<string, unknown>;
       refreshedBaseSnapshotJson?: Record<string, unknown>;
       allowDuplicateCreate?: boolean;
       folkPatch?: Record<string, unknown>;
+      logBuyingSignal?: boolean;
+      roleCategory?: string;
     },
   ): Promise<boolean> {
     setError(null);
@@ -660,6 +719,24 @@ export function ReviewsClient({
         setNotice("Marked data issue as resolved.");
       } else if (decision === "unlink_broken_folk_link") {
         setNotice("Broken Folk link ignored and marked unlinked.");
+      } else if (decision === "apply_company_move") {
+        const eff = data.trackerEffect as
+          | {
+              movedToCompany?: string;
+              markedFormerCount?: number;
+              signalsLogged?: number;
+            }
+          | undefined;
+        setNotice(
+          `Updated company to ${eff?.movedToCompany ?? "new company"}${eff?.markedFormerCount ? `, marked Former on ${eff.markedFormerCount} Gold List account(s)` : ""}${eff?.signalsLogged ? `, logged ${eff.signalsLogged} Leadership Change signal(s)` : ""}.`,
+        );
+      } else if (decision === "add_gold_list_contact") {
+        const eff = data.trackerEffect as
+          | { fullName?: string; companyName?: string; signalLogged?: boolean }
+          | undefined;
+        setNotice(
+          `Added ${eff?.fullName ?? "contact"} to ${eff?.companyName ?? "Gold List"}${eff?.signalLogged ? " and logged a Leadership Change signal" : ""}.`,
+        );
       } else if (decision === "accept_live_folk_to_tracker") {
         setNotice("Updated Tracker with live Folk values.");
       } else if (decision === "reject") {
@@ -1395,7 +1472,25 @@ export function ReviewsClient({
             const isBrokenLink = isBrokenFolkLinkProposal(p);
             const isCreatePerson = isCreatePersonProposal(p);
             const isBreakfastStatusChange = isBreakfastStatusChangeProposal(p);
+            const isCompanyMove = isCompanyMoveProposal(p);
+            const isNewGoldContact = isNewGoldListContactProposal(p);
             const isFolkDrift = isFolkDriftProposal(p);
+            const affectedGoldAccounts = Array.isArray(
+              p.proposedChangesJson._affectedGoldAccounts,
+            )
+              ? (p.proposedChangesJson._affectedGoldAccounts as Array<{
+                  goldAccountId: string;
+                  companyName: string;
+                }>)
+              : [];
+            const selectedGoldRole =
+              goldRoleById[p.id] ??
+              (typeof p.proposedChangesJson.roleCategory === "string"
+                ? p.proposedChangesJson.roleCategory
+                : typeof p.proposedChangesJson._inferredRoleCategory === "string"
+                  ? p.proposedChangesJson._inferredRoleCategory
+                  : "other");
+            const logSignalChecked = logSignalById[p.id] ?? true;
             const categoryMeta = getProposalCategoryMeta(p);
             const historyMeta = getHistoryStatusMeta(p.status);
             const context = contextById[p.id];
@@ -1888,71 +1983,202 @@ export function ReviewsClient({
                       ))}
                     </div>
                   </div>
-                ) : (
-                  <div className="overflow-x-auto rounded-lg border border-border">
-                    <table className="w-full text-left text-xs">
-                      <thead className="bg-surface-elevated text-muted border-b border-border">
-                        <tr>
-                          <th className="px-3 py-2 font-medium">Field</th>
-                          <th className="px-3 py-2 font-medium">
-                            {isFolkDrift
-                              ? "In Tracker"
-                              : isBreakfastStatusChange
-                                ? "Current Status"
-                                : "Before"}
-                          </th>
-                          <th className="px-3 py-2 font-medium">
-                            {isFolkDrift ? "In Folk (Live)" : "Proposed"}
-                          </th>
-                          {recheck?.liveRecord && (
-                            <th className="px-3 py-2 font-medium text-accent">
-                              Live Folk Now
-                            </th>
+                ) : isNewGoldContact ? (
+                  <div className="rounded-lg border border-border bg-surface-elevated p-3.5 text-xs space-y-3">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1.5 text-muted">
+                      <div>
+                        Name:{" "}
+                        <span className="text-foreground font-medium">
+                          {formatFriendlyValue(
+                            "fullName",
+                            p.proposedChangesJson.fullName,
                           )}
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-border">
-                        {displayFields.map((field) => {
-                          const liveConflict = recheck?.conflicts.find(
-                            (c) => c.field === field,
-                          );
-                          return (
-                            <tr key={field}>
-                              <td className="px-3 py-2 font-medium text-foreground">
-                                {formatFieldLabel(field)}
-                              </td>
-                              <td className="px-3 py-2 text-muted break-all">
-                                {formatFriendlyValue(
-                                  field,
-                                  p.baseSnapshotJson?.[field],
-                                )}
-                              </td>
-                              <td className="px-3 py-2 text-foreground font-medium break-all">
-                                {formatFriendlyValue(
-                                  field,
-                                  p.proposedChangesJson?.[field],
-                                )}
-                              </td>
-                              {recheck?.liveRecord && (
-                                <td
-                                  className={`px-3 py-2 break-all ${
-                                    liveConflict
-                                      ? "text-danger font-medium"
-                                      : "text-success"
-                                  }`}
-                                >
+                        </span>
+                      </div>
+                      <div>
+                        Company:{" "}
+                        <span className="text-foreground font-medium">
+                          {formatFriendlyValue(
+                            "companyName",
+                            p.proposedChangesJson._companyName,
+                          )}
+                        </span>
+                      </div>
+                      <div>
+                        Job Title:{" "}
+                        <span className="text-foreground">
+                          {formatFriendlyValue(
+                            "jobTitle",
+                            p.proposedChangesJson.jobTitle,
+                          )}
+                        </span>
+                      </div>
+                      <div>
+                        Email:{" "}
+                        <span className="text-foreground">
+                          {formatFriendlyValue(
+                            "email",
+                            p.proposedChangesJson.email,
+                          )}
+                        </span>
+                      </div>
+                      {typeof p.proposedChangesJson.linkedinUrl === "string" &&
+                        p.proposedChangesJson.linkedinUrl && (
+                          <div className="sm:col-span-2 break-all">
+                            LinkedIn:{" "}
+                            <a
+                              href={p.proposedChangesJson.linkedinUrl}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="text-accent hover:underline"
+                            >
+                              {p.proposedChangesJson.linkedinUrl}
+                            </a>
+                          </div>
+                        )}
+                    </div>
+
+                    {canAct && (
+                      <div className="flex flex-wrap items-center gap-4 pt-2 border-t border-border">
+                        <label className="inline-flex items-center gap-2 text-muted">
+                          <span>Gold List Role:</span>
+                          <select
+                            value={selectedGoldRole}
+                            onChange={(e) =>
+                              setGoldRoleById((prev) => ({
+                                ...prev,
+                                [p.id]: e.target.value,
+                              }))
+                            }
+                            className="rounded-lg border border-border bg-surface px-2.5 py-1 text-xs text-foreground"
+                          >
+                            {Object.entries(GOLD_ROLE_LABELS).map(
+                              ([val, lbl]) => (
+                                <option key={val} value={val}>
+                                  {lbl}
+                                </option>
+                              ),
+                            )}
+                          </select>
+                        </label>
+                        <label className="inline-flex items-center gap-2 text-foreground cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={logSignalChecked}
+                            onChange={(e) =>
+                              setLogSignalById((prev) => ({
+                                ...prev,
+                                [p.id]: e.target.checked,
+                              }))
+                            }
+                            className="rounded border-border"
+                          />
+                          <span>Log Leadership Change buying signal</span>
+                        </label>
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <>
+                    <div className="overflow-x-auto rounded-lg border border-border">
+                      <table className="w-full text-left text-xs">
+                        <thead className="bg-surface-elevated text-muted border-b border-border">
+                          <tr>
+                            <th className="px-3 py-2 font-medium">Field</th>
+                            <th className="px-3 py-2 font-medium">
+                              {isFolkDrift || isCompanyMove
+                                ? "In Tracker"
+                                : isBreakfastStatusChange
+                                  ? "Current Status"
+                                  : "Before"}
+                            </th>
+                            <th className="px-3 py-2 font-medium">
+                              {isFolkDrift || isCompanyMove
+                                ? "In Folk (Live)"
+                                : "Proposed"}
+                            </th>
+                            {recheck?.liveRecord && (
+                              <th className="px-3 py-2 font-medium text-accent">
+                                Live Folk Now
+                              </th>
+                            )}
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-border">
+                          {displayFields.map((field) => {
+                            const liveConflict = recheck?.conflicts.find(
+                              (c) => c.field === field,
+                            );
+                            return (
+                              <tr key={field}>
+                                <td className="px-3 py-2 font-medium text-foreground">
+                                  {formatFieldLabel(field)}
+                                </td>
+                                <td className="px-3 py-2 text-muted break-all">
                                   {formatFriendlyValue(
                                     field,
-                                    recheck.liveRecord[field],
+                                    p.baseSnapshotJson?.[field],
                                   )}
                                 </td>
-                              )}
-                            </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
-                  </div>
+                                <td className="px-3 py-2 text-foreground font-medium break-all">
+                                  {formatFriendlyValue(
+                                    field,
+                                    p.proposedChangesJson?.[field],
+                                  )}
+                                </td>
+                                {recheck?.liveRecord && (
+                                  <td
+                                    className={`px-3 py-2 break-all ${
+                                      liveConflict
+                                        ? "text-danger font-medium"
+                                        : "text-success"
+                                    }`}
+                                  >
+                                    {formatFriendlyValue(
+                                      field,
+                                      recheck.liveRecord[field],
+                                    )}
+                                  </td>
+                                )}
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+
+                    {isCompanyMove && affectedGoldAccounts.length > 0 && canAct && (
+                      <div className="rounded-lg border border-warning/30 bg-warning/5 px-3.5 py-2.5 text-xs space-y-2">
+                        <p className="text-foreground">
+                          Applying this move will mark them{" "}
+                          <strong>Former</strong> on{" "}
+                          <span className="font-semibold">
+                            {affectedGoldAccounts
+                              .map((ga) => ga.companyName)
+                              .join(", ")}
+                          </span>
+                          .
+                        </p>
+                        <label className="inline-flex items-center gap-2 text-foreground cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={logSignalChecked}
+                            onChange={(e) =>
+                              setLogSignalById((prev) => ({
+                                ...prev,
+                                [p.id]: e.target.checked,
+                              }))
+                            }
+                            className="rounded border-border"
+                          />
+                          <span>
+                            Log Leadership Change buying signal on Gold List
+                            account
+                          </span>
+                        </label>
+                      </div>
+                    )}
+                  </>
                 )}
 
                 {recheck?.note && (
@@ -2115,7 +2341,10 @@ export function ReviewsClient({
                             </button>
                           )}
 
-                          {!isEditing && !isFolkDrift && (
+                          {!isEditing &&
+                            !isFolkDrift &&
+                            !isCompanyMove &&
+                            !isNewGoldContact && (
                             <button
                               type="button"
                               onClick={() => startEdit(p, "proposal")}
@@ -2173,7 +2402,36 @@ export function ReviewsClient({
 
                           {p.status === "conflict" &&
                             p.targetSystem === "tracker" &&
-                            (isBreakfastStatusChange ? (
+                            (isCompanyMove ? (
+                              <button
+                                type="button"
+                                disabled={busyId === p.id}
+                                onClick={() =>
+                                  handleDecision(p, "apply_company_move", {
+                                    logBuyingSignal: logSignalChecked,
+                                  })
+                                }
+                                className="inline-flex items-center gap-1 rounded-lg bg-accent px-3 py-1.5 text-xs font-semibold text-accent-foreground hover:opacity-90"
+                              >
+                                {affectedGoldAccounts.length > 0
+                                  ? "Apply Move & Mark Former"
+                                  : "Update Company"}
+                              </button>
+                            ) : isNewGoldContact ? (
+                              <button
+                                type="button"
+                                disabled={busyId === p.id}
+                                onClick={() =>
+                                  handleDecision(p, "add_gold_list_contact", {
+                                    roleCategory: selectedGoldRole,
+                                    logBuyingSignal: logSignalChecked,
+                                  })
+                                }
+                                className="inline-flex items-center gap-1 rounded-lg bg-accent px-3 py-1.5 text-xs font-semibold text-accent-foreground hover:opacity-90"
+                              >
+                                Add to Gold List
+                              </button>
+                            ) : isBreakfastStatusChange ? (
                               <button
                                 type="button"
                                 disabled={busyId === p.id}
@@ -2209,7 +2467,11 @@ export function ReviewsClient({
                             {p.status === "conflict" && p.targetSystem === "tracker"
                               ? isBreakfastStatusChange
                                 ? "Keep Current Status"
-                                : "Keep Tracker Value"
+                                : isNewGoldContact
+                                  ? "Dismiss"
+                                  : isCompanyMove
+                                    ? "Keep Current"
+                                    : "Keep Tracker Value"
                               : "Reject"}
                           </button>
                         </>

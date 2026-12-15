@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import { FolkApiError } from "@/lib/folk/client";
 import {
+  inferMarketingRoleCategory,
   isAuthorizedCronRequest,
   isBlankOnlyDriftConflict,
   runFolkReconciliation,
@@ -50,12 +51,13 @@ function createInMemoryProposalStore(): {
 function makeFakeFolkClient(overrides: {
   getPerson?: FolkClientInterface["getPerson"];
   getCompany?: FolkClientInterface["getCompany"];
+  listPeople?: FolkClientInterface["listPeople"];
 }): FolkClientInterface {
   return {
     listUsers: vi.fn(),
     listGroups: vi.fn(),
     listGroupCustomFields: vi.fn(),
-    listPeople: vi.fn(),
+    listPeople: overrides.listPeople ?? vi.fn(),
     getPerson: overrides.getPerson ?? vi.fn(),
     listCompanies: vi.fn(),
     getCompany: overrides.getCompany ?? vi.fn(),
@@ -617,5 +619,253 @@ describe("Folk reconciliation engine (Phase 4)", () => {
         proposedChangesJson: { _operation: "broken_folk_link", folkRecordId: "per_1" },
       }),
     ).toBe(false);
+  });
+
+  it("infers marketing leadership roles and skips non-marketing titles", () => {
+    expect(inferMarketingRoleCategory("CMO")).toBe("cmo");
+    expect(inferMarketingRoleCategory("Chief Marketing Officer")).toBe("cmo");
+    expect(inferMarketingRoleCategory("VP of Brand & Growth")).toBe(
+      "vp_marketing",
+    );
+    expect(inferMarketingRoleCategory("Marketing Director")).toBe(
+      "marketing_director",
+    );
+    expect(inferMarketingRoleCategory("Head of Brand")).toBe(
+      "marketing_director",
+    );
+    expect(inferMarketingRoleCategory("Head of Marketing Operations")).toBe(
+      "marketing_ops",
+    );
+    expect(inferMarketingRoleCategory("Finance Controller")).toBeNull();
+    expect(inferMarketingRoleCategory(null)).toBeNull();
+  });
+
+  it("flags a deduplicated Company Move conflict when a tracked Gold List contact moves company in Folk", async () => {
+    const { store, rows } = createInMemoryProposalStore();
+    const folkClient = makeFakeFolkClient({
+      getPerson: vi.fn(async () => ({
+        id: "per_steven",
+        fullName: "Steven Taylor",
+        emails: ["steven.taylor@newcastleunited.com"],
+        phones: [],
+        jobTitle: "Chief Commercial Officer",
+        urls: [],
+        companies: [{ id: "cmp_nufc", name: "Newcastle United" }],
+        groups: [],
+      })),
+    });
+
+    const deps = {
+      peopleLinks: [
+        {
+          id: "link_steven",
+          folkPersonId: "per_steven",
+          fullName: "Steven Taylor",
+          email: "steven.taylor@mcarthurglen.com",
+          jobTitle: "CMO",
+          linkedinUrl: null,
+          companyLinkId: "link_cmp_mg",
+          folkCompanyId: "cmp_mg",
+          companyName: "McArthurGlen",
+          mappedGoldAccounts: [
+            {
+              goldAccountId: "ga_mg",
+              goldAccountContactId: "gac_steven",
+              folkCompanyId: "cmp_mg",
+              companyName: "McArthurGlen",
+              roleCategory: "cmo",
+              isPrimaryDecisionMaker: true,
+            },
+          ],
+        },
+      ],
+      companyLinks: [],
+      folkClient,
+      proposalStore: store,
+    };
+
+    const first = await runFolkReconciliation(deps);
+    expect(first.status).toBe("succeeded");
+    expect(first.companyMovesCreated).toBe(1);
+    expect(first.conflictsCreated).toBe(1);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      status: "conflict",
+      targetSystem: "tracker",
+      entityType: "person",
+      entityId: "link_steven",
+      folkRecordId: "per_steven",
+      summary: "Company move: Steven Taylor (McArthurGlen → Newcastle United)",
+      baseSnapshotJson: {
+        companyName: "McArthurGlen",
+        email: "steven.taylor@mcarthurglen.com",
+        jobTitle: "CMO",
+      },
+      proposedChangesJson: {
+        _operation: "person_company_move",
+        _previousCompanyName: "McArthurGlen",
+        _newFolkCompanyId: "cmp_nufc",
+        _newCompanyName: "Newcastle United",
+        companyName: "Newcastle United",
+        email: "steven.taylor@newcastleunited.com",
+        jobTitle: "Chief Commercial Officer",
+      },
+    });
+    expect(folkClient.updatePerson).not.toHaveBeenCalled();
+
+    const second = await runFolkReconciliation(deps);
+    expect(second.companyMovesCreated).toBe(0);
+    expect(second.conflictsAlreadyOpen).toBe(1);
+    expect(rows).toHaveLength(1);
+  });
+
+  it("does not flag a Company Move when live Folk still lists the cached/Gold List company", async () => {
+    const { store, rows } = createInMemoryProposalStore();
+    const folkClient = makeFakeFolkClient({
+      getPerson: vi.fn(async () => ({
+        id: "per_advisor",
+        fullName: "Jane Advisor",
+        emails: ["jane@mcarthurglen.com"],
+        phones: [],
+        jobTitle: "CMO",
+        urls: [],
+        companies: [
+          { id: "cmp_board", name: "Advisory Board" },
+          { id: "cmp_mg", name: "McArthurGlen" },
+        ],
+        groups: [],
+      })),
+    });
+
+    const summary = await runFolkReconciliation({
+      peopleLinks: [
+        {
+          id: "link_advisor",
+          folkPersonId: "per_advisor",
+          fullName: "Jane Advisor",
+          email: "jane@mcarthurglen.com",
+          jobTitle: "CMO",
+          linkedinUrl: null,
+          companyLinkId: "link_cmp_mg",
+          folkCompanyId: "cmp_mg",
+          companyName: "McArthurGlen",
+          mappedGoldAccounts: [
+            {
+              goldAccountId: "ga_mg",
+              goldAccountContactId: "gac_advisor",
+              folkCompanyId: "cmp_mg",
+              companyName: "McArthurGlen",
+              roleCategory: "cmo",
+              isPrimaryDecisionMaker: true,
+            },
+          ],
+        },
+      ],
+      companyLinks: [],
+      folkClient,
+      proposalStore: store,
+    });
+
+    expect(summary.companyMovesCreated).toBe(0);
+    expect(summary.conflictsCreated).toBe(0);
+    expect(rows).toHaveLength(0);
+  });
+
+  it("discovers new unmapped marketing leaders in Folk for active Gold List companies and deduplicates", async () => {
+    const { store, rows } = createInMemoryProposalStore();
+    const folkClient = makeFakeFolkClient({
+      listPeople: vi.fn(async () => ({
+        items: [
+          {
+            id: "per_steven_former",
+            fullName: "Steven Taylor",
+            emails: ["steven@mcarthurglen.com"],
+            phones: [],
+            jobTitle: "CMO",
+            urls: [],
+            companies: [{ id: "cmp_mg", name: "McArthurGlen" }],
+            groups: [],
+          },
+          {
+            id: "per_alex",
+            fullName: "Alex Robertson",
+            emails: ["alex.robertson@mcarthurglen.com"],
+            phones: [],
+            jobTitle: "Chief Marketing Officer",
+            urls: ["https://www.linkedin.com/in/alex-robertson"],
+            companies: [{ id: "cmp_mg", name: "McArthurGlen" }],
+            groups: [],
+          },
+          {
+            id: "per_finance",
+            fullName: "Pat Finance",
+            emails: ["pat@mcarthurglen.com"],
+            phones: [],
+            jobTitle: "Finance Controller",
+            urls: [],
+            companies: [{ id: "cmp_mg", name: "McArthurGlen" }],
+            groups: [],
+          },
+          {
+            id: "per_unrelated",
+            fullName: "Wrong Company Person",
+            emails: ["x@other.com"],
+            phones: [],
+            jobTitle: "CMO",
+            urls: [],
+            companies: [{ id: "cmp_other", name: "Other Co" }],
+            groups: [],
+          },
+        ],
+        rawEnvelopeKeys: ["items"],
+      })),
+    });
+
+    const deps = {
+      peopleLinks: [],
+      companyLinks: [],
+      goldAccounts: [
+        {
+          goldAccountId: "ga_mg",
+          companyLinkId: "link_cmp_mg",
+          folkCompanyId: "cmp_mg",
+          companyName: "McArthurGlen",
+          mappedFolkPersonIds: ["per_existing_vp"],
+          allKnownGoldFolkPersonIds: ["per_existing_vp", "per_steven_former"],
+        },
+      ],
+      folkClient,
+      proposalStore: store,
+    };
+
+    const first = await runFolkReconciliation(deps);
+    expect(first.status).toBe("succeeded");
+    expect(first.newGoldContactsCreated).toBe(1);
+    expect(first.conflictsCreated).toBe(1);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      status: "conflict",
+      targetSystem: "tracker",
+      entityType: "gold_account",
+      entityId: "ga_mg",
+      folkRecordId: "per_alex",
+      summary:
+        "New Gold List contact in Folk: Alex Robertson (Chief Marketing Officer) at McArthurGlen",
+      proposedChangesJson: {
+        _operation: "new_gold_list_contact",
+        _goldAccountId: "ga_mg",
+        _folkPersonId: "per_alex",
+        _inferredRoleCategory: "cmo",
+        fullName: "Alex Robertson",
+        jobTitle: "Chief Marketing Officer",
+        email: "alex.robertson@mcarthurglen.com",
+        roleCategory: "cmo",
+      },
+    });
+
+    const second = await runFolkReconciliation(deps);
+    expect(second.newGoldContactsCreated).toBe(0);
+    expect(second.conflictsAlreadyOpen).toBe(1);
+    expect(rows).toHaveLength(1);
   });
 });

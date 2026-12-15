@@ -4,8 +4,10 @@ import { errorResponse } from "@/lib/api-auth";
 import { requireFounderSession } from "@/lib/auth";
 import { createFolkClientFromEnv } from "@/lib/folk/client";
 import {
+  type ActiveGoldAccountSnapshot,
   isAuthorizedCronRequest,
   isBlankOnlyDriftConflict,
+  type MappedGoldAccountRef,
   runFolkReconciliation,
 } from "@/lib/folk/reconcile";
 import { recordAuditEvent } from "@/lib/governance/audit";
@@ -68,21 +70,28 @@ export async function POST(request: Request) {
       })
       .returning();
 
-    const [peopleLinks, companyLinks] = await Promise.all([
-      db
-        .select()
-        .from(schema.folkPeopleLink)
-        .where(ne(schema.folkPeopleLink.syncStatus, "unlinked")),
-      db
-        .select()
-        .from(schema.folkCompaniesLink)
-        .where(ne(schema.folkCompaniesLink.syncStatus, "unlinked")),
-    ]);
+    const [peopleLinks, companyLinks, goldAccountsRows, goldContactsRows] =
+      await Promise.all([
+        db
+          .select()
+          .from(schema.folkPeopleLink)
+          .where(ne(schema.folkPeopleLink.syncStatus, "unlinked")),
+        db
+          .select()
+          .from(schema.folkCompaniesLink)
+          .where(ne(schema.folkCompaniesLink.syncStatus, "unlinked")),
+        db
+          .select()
+          .from(schema.goldAccounts)
+          .where(eq(schema.goldAccounts.status, "active")),
+        db.select().from(schema.goldAccountContacts),
+      ]);
 
     const personById = new Map(
       peopleLinks.map((p) => [
         p.id,
         {
+          folkPersonId: p.folkPersonId,
           fullName: p.fullName,
           email: p.email,
           jobTitle: p.jobTitle,
@@ -94,27 +103,96 @@ export async function POST(request: Request) {
       companyLinks.map((c) => [
         c.id,
         {
+          folkCompanyId: c.folkCompanyId,
           name: c.name,
           domain: c.domain,
         },
       ]),
     );
+    const activeGoldById = new Map(
+      goldAccountsRows.map((ga) => [ga.id, ga]),
+    );
+
+    const mappedGoldByPersonId = new Map<string, MappedGoldAccountRef[]>();
+    const contactsByGoldId = new Map<
+      string,
+      Array<(typeof goldContactsRows)[number]>
+    >();
+
+    for (const gc of goldContactsRows) {
+      const ga = activeGoldById.get(gc.goldAccountId);
+      if (!ga) continue;
+      const list = contactsByGoldId.get(ga.id) ?? [];
+      list.push(gc);
+      contactsByGoldId.set(ga.id, list);
+
+      if (gc.coverageStatus !== "mapped" || !gc.folkPersonLinkId) continue;
+      const comp = companyById.get(ga.folkCompanyLinkId);
+      if (!comp) continue;
+
+      const personRefs = mappedGoldByPersonId.get(gc.folkPersonLinkId) ?? [];
+      personRefs.push({
+        goldAccountId: ga.id,
+        goldAccountContactId: gc.id,
+        folkCompanyId: comp.folkCompanyId,
+        companyName: comp.name,
+        roleCategory: gc.roleCategory,
+        isPrimaryDecisionMaker: gc.isPrimaryDecisionMaker,
+      });
+      mappedGoldByPersonId.set(gc.folkPersonLinkId, personRefs);
+    }
+
+    const activeGoldAccounts: ActiveGoldAccountSnapshot[] = [];
+    for (const ga of goldAccountsRows) {
+      const comp = companyById.get(ga.folkCompanyLinkId);
+      if (!comp) continue;
+      const contacts = contactsByGoldId.get(ga.id) ?? [];
+      const mappedFolkPersonIds: string[] = [];
+      const allKnownGoldFolkPersonIds: string[] = [];
+      for (const gc of contacts) {
+        if (!gc.folkPersonLinkId) continue;
+        const p = personById.get(gc.folkPersonLinkId);
+        if (!p) continue;
+        allKnownGoldFolkPersonIds.push(p.folkPersonId);
+        if (gc.coverageStatus === "mapped") {
+          mappedFolkPersonIds.push(p.folkPersonId);
+        }
+      }
+      activeGoldAccounts.push({
+        goldAccountId: ga.id,
+        companyLinkId: ga.folkCompanyLinkId,
+        folkCompanyId: comp.folkCompanyId,
+        companyName: comp.name,
+        mappedFolkPersonIds,
+        allKnownGoldFolkPersonIds,
+      });
+    }
 
     const summary = await runFolkReconciliation({
-      peopleLinks: peopleLinks.map((p) => ({
-        id: p.id,
-        folkPersonId: p.folkPersonId,
-        fullName: p.fullName,
-        email: p.email,
-        jobTitle: p.jobTitle,
-        linkedinUrl: p.linkedinUrl,
-      })),
+      peopleLinks: peopleLinks.map((p) => {
+        const company = p.folkCompanyLinkId
+          ? companyById.get(p.folkCompanyLinkId) ?? null
+          : null;
+        return {
+          id: p.id,
+          folkPersonId: p.folkPersonId,
+          fullName: p.fullName,
+          email: p.email,
+          jobTitle: p.jobTitle,
+          linkedinUrl: p.linkedinUrl,
+          companyLinkId: p.folkCompanyLinkId,
+          folkCompanyId: company?.folkCompanyId ?? null,
+          companyName: company?.name ?? null,
+          mappedGoldAccounts: mappedGoldByPersonId.get(p.id) ?? [],
+        };
+      }),
       companyLinks: companyLinks.map((c) => ({
         id: c.id,
         folkCompanyId: c.folkCompanyId,
         name: c.name,
         domain: c.domain,
       })),
+      goldAccounts: activeGoldAccounts,
       folkClient,
       proposalStore: createDrizzleProposalStore(),
       initiatedByUserId: founderUserId,
@@ -219,6 +297,14 @@ export async function POST(request: Request) {
       `${summary.conflictsCreated} new conflict(s)`,
       `${summary.conflictsAlreadyOpen} already tracked`,
     ];
+    if (summary.companyMovesCreated > 0) {
+      noteParts.push(`${summary.companyMovesCreated} company move(s)`);
+    }
+    if (summary.newGoldContactsCreated > 0) {
+      noteParts.push(
+        `${summary.newGoldContactsCreated} new Gold List contact(s)`,
+      );
+    }
     if (summary.autoFilledRecords > 0) {
       noteParts.push(
         `${summary.autoFilledRecords} record(s) auto-filled from Folk`,

@@ -531,6 +531,45 @@ export async function searchFolkPeople(
   return { items: filtered, strategy: "paginated_scan" };
 }
 
+/**
+ * Fetches Folk CRM people linked to a specific Folk company ID.
+ * Always verifies `person.companies` locally so an ignored server filter
+ * can never pull unrelated people into Gold List discovery.
+ */
+export async function listFolkPeopleByCompany(
+  client: FolkClientInterface,
+  folkCompanyId: string,
+  companyName?: string,
+): Promise<FolkPerson[]> {
+  const normalizedTargetName = companyName?.trim().toLowerCase() ?? "";
+  const byId = new Map<string, FolkPerson>();
+
+  const filterAttempts: FolkListParams[] = [
+    { limit: 100, filters: { "filter[companies][in][id]": folkCompanyId } },
+    { limit: 100, filters: { "filter[companies][eq]": folkCompanyId } },
+  ];
+
+  for (const attempt of filterAttempts) {
+    const items = await tryFolkPeopleFilter(client, attempt);
+    const verified = items.filter((person) =>
+      (person.companies ?? []).some(
+        (c) =>
+          c.id === folkCompanyId ||
+          (normalizedTargetName.length > 0 &&
+            (c.name?.trim().toLowerCase() ?? "") === normalizedTargetName),
+      ),
+    );
+    if (verified.length > 0) {
+      for (const p of verified) {
+        if (!byId.has(p.id)) byId.set(p.id, p);
+      }
+      return Array.from(byId.values());
+    }
+  }
+
+  return [];
+}
+
 export async function listAllFolkCompanies(
   client: FolkClientInterface,
   maxPages = 40,

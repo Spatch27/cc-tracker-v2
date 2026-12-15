@@ -418,6 +418,23 @@ export async function buildProposalContextMap(
           }
         }
       }
+      if (Array.isArray(p.proposedChangesJson._affectedGoldAccounts)) {
+        for (const ga of p.proposedChangesJson._affectedGoldAccounts) {
+          if (
+            ga &&
+            typeof ga === "object" &&
+            typeof (ga as { goldAccountId?: unknown }).goldAccountId === "string" &&
+            typeof (ga as { companyName?: unknown }).companyName === "string"
+          ) {
+            const ref = ga as { goldAccountId: string; companyName: string };
+            addUniqueLink(linkMap, {
+              kind: "gold_account",
+              label: `Gold List: ${ref.companyName}`,
+              href: `/gold-lists/${ref.goldAccountId}`,
+            });
+          }
+        }
+      }
     } else if (p.entityType === "company") {
       const company =
         companyByUuid.get(p.entityId) ??

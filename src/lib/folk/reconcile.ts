@@ -1,5 +1,5 @@
 import { timingSafeEqual } from "node:crypto";
-import { FolkApiError } from "@/lib/folk/client";
+import { FolkApiError, listFolkPeopleByCompany } from "@/lib/folk/client";
 import type { FolkClientInterface, FolkCompany, FolkPerson } from "@/lib/folk/types";
 import { canonicalStringify, computeProposalHash, sha256Hex } from "@/lib/governance/hashing";
 import type { ProposalStore } from "@/lib/governance/proposals";
@@ -16,6 +16,15 @@ export function isAuthorizedCronRequest(request: Request): boolean {
   return timingSafeEqual(authBuf, expectedBuf);
 }
 
+export interface MappedGoldAccountRef {
+  goldAccountId: string;
+  goldAccountContactId: string;
+  folkCompanyId: string;
+  companyName: string;
+  roleCategory: string;
+  isPrimaryDecisionMaker: boolean;
+}
+
 export interface LinkedPersonSnapshot {
   id: string;
   folkPersonId: string;
@@ -23,6 +32,10 @@ export interface LinkedPersonSnapshot {
   email: string | null;
   jobTitle: string | null;
   linkedinUrl: string | null;
+  companyLinkId?: string | null;
+  folkCompanyId?: string | null;
+  companyName?: string | null;
+  mappedGoldAccounts?: MappedGoldAccountRef[];
 }
 
 export interface LinkedCompanySnapshot {
@@ -32,8 +45,17 @@ export interface LinkedCompanySnapshot {
   domain: string | null;
 }
 
+export interface ActiveGoldAccountSnapshot {
+  goldAccountId: string;
+  companyLinkId: string;
+  folkCompanyId: string;
+  companyName: string;
+  mappedFolkPersonIds: string[];
+  allKnownGoldFolkPersonIds: string[];
+}
+
 export interface ReconciliationErrorItem {
-  entityType: "person" | "company";
+  entityType: "person" | "company" | "gold_account";
   folkId: string;
   name: string;
   message: string;
@@ -46,6 +68,8 @@ export interface FolkReconciliationSummary {
   conflictsAlreadyOpen: number;
   autoFilledRecords: number;
   autoFilledFieldsCount: number;
+  companyMovesCreated: number;
+  newGoldContactsCreated: number;
   errors: ReconciliationErrorItem[];
 }
 
@@ -164,7 +188,12 @@ export function isBlankOnlyDriftConflict(proposal: {
   ) {
     return false;
   }
-  if (proposal.proposedChangesJson._operation === "broken_folk_link") {
+  const op = proposal.proposedChangesJson._operation;
+  if (
+    op === "broken_folk_link" ||
+    op === "person_company_move" ||
+    op === "new_gold_list_contact"
+  ) {
     return false;
   }
   const fields = Object.keys(proposal.proposedChangesJson).filter(
@@ -178,6 +207,134 @@ export function isBlankOnlyDriftConflict(proposal: {
     if (baseVal === null || baseVal === undefined) return true;
     return typeof baseVal === "string" && baseVal.trim() === "";
   });
+}
+
+export type InferredMarketingRole =
+  | "cmo"
+  | "vp_marketing"
+  | "marketing_director"
+  | "marketing_ops";
+
+/**
+ * Identifies marketing/brand/growth leadership titles for Gold List contact
+ * discovery so non-marketing employees at large companies aren't flagged.
+ */
+export function inferMarketingRoleCategory(
+  jobTitle: string | null | undefined,
+): InferredMarketingRole | null {
+  const title = jobTitle?.trim();
+  if (!title) return null;
+
+  if (
+    /\bcmo\b/i.test(title) ||
+    /\bchief\s+(marketing|brand|growth|commercial|customer)\b/i.test(title)
+  ) {
+    return "cmo";
+  }
+
+  if (
+    /\b(svp|evp|vp|vice\s+president)\b.*\b(marketing|brand|growth|communications|comms|commercial|customer)\b/i.test(
+      title,
+    ) ||
+    /\b(marketing|brand|growth|communications|comms|commercial|customer)\b.*\b(vp|vice\s+president)\b/i.test(
+      title,
+    )
+  ) {
+    return "vp_marketing";
+  }
+
+  if (
+    /\b(marketing\s+ops|marketing\s+operations|martech|crm\s+director|head\s+of\s+crm|head\s+of\s+martech)\b/i.test(
+      title,
+    )
+  ) {
+    return "marketing_ops";
+  }
+
+  if (
+    /\b(director|head)\b.*\b(marketing|brand|growth|digital|communications|comms|ecommerce|e-commerce|customer)\b/i.test(
+      title,
+    ) ||
+    /\b(marketing|brand|growth|digital|communications|comms|ecommerce|e-commerce|customer)\b.*\b(director|lead)\b/i.test(
+      title,
+    )
+  ) {
+    return "marketing_director";
+  }
+
+  return null;
+}
+
+export interface DetectedCompanyMove {
+  previousFolkCompanyId: string | null;
+  previousCompanyName: string;
+  newFolkCompanyId: string;
+  newCompanyName: string;
+  affectedGoldAccounts: MappedGoldAccountRef[];
+}
+
+function folkCompanyRefMatches(
+  ref: { id: string; name?: string | null },
+  targetFolkCompanyId: string,
+  targetCompanyName: string | null,
+): boolean {
+  if (ref.id === targetFolkCompanyId) return true;
+  const refName = ref.name?.trim().toLowerCase() ?? "";
+  const targetName = targetCompanyName?.trim().toLowerCase() ?? "";
+  return Boolean(refName && targetName && refName === targetName);
+}
+
+/**
+ * Detects when a tracked person's primary company in live Folk no longer includes
+ * their cached Tracker company or a Gold List account they are currently mapped to.
+ */
+export function detectPersonCompanyMove(
+  local: Pick<
+    LinkedPersonSnapshot,
+    "folkCompanyId" | "companyName" | "mappedGoldAccounts"
+  >,
+  live: FolkPerson,
+): DetectedCompanyMove | null {
+  const liveCompanies = (live.companies ?? []).filter(
+    (c): c is { id: string; name: string } =>
+      Boolean(c.id && c.name && c.name.trim().length > 0),
+  );
+  if (liveCompanies.length === 0) return null;
+
+  const affectedGoldAccounts = (local.mappedGoldAccounts ?? []).filter(
+    (ga) =>
+      !liveCompanies.some((c) =>
+        folkCompanyRefMatches(c, ga.folkCompanyId, ga.companyName),
+      ),
+  );
+
+  const cachedChanged = Boolean(
+    local.folkCompanyId &&
+      !liveCompanies.some((c) =>
+        folkCompanyRefMatches(
+          c,
+          local.folkCompanyId!,
+          local.companyName ?? null,
+        ),
+      ),
+  );
+
+  if (!cachedChanged && affectedGoldAccounts.length === 0) {
+    return null;
+  }
+
+  const nextCompany = liveCompanies[0];
+  return {
+    previousFolkCompanyId:
+      local.folkCompanyId ?? affectedGoldAccounts[0]?.folkCompanyId ?? null,
+    previousCompanyName:
+      local.companyName?.trim() ||
+      affectedGoldAccounts[0]?.companyName ||
+      "Previous company",
+    newFolkCompanyId: nextCompany.id,
+    newCompanyName: nextCompany.name.trim(),
+    affectedGoldAccounts,
+  };
 }
 
 async function recordDriftConflict(params: {
@@ -316,15 +473,151 @@ async function recordBrokenLinkConflict(params: {
   return "created";
 }
 
+async function recordCompanyMoveConflict(params: {
+  proposalStore: ProposalStore;
+  person: LinkedPersonSnapshot;
+  move: DetectedCompanyMove;
+  extraTrackerValues: Record<string, unknown>;
+  extraLiveFolkValues: Record<string, unknown>;
+  initiatedByUserId?: string | null;
+}): Promise<"created" | "already_open"> {
+  const idempotencyKey = `reconcile_move:${params.person.id}:${params.move.previousFolkCompanyId ?? params.move.previousCompanyName}:${params.move.newFolkCompanyId}`;
+  const existing = await params.proposalStore.findByIdempotencyKey(idempotencyKey);
+  if (existing) {
+    return "already_open";
+  }
+
+  const baseSnapshotJson: Record<string, unknown> = {
+    companyName: params.move.previousCompanyName,
+    ...params.extraTrackerValues,
+  };
+  const proposedChangesJson: Record<string, unknown> = {
+    _operation: "person_company_move",
+    _previousFolkCompanyId: params.move.previousFolkCompanyId,
+    _previousCompanyName: params.move.previousCompanyName,
+    _newFolkCompanyId: params.move.newFolkCompanyId,
+    _newCompanyName: params.move.newCompanyName,
+    _affectedGoldAccounts: params.move.affectedGoldAccounts.map((ga) => ({
+      goldAccountId: ga.goldAccountId,
+      goldAccountContactId: ga.goldAccountContactId,
+      companyName: ga.companyName,
+      roleCategory: ga.roleCategory,
+    })),
+    companyName: params.move.newCompanyName,
+    ...params.extraLiveFolkValues,
+  };
+
+  const payloadHash = computeProposalHash({
+    targetSystem: "tracker",
+    entityType: "person",
+    entityId: params.person.id,
+    folkRecordId: params.person.folkPersonId,
+    proposedChangesJson,
+  });
+
+  await params.proposalStore.create({
+    targetSystem: "tracker",
+    entityType: "person",
+    entityId: params.person.id,
+    folkRecordId: params.person.folkPersonId,
+    proposedByAgentId: null,
+    proposedByUserId: params.initiatedByUserId ?? null,
+    summary: `Company move: ${params.person.fullName} (${params.move.previousCompanyName} → ${params.move.newCompanyName})`,
+    proposedChangesJson,
+    baseSnapshotJson,
+    payloadHash,
+    sourceUrl: null,
+    sourceNote:
+      params.move.affectedGoldAccounts.length > 0
+        ? `Live Folk shows ${params.person.fullName} moved from ${params.move.previousCompanyName} to ${params.move.newCompanyName}. Review to update their company and mark them Former on ${params.move.affectedGoldAccounts.map((g) => g.companyName).join(", ")}.`
+        : `Live Folk shows ${params.person.fullName} moved from ${params.move.previousCompanyName} to ${params.move.newCompanyName}.`,
+    factType: "verified",
+    evidenceDate: new Date(),
+    observedAt: new Date(),
+    status: "conflict",
+    idempotencyKey,
+  });
+
+  return "created";
+}
+
+async function recordNewGoldContactConflict(params: {
+  proposalStore: ProposalStore;
+  goldAccount: ActiveGoldAccountSnapshot;
+  livePerson: FolkPerson;
+  roleCategory: InferredMarketingRole | "other";
+  initiatedByUserId?: string | null;
+}): Promise<"created" | "already_open"> {
+  const idempotencyKey = `reconcile_gold_new:${params.goldAccount.goldAccountId}:${params.livePerson.id}`;
+  const existing = await params.proposalStore.findByIdempotencyKey(idempotencyKey);
+  if (existing) {
+    return "already_open";
+  }
+
+  const fullName = resolveFolkPersonFullName(params.livePerson);
+  const email = params.livePerson.emails?.[0]?.trim() || null;
+  const jobTitle = params.livePerson.jobTitle?.trim() || null;
+  const linkedinUrl = extractLinkedinUrl(params.livePerson.urls ?? []);
+
+  const proposedChangesJson: Record<string, unknown> = {
+    _operation: "new_gold_list_contact",
+    _goldAccountId: params.goldAccount.goldAccountId,
+    _companyLinkId: params.goldAccount.companyLinkId,
+    _folkCompanyId: params.goldAccount.folkCompanyId,
+    _companyName: params.goldAccount.companyName,
+    _folkPersonId: params.livePerson.id,
+    _inferredRoleCategory: params.roleCategory,
+    fullName,
+    ...(jobTitle ? { jobTitle } : {}),
+    ...(email ? { email } : {}),
+    ...(linkedinUrl ? { linkedinUrl } : {}),
+    roleCategory: params.roleCategory,
+  };
+
+  const payloadHash = computeProposalHash({
+    targetSystem: "tracker",
+    entityType: "gold_account",
+    entityId: params.goldAccount.goldAccountId,
+    folkRecordId: params.livePerson.id,
+    proposedChangesJson,
+  });
+
+  await params.proposalStore.create({
+    targetSystem: "tracker",
+    entityType: "gold_account",
+    entityId: params.goldAccount.goldAccountId,
+    folkRecordId: params.livePerson.id,
+    proposedByAgentId: null,
+    proposedByUserId: params.initiatedByUserId ?? null,
+    summary: `New Gold List contact in Folk: ${fullName}${jobTitle ? ` (${jobTitle})` : ""} at ${params.goldAccount.companyName}`,
+    proposedChangesJson,
+    baseSnapshotJson: {
+      companyName: params.goldAccount.companyName,
+    },
+    payloadHash,
+    sourceUrl: null,
+    sourceNote: `Found in Folk under ${params.goldAccount.companyName} and not yet mapped on this Gold List account.`,
+    factType: "verified",
+    evidenceDate: new Date(),
+    observedAt: new Date(),
+    status: "conflict",
+    idempotencyKey,
+  });
+
+  return "created";
+}
+
 /**
- * Compares linked Tracker people and companies against live Folk records.
+ * Compares linked Tracker people and companies against live Folk records, detects
+ * company moves (e.g. leaving a Gold List account), and discovers new marketing
+ * leaders added in Folk for active Gold List accounts.
  * Blank Tracker cache fields are auto-filled from live Folk (read-only from Folk),
- * while any mismatch on an existing non-empty Tracker value (or HTTP 404 broken link)
- * creates a `conflict` item in `change_proposals` for human resolution.
+ * while conflicts and discoveries queue in `change_proposals` for founder review.
  */
 export async function runFolkReconciliation(deps: {
   peopleLinks: LinkedPersonSnapshot[];
   companyLinks: LinkedCompanySnapshot[];
+  goldAccounts?: ActiveGoldAccountSnapshot[];
   folkClient: FolkClientInterface;
   proposalStore: ProposalStore;
   initiatedByUserId?: string | null;
@@ -343,8 +636,11 @@ export async function runFolkReconciliation(deps: {
   let conflictsAlreadyOpen = 0;
   let autoFilledRecords = 0;
   let autoFilledFieldsCount = 0;
+  let companyMovesCreated = 0;
+  let newGoldContactsCreated = 0;
   const errors: ReconciliationErrorItem[] = [];
   const concurrency = deps.concurrency ?? 6;
+  const goldAccounts = deps.goldAccounts ?? [];
 
   await runWithConcurrency(deps.peopleLinks, concurrency, async (person) => {
     try {
@@ -358,6 +654,37 @@ export async function runFolkReconciliation(deps: {
         autoFilledRecords += 1;
         autoFilledFieldsCount += diff.autoFilledFields.length;
       }
+
+      const move = detectPersonCompanyMove(person, live);
+      if (move) {
+        const extraTrackerValues: Record<string, unknown> = {};
+        const extraLiveFolkValues: Record<string, unknown> = {};
+        for (const field of ["email", "jobTitle"] as const) {
+          if (diff.changedFields.includes(field)) {
+            extraTrackerValues[field] = diff.trackerValues[field];
+            extraLiveFolkValues[field] = diff.liveFolkValues[field];
+            delete diff.trackerValues[field];
+            delete diff.liveFolkValues[field];
+            const idx = diff.changedFields.indexOf(field);
+            if (idx !== -1) diff.changedFields.splice(idx, 1);
+          }
+        }
+        const moveOutcome = await recordCompanyMoveConflict({
+          proposalStore: deps.proposalStore,
+          person,
+          move,
+          extraTrackerValues,
+          extraLiveFolkValues,
+          initiatedByUserId: deps.initiatedByUserId,
+        });
+        if (moveOutcome === "created") {
+          conflictsCreated += 1;
+          companyMovesCreated += 1;
+        } else {
+          conflictsAlreadyOpen += 1;
+        }
+      }
+
       if (diff.changedFields.length === 0) return;
 
       const outcome = await recordDriftConflict({
@@ -454,7 +781,71 @@ export async function runFolkReconciliation(deps: {
     }
   });
 
-  const totalTargets = deps.peopleLinks.length + deps.companyLinks.length;
+  await runWithConcurrency(goldAccounts, concurrency, async (ga) => {
+    try {
+      const folkPeople = await listFolkPeopleByCompany(
+        deps.folkClient,
+        ga.folkCompanyId,
+        ga.companyName,
+      );
+      recordsChecked += 1;
+      const knownSet = new Set(ga.allKnownGoldFolkPersonIds);
+      const unmapped = folkPeople.filter((p) => !knownSet.has(p.id));
+      if (unmapped.length === 0) return;
+
+      const marketingLeaders = unmapped
+        .map((person) => ({
+          person,
+          role: inferMarketingRoleCategory(person.jobTitle),
+        }))
+        .filter(
+          (entry): entry is { person: FolkPerson; role: InferredMarketingRole } =>
+            entry.role !== null,
+        );
+
+      const candidates: Array<{
+        person: FolkPerson;
+        role: InferredMarketingRole | "other";
+      }> =
+        marketingLeaders.length > 0
+          ? marketingLeaders
+          : ga.mappedFolkPersonIds.length === 0
+            ? unmapped
+                .filter((p) => Boolean(p.jobTitle?.trim()))
+                .slice(0, 3)
+                .map((person) => ({ person, role: "other" as const }))
+            : [];
+
+      for (const candidate of candidates) {
+        const outcome = await recordNewGoldContactConflict({
+          proposalStore: deps.proposalStore,
+          goldAccount: ga,
+          livePerson: candidate.person,
+          roleCategory: candidate.role,
+          initiatedByUserId: deps.initiatedByUserId,
+        });
+        if (outcome === "created") {
+          conflictsCreated += 1;
+          newGoldContactsCreated += 1;
+        } else {
+          conflictsAlreadyOpen += 1;
+        }
+      }
+    } catch (err) {
+      errors.push({
+        entityType: "gold_account",
+        folkId: ga.folkCompanyId,
+        name: ga.companyName,
+        message:
+          err instanceof Error
+            ? err.message
+            : "Failed to check Folk contacts for Gold account",
+      });
+    }
+  });
+
+  const totalTargets =
+    deps.peopleLinks.length + deps.companyLinks.length + goldAccounts.length;
   let status: "succeeded" | "partial" | "failed" = "succeeded";
   if (errors.length > 0) {
     status = totalTargets > 0 && errors.length >= totalTargets ? "failed" : "partial";
@@ -467,6 +858,8 @@ export async function runFolkReconciliation(deps: {
     conflictsAlreadyOpen,
     autoFilledRecords,
     autoFilledFieldsCount,
+    companyMovesCreated,
+    newGoldContactsCreated,
     errors,
   };
 }
