@@ -1498,9 +1498,36 @@ export function GoldAccountWorkspaceClient({
                                   Unknown
                                 </span>
                               )}
-                              <span className="rounded-full border border-accent/35 bg-accent/10 px-2 py-0.5 text-[10px] font-medium text-accent">
-                                {formatGoldRoleLabel(c.roleCategory)}
-                              </span>
+                              <select
+                                aria-label={`Role for ${c.person?.fullName ?? "contact"}`}
+                                disabled={busy}
+                                value={c.roleCategory}
+                                onChange={(e) => {
+                                  const nextRole = e.target
+                                    .value as GoldContactRow["roleCategory"];
+                                  if (isEditingThis) {
+                                    setEditContactRole(nextRole);
+                                  }
+                                  void updateGoldContact(
+                                    c.id,
+                                    { roleCategory: nextRole },
+                                    `Updated ${c.person?.fullName ?? "contact"} role to ${formatGoldRoleLabel(nextRole)}.`,
+                                  );
+                                }}
+                                className="rounded-full border border-accent/35 bg-accent/10 px-2 py-0.5 text-[10px] font-medium text-accent cursor-pointer hover:border-accent focus:outline-none focus:ring-1 focus:ring-accent"
+                              >
+                                {Object.entries(GOLD_ROLE_LABELS).map(
+                                  ([val, lbl]) => (
+                                    <option
+                                      key={val}
+                                      value={val}
+                                      className="bg-surface text-foreground"
+                                    >
+                                      {lbl}
+                                    </option>
+                                  ),
+                                )}
+                              </select>
                               {c.isPrimaryDecisionMaker && (
                                 <span className="rounded-full border border-success/35 bg-success/10 px-2 py-0.5 text-[10px] font-medium text-success">
                                   Primary
@@ -1585,9 +1612,10 @@ export function GoldAccountWorkspaceClient({
                                 setEditContactCoverage(c.coverageStatus);
                                 setEditContactNotes(c.notes ?? "");
                               }}
-                              className="rounded p-1 text-muted hover:text-foreground"
+                              className="inline-flex items-center gap-1 rounded border border-border bg-surface px-2 py-1 text-[11px] text-foreground hover:border-accent/60"
                             >
-                              <Edit3 className="h-3.5 w-3.5" />
+                              <Edit3 className="h-3 w-3 text-muted" />
+                              {isEditingThis ? "Close" : "Edit"}
                             </button>
                             <button
                               type="button"

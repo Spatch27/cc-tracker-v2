@@ -1,6 +1,8 @@
 "use client";
 
+import { useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import {
   ArrowLeft,
   Ban,
@@ -8,6 +10,7 @@ import {
   CalendarDays,
   Clock3,
   Crown,
+  Edit3,
   ExternalLink,
   FileText,
   History,
@@ -23,6 +26,10 @@ import {
   formatRoleCategoryLabel,
   formatWaitlistLabel,
 } from "@/lib/contacts/format";
+import {
+  GOLD_ROLE_LABELS,
+  type GoldRoleCategory,
+} from "@/lib/gold-lists/rules";
 import type { ContactFullHistory } from "@/lib/contacts/queries";
 
 function getResponseBadgeClass(status: string): string {
@@ -46,16 +53,107 @@ export function ContactHistoryClient({
 }: {
   contact: ContactFullHistory;
 }) {
+  const router = useRouter();
   const {
     person,
     summary,
-    goldMemberships,
     followUpActions,
     activeQueues,
     invitations,
     outreachActivities,
     messages,
   } = contact;
+  const [memberships, setMemberships] = useState(contact.goldMemberships);
+  const [savingMembershipId, setSavingMembershipId] = useState<string | null>(
+    null,
+  );
+  const [editingMembershipId, setEditingMembershipId] = useState<string | null>(
+    null,
+  );
+  const [editRole, setEditRole] = useState<GoldRoleCategory>("other");
+  const [editPrimary, setEditPrimary] = useState(false);
+  const [editCoverage, setEditCoverage] = useState<"mapped" | "former">(
+    "mapped",
+  );
+  const [editNotes, setEditNotes] = useState("");
+  const [goldBanner, setGoldBanner] = useState<{
+    kind: "info" | "error";
+    text: string;
+  } | null>(null);
+
+  type GoldMembership = ContactFullHistory["goldMemberships"][number];
+
+  async function patchGoldMembership(
+    membership: GoldMembership,
+    payload: {
+      roleCategory?: GoldRoleCategory;
+      isPrimaryDecisionMaker?: boolean;
+      coverageStatus?: "mapped" | "former";
+      notes?: string | null;
+    },
+    successMsg: string,
+  ) {
+    setSavingMembershipId(membership.id);
+    setGoldBanner(null);
+    try {
+      const res = await fetch(
+        `/api/gold-lists/${membership.goldAccountId}/contacts`,
+        {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ contactId: membership.id, ...payload }),
+        },
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setGoldBanner({
+          kind: "error",
+          text: data.error ?? "Failed to update Gold List contact",
+        });
+        return;
+      }
+      const updated = data.contact as
+        | {
+            roleCategory?: string | null;
+            isPrimaryDecisionMaker?: boolean;
+            coverageStatus?: string | null;
+            notes?: string | null;
+          }
+        | undefined;
+      setMemberships((prev) =>
+        prev.map((item) =>
+          item.id === membership.id
+            ? {
+                ...item,
+                roleCategory:
+                  updated?.roleCategory ??
+                  payload.roleCategory ??
+                  item.roleCategory,
+                isPrimaryDecisionMaker:
+                  updated?.isPrimaryDecisionMaker ??
+                  payload.isPrimaryDecisionMaker ??
+                  item.isPrimaryDecisionMaker,
+                coverageStatus:
+                  updated?.coverageStatus ??
+                  payload.coverageStatus ??
+                  item.coverageStatus,
+                notes:
+                  updated && "notes" in updated
+                    ? (updated.notes ?? null)
+                    : payload.notes !== undefined
+                      ? payload.notes?.trim() || null
+                      : item.notes,
+              }
+            : item,
+        ),
+      );
+      setEditingMembershipId(null);
+      setGoldBanner({ kind: "info", text: successMsg });
+      router.refresh();
+    } finally {
+      setSavingMembershipId(null);
+    }
+  }
   const openActions = followUpActions.filter(
     (a) => a.status === "open" || a.status === "needs_review",
   );
@@ -206,80 +304,231 @@ export function ContactHistoryClient({
       )}
 
       {/* Gold List */}
-      {goldMemberships.length > 0 && (
+      {memberships.length > 0 && (
         <section className="space-y-3">
           <div className="flex items-center gap-2">
             <Crown className="h-4 w-4 text-accent" />
             <h2 className="text-base font-semibold text-foreground">
-              Gold List ({goldMemberships.length})
+              Gold List ({memberships.length})
             </h2>
           </div>
 
+          {goldBanner && (
+            <div
+              className={`rounded-lg border px-3 py-2 text-xs ${
+                goldBanner.kind === "error"
+                  ? "border-danger/40 bg-danger/10 text-danger"
+                  : "border-success/40 bg-success/10 text-success"
+              }`}
+            >
+              {goldBanner.text}
+            </div>
+          )}
+
           <div className="space-y-3">
-            {goldMemberships.map((m) => (
-              <div
-                key={m.id}
-                className="rounded-xl border border-border bg-surface p-4 space-y-3"
-              >
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                  <div className="space-y-0.5">
-                    <Link
-                      href={`/gold-lists/${m.goldAccountId}`}
-                      className="text-sm font-semibold text-foreground hover:text-accent inline-flex items-center gap-1.5"
-                    >
-                      {m.companyName}
-                      <span aria-hidden="true">→</span>
-                    </Link>
-                    <p className="text-[11px] text-muted">
-                      Status: <span className="text-foreground">{m.accountStatus}</span>
-                      {m.ownerName ? (
-                        <>
-                          {" "}
-                          · Account owner:{" "}
-                          <span className="text-foreground">{m.ownerName}</span>
-                        </>
-                      ) : null}
-                    </p>
-                  </div>
+            {memberships.map((m) => {
+              const isEditingThis = editingMembershipId === m.id;
+              const isSavingThis = savingMembershipId === m.id;
+              const currentRole = (
+                m.roleCategory && m.roleCategory in GOLD_ROLE_LABELS
+                  ? m.roleCategory
+                  : "other"
+              ) as GoldRoleCategory;
 
-                  <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                    {m.isPrimaryDecisionMaker && (
-                      <span className="rounded-full border border-accent/40 bg-accent/10 px-2.5 py-0.5 font-medium text-accent">
-                        Primary Decision Maker
-                      </span>
-                    )}
-                    {m.roleCategory && (
-                      <span className="rounded-full border border-border bg-surface-elevated px-2.5 py-0.5 text-foreground">
-                        {formatRoleCategoryLabel(m.roleCategory)}
-                      </span>
-                    )}
-                    {m.coverageStatus && (
-                      <span
-                        className={`rounded-full border px-2.5 py-0.5 font-medium ${
-                          m.coverageStatus === "mapped"
-                            ? "border-success/40 bg-success/10 text-success"
-                            : m.coverageStatus === "gap"
-                              ? "border-warning/40 bg-warning/10 text-warning"
-                              : "border-border bg-surface-elevated text-muted"
-                        }`}
+              return (
+                <div
+                  key={m.id}
+                  className="rounded-xl border border-border bg-surface p-4 space-y-3"
+                >
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div className="space-y-0.5">
+                      <Link
+                        href={`/gold-lists/${m.goldAccountId}`}
+                        className="text-sm font-semibold text-foreground hover:text-accent inline-flex items-center gap-1.5"
                       >
-                        {formatCoverageStatusLabel(m.coverageStatus)}
-                      </span>
-                    )}
-                  </div>
-                </div>
+                        {m.companyName}
+                        <span aria-hidden="true">→</span>
+                      </Link>
+                      <p className="text-[11px] text-muted">
+                        Status: <span className="text-foreground">{m.accountStatus}</span>
+                        {m.ownerName ? (
+                          <>
+                            {" "}
+                            · Account owner:{" "}
+                            <span className="text-foreground">{m.ownerName}</span>
+                          </>
+                        ) : null}
+                      </p>
+                    </div>
 
-                {m.notes && (
-                  <div className="rounded-lg border border-border bg-surface-elevated px-3 py-2 text-xs space-y-1">
-                    <p className="font-semibold text-foreground inline-flex items-center gap-1.5">
-                      <FileText className="h-3.5 w-3.5 text-warning" />
-                      Gold List Notes
-                    </p>
-                    <p className="text-foreground whitespace-pre-wrap">{m.notes}</p>
+                    <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                      {m.isPrimaryDecisionMaker && (
+                        <span className="rounded-full border border-accent/40 bg-accent/10 px-2.5 py-0.5 font-medium text-accent">
+                          Primary Decision Maker
+                        </span>
+                      )}
+                      <select
+                        aria-label={`Gold List role at ${m.companyName}`}
+                        disabled={isSavingThis}
+                        value={currentRole}
+                        onChange={(e) => {
+                          const nextRole = e.target.value as GoldRoleCategory;
+                          if (isEditingThis) {
+                            setEditRole(nextRole);
+                          }
+                          void patchGoldMembership(
+                            m,
+                            { roleCategory: nextRole },
+                            `Updated role at ${m.companyName} to ${formatRoleCategoryLabel(nextRole)}.`,
+                          );
+                        }}
+                        className="rounded-full border border-accent/35 bg-accent/10 px-2.5 py-0.5 text-[11px] font-medium text-accent cursor-pointer hover:border-accent focus:outline-none focus:ring-1 focus:ring-accent"
+                      >
+                        {Object.entries(GOLD_ROLE_LABELS).map(([val, lbl]) => (
+                          <option
+                            key={val}
+                            value={val}
+                            className="bg-surface text-foreground"
+                          >
+                            {lbl}
+                          </option>
+                        ))}
+                      </select>
+                      {m.coverageStatus && (
+                        <span
+                          className={`rounded-full border px-2.5 py-0.5 font-medium ${
+                            m.coverageStatus === "mapped"
+                              ? "border-success/40 bg-success/10 text-success"
+                              : m.coverageStatus === "gap"
+                                ? "border-warning/40 bg-warning/10 text-warning"
+                                : "border-border bg-surface-elevated text-muted"
+                          }`}
+                        >
+                          {formatCoverageStatusLabel(m.coverageStatus)}
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        disabled={isSavingThis}
+                        onClick={() => {
+                          if (isEditingThis) {
+                            setEditingMembershipId(null);
+                            return;
+                          }
+                          setEditingMembershipId(m.id);
+                          setEditRole(currentRole);
+                          setEditPrimary(m.isPrimaryDecisionMaker);
+                          setEditCoverage(
+                            m.coverageStatus === "former" ? "former" : "mapped",
+                          );
+                          setEditNotes(m.notes ?? "");
+                        }}
+                        className="inline-flex items-center gap-1 rounded border border-border bg-surface-elevated px-2 py-0.5 text-[11px] text-foreground hover:border-accent/60"
+                      >
+                        <Edit3 className="h-3 w-3 text-muted" />
+                        {isEditingThis ? "Close" : "Edit"}
+                      </button>
+                    </div>
                   </div>
-                )}
-              </div>
-            ))}
+
+                  {isEditingThis && (
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        void patchGoldMembership(
+                          m,
+                          {
+                            roleCategory: editRole,
+                            isPrimaryDecisionMaker:
+                              editCoverage === "mapped" ? editPrimary : false,
+                            coverageStatus: editCoverage,
+                            notes: editNotes,
+                          },
+                          `Updated Gold List contact details at ${m.companyName}.`,
+                        );
+                      }}
+                      className="space-y-2 border-t border-border pt-3 text-xs"
+                    >
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                        <select
+                          aria-label="Role category"
+                          value={editRole}
+                          onChange={(e) =>
+                            setEditRole(e.target.value as GoldRoleCategory)
+                          }
+                          className="rounded border border-border bg-surface-elevated px-2 py-1"
+                        >
+                          {Object.entries(GOLD_ROLE_LABELS).map(
+                            ([val, lbl]) => (
+                              <option key={val} value={val}>
+                                {lbl}
+                              </option>
+                            ),
+                          )}
+                        </select>
+                        <select
+                          aria-label="Coverage status"
+                          value={editCoverage}
+                          onChange={(e) =>
+                            setEditCoverage(
+                              e.target.value as "mapped" | "former",
+                            )
+                          }
+                          className="rounded border border-border bg-surface-elevated px-2 py-1"
+                        >
+                          <option value="mapped">Active (Mapped)</option>
+                          <option value="former">Former (Left role)</option>
+                        </select>
+                        <label className="inline-flex items-center gap-1.5 px-1">
+                          <input
+                            type="checkbox"
+                            disabled={editCoverage !== "mapped"}
+                            checked={
+                              editCoverage === "mapped" && editPrimary
+                            }
+                            onChange={(e) => setEditPrimary(e.target.checked)}
+                          />
+                          Primary DM
+                        </label>
+                      </div>
+                      <input
+                        type="text"
+                        value={editNotes}
+                        onChange={(e) => setEditNotes(e.target.value)}
+                        placeholder="Gold List notes about this contact's remit or relationship..."
+                        className="w-full rounded border border-border bg-surface-elevated px-2 py-1"
+                      />
+                      <div className="flex justify-end gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setEditingMembershipId(null)}
+                          className="rounded border border-border px-2.5 py-1 text-muted hover:text-foreground"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="submit"
+                          disabled={isSavingThis}
+                          className="rounded bg-accent px-3 py-1 font-semibold text-accent-foreground"
+                        >
+                          {isSavingThis ? "Saving..." : "Save"}
+                        </button>
+                      </div>
+                    </form>
+                  )}
+
+                  {m.notes && !isEditingThis && (
+                    <div className="rounded-lg border border-border bg-surface-elevated px-3 py-2 text-xs space-y-1">
+                      <p className="font-semibold text-foreground inline-flex items-center gap-1.5">
+                        <FileText className="h-3.5 w-3.5 text-warning" />
+                        Gold List Notes
+                      </p>
+                      <p className="text-foreground whitespace-pre-wrap">{m.notes}</p>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
           </div>
         </section>
       )}
