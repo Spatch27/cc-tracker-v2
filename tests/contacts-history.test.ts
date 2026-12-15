@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+  formatCoverageStatusLabel,
   formatInvitationHistoryLine,
+  formatRoleCategoryLabel,
   matchesContactSearch,
 } from "@/lib/contacts/format";
 
@@ -81,5 +83,26 @@ describe("Contacts search & history formatting", () => {
         note: null,
       }),
     ).toBe("Updated invitation");
+  });
+
+  it("formats Gold List role categories/coverage labels and matches Gold List tags & notes", () => {
+    expect(formatRoleCategoryLabel("cmo")).toBe("CMO");
+    expect(formatRoleCategoryLabel("vp_marketing")).toBe("VP Marketing");
+    expect(formatCoverageStatusLabel("mapped")).toBe("Mapped");
+    expect(formatCoverageStatusLabel("gap")).toBe("Gap");
+
+    expect(
+      matchesContactSearch(
+        {
+          fullName: "Sarah Patel",
+          email: "sarah@retailco.uk",
+          jobTitle: "Chief Marketing Officer",
+          companyName: "RetailCo",
+          notesSnippets: ["Met at agency roundtable; prefers Q2 outreach"],
+          tags: ["gold list", "CMO", "Mapped"],
+        },
+        "gold list cmo q2",
+      ),
+    ).toBe(true);
   });
 });

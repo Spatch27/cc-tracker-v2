@@ -29,6 +29,32 @@ export const WAITLIST_LABELS: Record<string, string> = {
   confirmed_replacement: "Confirmed replacement",
 };
 
+export const ROLE_CATEGORY_LABELS: Record<string, string> = {
+  cmo: "CMO",
+  vp_marketing: "VP Marketing",
+  marketing_director: "Marketing Director",
+  marketing_ops: "Marketing Ops",
+  other: "Other",
+};
+
+export const COVERAGE_STATUS_LABELS: Record<string, string> = {
+  mapped: "Mapped",
+  gap: "Gap",
+  former: "Former",
+};
+
+export function formatRoleCategoryLabel(role: string | null | undefined): string {
+  if (!role) return "";
+  return ROLE_CATEGORY_LABELS[role] ?? role;
+}
+
+export function formatCoverageStatusLabel(
+  status: string | null | undefined,
+): string {
+  if (!status) return "";
+  return COVERAGE_STATUS_LABELS[status] ?? status;
+}
+
 export function formatResponseStatusLabel(status: string | null | undefined): string {
   if (!status) return "Unknown";
   return RESPONSE_STATUS_LABELS[status] ?? status;
@@ -57,6 +83,7 @@ export interface ContactSearchableFields {
   breakfastTitles?: string[];
   breakfastLocales?: string[];
   notesSnippets?: string[];
+  tags?: string[];
 }
 
 /**
@@ -82,6 +109,7 @@ export function matchesContactSearch(
     ...(searchable.breakfastTitles ?? []),
     ...(searchable.breakfastLocales ?? []),
     ...(searchable.notesSnippets ?? []),
+    ...(searchable.tags ?? []),
   ]
     .filter(Boolean)
     .join(" ")

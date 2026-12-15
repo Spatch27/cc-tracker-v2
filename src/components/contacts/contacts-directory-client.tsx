@@ -6,13 +6,16 @@ import {
   Ban,
   CalendarDays,
   ChevronRight,
+  Crown,
   FileText,
   Search,
   Users,
   X,
 } from "lucide-react";
 import {
+  formatCoverageStatusLabel,
   formatResponseStatusLabel,
+  formatRoleCategoryLabel,
   matchesContactSearch,
 } from "@/lib/contacts/format";
 import type { ContactDirectoryItem } from "@/lib/contacts/queries";
@@ -37,6 +40,12 @@ function isBreakfastInvitee(c: ContactDirectoryItem): boolean {
   return c.breakfastCount > 0 || c.queuedLocales.length > 0;
 }
 
+function isGoldListContact(c: ContactDirectoryItem): boolean {
+  return Boolean(c.goldAccountId);
+}
+
+type ContactScope = "all" | "invitees" | "gold";
+
 export function ContactsDirectoryClient({
   initialContacts,
   initialQuery = "",
@@ -47,33 +56,15 @@ export function ContactsDirectoryClient({
   dbReady: boolean;
 }) {
   const [query, setQuery] = useState(initialQuery);
-  const [scope, setScope] = useState<"invitees" | "all">(() => {
-    const trimmed = initialQuery.trim();
-    if (!trimmed) return "invitees";
-    const matchesInInvitees = initialContacts.some(
-      (c) =>
-        isBreakfastInvitee(c) &&
-        matchesContactSearch(
-          {
-            fullName: c.fullName,
-            email: c.email,
-            jobTitle: c.jobTitle,
-            companyName: c.companyName,
-            breakfastTitles: c.searchableBreakfasts,
-            breakfastLocales: c.searchableLocales,
-            notesSnippets: c.searchableNotes,
-          },
-          trimmed,
-        ),
-    );
-    return matchesInInvitees ? "invitees" : "all";
-  });
+  const [scope, setScope] = useState<ContactScope>("all");
 
   const inviteeCount = initialContacts.filter(isBreakfastInvitee).length;
+  const goldCount = initialContacts.filter(isGoldListContact).length;
   const totalCount = initialContacts.length;
 
   const filtered = initialContacts.filter((c) => {
     if (scope === "invitees" && !isBreakfastInvitee(c)) return false;
+    if (scope === "gold" && !isGoldListContact(c)) return false;
     return matchesContactSearch(
       {
         fullName: c.fullName,
@@ -83,6 +74,12 @@ export function ContactsDirectoryClient({
         breakfastTitles: c.searchableBreakfasts,
         breakfastLocales: c.searchableLocales,
         notesSnippets: c.searchableNotes,
+        tags: [
+          c.goldAccountId ? "gold list" : "",
+          c.goldAccountCompanyName ?? "",
+          formatRoleCategoryLabel(c.goldRoleCategory),
+          formatCoverageStatusLabel(c.goldCoverageStatus),
+        ].filter(Boolean),
       },
       query,
     );
@@ -95,12 +92,12 @@ export function ContactsDirectoryClient({
           <div className="flex items-center gap-2">
             <Users className="h-5 w-5 text-accent" />
             <h1 className="text-2xl font-semibold tracking-tight">
-              Contacts &amp; Invitee History
+              Contacts &amp; History
             </h1>
           </div>
           <p className="text-sm text-muted mt-1">
-            Search any contact to see every breakfast they were added to, their
-            response and attendance history, and saved notes.
+            Search any contact across CMO Breakfasts and Gold Lists to see
+            their role, breakfast history, response statuses, and saved notes.
           </p>
         </div>
       </div>
@@ -133,7 +130,18 @@ export function ContactsDirectoryClient({
           )}
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => setScope("all")}
+            className={`rounded-full px-3.5 py-1.5 text-xs font-medium border transition-colors ${
+              scope === "all"
+                ? "border-accent bg-accent/15 text-accent"
+                : "border-border bg-surface text-muted hover:text-foreground"
+            }`}
+          >
+            All Contacts ({totalCount})
+          </button>
           <button
             type="button"
             onClick={() => setScope("invitees")}
@@ -147,14 +155,14 @@ export function ContactsDirectoryClient({
           </button>
           <button
             type="button"
-            onClick={() => setScope("all")}
+            onClick={() => setScope("gold")}
             className={`rounded-full px-3.5 py-1.5 text-xs font-medium border transition-colors ${
-              scope === "all"
+              scope === "gold"
                 ? "border-accent bg-accent/15 text-accent"
                 : "border-border bg-surface text-muted hover:text-foreground"
             }`}
           >
-            All Contacts ({totalCount})
+            Gold List ({goldCount})
           </button>
         </div>
       </div>
@@ -164,7 +172,7 @@ export function ContactsDirectoryClient({
           <p className="text-sm text-muted">
             No contacts matched{query.trim() ? ` "${query.trim()}"` : ""}.
           </p>
-          {scope === "invitees" && totalCount > inviteeCount && (
+          {scope !== "all" && totalCount > 0 && (
             <button
               type="button"
               onClick={() => setScope("all")}
@@ -195,7 +203,7 @@ export function ContactsDirectoryClient({
                   )}
                   {c.hasNotes && (
                     <span
-                      title="Has saved breakfast notes"
+                      title="Has saved notes"
                       className="inline-flex items-center gap-1 rounded-full border border-border bg-surface-elevated px-2 py-0.5 text-[10px] text-muted"
                     >
                       <FileText className="h-2.5 w-2.5 text-warning" />
@@ -212,6 +220,16 @@ export function ContactsDirectoryClient({
               </div>
 
               <div className="flex flex-wrap items-center gap-2 shrink-0 text-xs">
+                {c.goldAccountId && (
+                  <span className="inline-flex items-center gap-1 rounded-full border border-accent/35 bg-accent/10 px-2.5 py-0.5 text-[11px] font-medium text-accent">
+                    <Crown className="h-3 w-3" />
+                    Gold List
+                    {c.goldRoleCategory
+                      ? ` · ${formatRoleCategoryLabel(c.goldRoleCategory)}`
+                      : ""}
+                  </span>
+                )}
+
                 {c.queuedLocales.length > 0 && (
                   <span className="rounded-full border border-warning/40 bg-warning/10 px-2.5 py-0.5 text-[11px] font-medium text-warning">
                     Queued: {c.queuedLocales.join(", ")}
@@ -238,11 +256,11 @@ export function ContactsDirectoryClient({
                       )}
                     </span>
                   </>
-                ) : (
+                ) : !c.goldAccountId ? (
                   <span className="text-[11px] text-muted">
                     No breakfasts yet
                   </span>
-                )}
+                ) : null}
 
                 <ChevronRight className="h-4 w-4 text-muted" />
               </div>

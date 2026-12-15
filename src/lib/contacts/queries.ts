@@ -1,7 +1,11 @@
-import { desc, eq, inArray, isNull } from "drizzle-orm";
+import { asc, desc, eq, inArray, isNull } from "drizzle-orm";
 import type { AppDatabase } from "@/db";
 import { schema } from "@/db";
-import { matchesContactSearch } from "@/lib/contacts/format";
+import {
+  formatCoverageStatusLabel,
+  formatRoleCategoryLabel,
+  matchesContactSearch,
+} from "@/lib/contacts/format";
 import {
   getSuppressedPersonSet,
   matchesSuppressedSet,
@@ -34,6 +38,11 @@ export interface ContactDirectoryItem {
   queuedLocales: string[];
   hasNotes: boolean;
   goldAccountId: string | null;
+  goldAccountCompanyName: string | null;
+  goldRoleCategory: string | null;
+  isPrimaryDecisionMaker: boolean;
+  goldCoverageStatus: string | null;
+  goldContactNotes: string | null;
   searchableNotes: string[];
   searchableBreakfasts: string[];
   searchableLocales: string[];
@@ -97,7 +106,31 @@ export interface ContactFullHistory {
     interestedNextTimeCount: number;
     declinedCount: number;
     activeQueueCount: number;
+    openFollowUpCount: number;
   };
+  goldMemberships: Array<{
+    id: string;
+    goldAccountId: string;
+    companyName: string;
+    accountStatus: string;
+    ownerName: string | null;
+    roleCategory: string | null;
+    isPrimaryDecisionMaker: boolean;
+    coverageStatus: string | null;
+    notes: string | null;
+  }>;
+  followUpActions: Array<{
+    id: string;
+    title: string;
+    notes: string | null;
+    dueDate: string;
+    status: string;
+    ownerName: string | null;
+    breakfastEventId: string | null;
+    breakfastTitle: string | null;
+    goldAccountId: string | null;
+    isOverdue: boolean;
+  }>;
   activeQueues: Array<{
     id: string;
     locale: string;
@@ -136,6 +169,7 @@ export async function listContactsDirectory(
   opts?: {
     q?: string;
     onlyBreakfastInvitees?: boolean;
+    onlyGoldList?: boolean;
     limit?: number;
   },
 ): Promise<ContactDirectoryItem[]> {
@@ -164,14 +198,27 @@ export async function listContactsDirectory(
 
   const companyById = new Map(companyRows.map((c) => [c.id, c]));
   const eventById = new Map(eventRows.map((e) => [e.id, e]));
+  const goldById = new Map(
+    goldAccountRows.map((g) => [
+      g.id,
+      {
+        id: g.id,
+        companyName: companyById.get(g.folkCompanyLinkId)?.name ?? null,
+      },
+    ]),
+  );
   const goldByCompanyId = new Map(
     goldAccountRows.map((g) => [g.folkCompanyLinkId, g.id]),
   );
-  const goldByPersonId = new Map<string, string>();
+  const goldContactsByPerson = new Map<
+    string,
+    Array<(typeof goldContactRows)[number]>
+  >();
   for (const gc of goldContactRows) {
-    if (gc.folkPersonLinkId && !goldByPersonId.has(gc.folkPersonLinkId)) {
-      goldByPersonId.set(gc.folkPersonLinkId, gc.goldAccountId);
-    }
+    if (!gc.folkPersonLinkId) continue;
+    const arr = goldContactsByPerson.get(gc.folkPersonLinkId) ?? [];
+    arr.push(gc);
+    goldContactsByPerson.set(gc.folkPersonLinkId, arr);
   }
 
   const invitationsByPerson = new Map<
@@ -263,6 +310,43 @@ export async function listContactsDirectory(
       }
     }
 
+    const personGoldContacts = goldContactsByPerson.get(person.id) ?? [];
+    const primaryGoldContact =
+      personGoldContacts.find((gc) => gc.isPrimaryDecisionMaker) ??
+      personGoldContacts[0] ??
+      null;
+    const goldAccountId =
+      primaryGoldContact?.goldAccountId ??
+      (person.folkCompanyLinkId
+        ? goldByCompanyId.get(person.folkCompanyLinkId) ?? null
+        : null);
+
+    if (opts?.onlyGoldList && !goldAccountId) {
+      continue;
+    }
+
+    const goldAccountCompanyName = goldAccountId
+      ? goldById.get(goldAccountId)?.companyName ?? company?.name ?? null
+      : null;
+    const goldRoleCategory = primaryGoldContact?.roleCategory ?? null;
+    const isPrimaryDecisionMaker = personGoldContacts.some(
+      (gc) => gc.isPrimaryDecisionMaker,
+    );
+    const goldCoverageStatus = primaryGoldContact?.coverageStatus ?? null;
+    const goldContactNotes =
+      personGoldContacts
+        .map((gc) => gc.notes?.trim())
+        .filter((n): n is string => Boolean(n))
+        .join(" · ") || null;
+
+    for (const gc of personGoldContacts) {
+      const trimmedNote = gc.notes?.trim();
+      if (trimmedNote) {
+        hasNotes = true;
+        notesSnippets.push(trimmedNote);
+      }
+    }
+
     const latest = personInvs[0] ?? null;
     const effectiveSuppressed =
       person.contactSuppressed ||
@@ -270,12 +354,6 @@ export async function listContactsDirectory(
         folkPersonLinkId: person.id,
         recipientAddress: person.email,
       });
-
-    const goldAccountId =
-      goldByPersonId.get(person.id) ??
-      (person.folkCompanyLinkId
-        ? goldByCompanyId.get(person.folkCompanyLinkId) ?? null
-        : null);
 
     const item: ContactDirectoryItem = {
       id: person.id,
@@ -303,6 +381,11 @@ export async function listContactsDirectory(
       queuedLocales,
       hasNotes,
       goldAccountId,
+      goldAccountCompanyName,
+      goldRoleCategory,
+      isPrimaryDecisionMaker,
+      goldCoverageStatus,
+      goldContactNotes,
       searchableNotes: notesSnippets,
       searchableBreakfasts: breakfastTitles,
       searchableLocales: Array.from(breakfastLocales),
@@ -319,6 +402,12 @@ export async function listContactsDirectory(
           breakfastTitles: item.searchableBreakfasts,
           breakfastLocales: item.searchableLocales,
           notesSnippets: item.searchableNotes,
+          tags: [
+            item.goldAccountId ? "gold list" : "",
+            item.goldAccountCompanyName ?? "",
+            formatRoleCategoryLabel(item.goldRoleCategory),
+            formatCoverageStatusLabel(item.goldCoverageStatus),
+          ].filter(Boolean),
         },
         qNormalized,
       )
@@ -390,6 +479,7 @@ export async function loadContactFullHistory(
     queueRows,
     goldContactRows,
     goldCompanyRows,
+    followUpRows,
     activityRows,
     messageRows,
     userRows,
@@ -412,8 +502,16 @@ export async function loadContactFullHistory(
       .where(eq(schema.localeCarryForwardQueue.folkPersonLinkId, person.id)),
     db
       .select({
+        id: schema.goldAccountContacts.id,
         goldAccountId: schema.goldAccounts.id,
         companyName: schema.folkCompaniesLink.name,
+        accountStatus: schema.goldAccounts.status,
+        ownerUserId: schema.goldAccounts.ownerUserId,
+        roleCategory: schema.goldAccountContacts.roleCategory,
+        isPrimaryDecisionMaker:
+          schema.goldAccountContacts.isPrimaryDecisionMaker,
+        coverageStatus: schema.goldAccountContacts.coverageStatus,
+        notes: schema.goldAccountContacts.notes,
       })
       .from(schema.goldAccountContacts)
       .innerJoin(
@@ -424,13 +522,14 @@ export async function loadContactFullHistory(
         schema.folkCompaniesLink,
         eq(schema.goldAccounts.folkCompanyLinkId, schema.folkCompaniesLink.id),
       )
-      .where(eq(schema.goldAccountContacts.folkPersonLinkId, person.id))
-      .limit(1),
+      .where(eq(schema.goldAccountContacts.folkPersonLinkId, person.id)),
     person.folkCompanyLinkId
       ? db
           .select({
             goldAccountId: schema.goldAccounts.id,
             companyName: schema.folkCompaniesLink.name,
+            accountStatus: schema.goldAccounts.status,
+            ownerUserId: schema.goldAccounts.ownerUserId,
           })
           .from(schema.goldAccounts)
           .innerJoin(
@@ -445,6 +544,12 @@ export async function loadContactFullHistory(
           )
           .limit(1)
       : Promise.resolve([]),
+    db
+      .select()
+      .from(schema.followUpActions)
+      .where(eq(schema.followUpActions.folkPersonLinkId, person.id))
+      .orderBy(asc(schema.followUpActions.dueDate))
+      .limit(30),
     db
       .select()
       .from(schema.outreachActivities)
@@ -477,6 +582,9 @@ export async function loadContactFullHistory(
   }
   for (const q of queueRows) {
     eventIds.add(q.sourceEventId);
+  }
+  for (const fu of followUpRows) {
+    if (fu.breakfastEventId) eventIds.add(fu.breakfastEventId);
   }
   for (const a of activityRows) {
     if (a.breakfastEventId) eventIds.add(a.breakfastEventId);
@@ -596,6 +704,56 @@ export async function loadContactFullHistory(
 
   const goldLink = goldContactRows[0] ?? goldCompanyRows[0] ?? null;
 
+  const goldMemberships =
+    goldContactRows.length > 0
+      ? goldContactRows.map((gc) => ({
+          id: gc.id,
+          goldAccountId: gc.goldAccountId,
+          companyName: gc.companyName,
+          accountStatus: gc.accountStatus,
+          ownerName: userNameById.get(gc.ownerUserId) ?? null,
+          roleCategory: gc.roleCategory,
+          isPrimaryDecisionMaker: gc.isPrimaryDecisionMaker,
+          coverageStatus: gc.coverageStatus,
+          notes: gc.notes ?? null,
+        }))
+      : goldCompanyRows.map((ga) => ({
+          id: ga.goldAccountId,
+          goldAccountId: ga.goldAccountId,
+          companyName: ga.companyName,
+          accountStatus: ga.accountStatus,
+          ownerName: userNameById.get(ga.ownerUserId) ?? null,
+          roleCategory: null,
+          isPrimaryDecisionMaker: false,
+          coverageStatus: null,
+          notes: null,
+        }));
+
+  const startOfTodayUtc = new Date(nowMs);
+  startOfTodayUtc.setUTCHours(0, 0, 0, 0);
+
+  const followUpActions = followUpRows.map((fu) => {
+    const isActive = fu.status === "open" || fu.status === "needs_review";
+    return {
+      id: fu.id,
+      title: fu.title,
+      notes: fu.notes ?? null,
+      dueDate: fu.dueDate.toISOString(),
+      status: fu.status,
+      ownerName: userNameById.get(fu.ownerUserId) ?? null,
+      breakfastEventId: fu.breakfastEventId ?? null,
+      breakfastTitle: fu.breakfastEventId
+        ? eventById.get(fu.breakfastEventId)?.title ?? null
+        : null,
+      goldAccountId: fu.goldAccountId ?? null,
+      isOverdue: isActive && fu.dueDate < startOfTodayUtc,
+    };
+  });
+
+  const openFollowUpCount = followUpActions.filter(
+    (a) => a.status === "open" || a.status === "needs_review",
+  ).length;
+
   return {
     person: {
       id: person.id,
@@ -625,7 +783,10 @@ export async function loadContactFullHistory(
       declinedCount: invitations.filter((i) => i.responseStatus === "declined")
         .length,
       activeQueueCount: activeQueues.length,
+      openFollowUpCount,
     },
+    goldMemberships,
+    followUpActions,
     activeQueues,
     invitations,
     outreachActivities: activityRows.map((a) => ({

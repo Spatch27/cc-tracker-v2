@@ -6,6 +6,7 @@ import {
   Ban,
   Building2,
   CalendarDays,
+  Clock3,
   Crown,
   ExternalLink,
   FileText,
@@ -16,8 +17,10 @@ import {
 import {
   formatAttendanceLabel,
   formatChaseStatusLabel,
+  formatCoverageStatusLabel,
   formatInvitationHistoryLine,
   formatResponseStatusLabel,
+  formatRoleCategoryLabel,
   formatWaitlistLabel,
 } from "@/lib/contacts/format";
 import type { ContactFullHistory } from "@/lib/contacts/queries";
@@ -43,8 +46,22 @@ export function ContactHistoryClient({
 }: {
   contact: ContactFullHistory;
 }) {
-  const { person, summary, activeQueues, invitations, outreachActivities, messages } =
-    contact;
+  const {
+    person,
+    summary,
+    goldMemberships,
+    followUpActions,
+    activeQueues,
+    invitations,
+    outreachActivities,
+    messages,
+  } = contact;
+  const openActions = followUpActions.filter(
+    (a) => a.status === "open" || a.status === "needs_review",
+  );
+  const closedActions = followUpActions.filter(
+    (a) => a.status !== "open" && a.status !== "needs_review",
+  );
 
   return (
     <div className="space-y-6">
@@ -59,6 +76,10 @@ export function ContactHistoryClient({
         <span>·</span>
         <Link href="/breakfasts" className="hover:text-foreground">
           CMO Breakfasts
+        </Link>
+        <span>·</span>
+        <Link href="/gold-lists" className="hover:text-foreground">
+          Gold Lists
         </Link>
       </div>
 
@@ -182,6 +203,170 @@ export function ContactHistoryClient({
             ))}
           </div>
         </div>
+      )}
+
+      {/* Gold List */}
+      {goldMemberships.length > 0 && (
+        <section className="space-y-3">
+          <div className="flex items-center gap-2">
+            <Crown className="h-4 w-4 text-accent" />
+            <h2 className="text-base font-semibold text-foreground">
+              Gold List ({goldMemberships.length})
+            </h2>
+          </div>
+
+          <div className="space-y-3">
+            {goldMemberships.map((m) => (
+              <div
+                key={m.id}
+                className="rounded-xl border border-border bg-surface p-4 space-y-3"
+              >
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div className="space-y-0.5">
+                    <Link
+                      href={`/gold-lists/${m.goldAccountId}`}
+                      className="text-sm font-semibold text-foreground hover:text-accent inline-flex items-center gap-1.5"
+                    >
+                      {m.companyName}
+                      <span aria-hidden="true">→</span>
+                    </Link>
+                    <p className="text-[11px] text-muted">
+                      Status: <span className="text-foreground">{m.accountStatus}</span>
+                      {m.ownerName ? (
+                        <>
+                          {" "}
+                          · Account owner:{" "}
+                          <span className="text-foreground">{m.ownerName}</span>
+                        </>
+                      ) : null}
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                    {m.isPrimaryDecisionMaker && (
+                      <span className="rounded-full border border-accent/40 bg-accent/10 px-2.5 py-0.5 font-medium text-accent">
+                        Primary Decision Maker
+                      </span>
+                    )}
+                    {m.roleCategory && (
+                      <span className="rounded-full border border-border bg-surface-elevated px-2.5 py-0.5 text-foreground">
+                        {formatRoleCategoryLabel(m.roleCategory)}
+                      </span>
+                    )}
+                    {m.coverageStatus && (
+                      <span
+                        className={`rounded-full border px-2.5 py-0.5 font-medium ${
+                          m.coverageStatus === "mapped"
+                            ? "border-success/40 bg-success/10 text-success"
+                            : m.coverageStatus === "gap"
+                              ? "border-warning/40 bg-warning/10 text-warning"
+                              : "border-border bg-surface-elevated text-muted"
+                        }`}
+                      >
+                        {formatCoverageStatusLabel(m.coverageStatus)}
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                {m.notes && (
+                  <div className="rounded-lg border border-border bg-surface-elevated px-3 py-2 text-xs space-y-1">
+                    <p className="font-semibold text-foreground inline-flex items-center gap-1.5">
+                      <FileText className="h-3.5 w-3.5 text-warning" />
+                      Gold List Notes
+                    </p>
+                    <p className="text-foreground whitespace-pre-wrap">{m.notes}</p>
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {/* Open Follow-up Actions */}
+      {followUpActions.length > 0 && (
+        <section className="space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Clock3 className="h-4 w-4 text-accent" />
+              <h2 className="text-base font-semibold text-foreground">
+                Follow-up Actions ({openActions.length} open)
+              </h2>
+            </div>
+            <Link
+              href="/actions"
+              className="text-xs text-accent hover:underline"
+            >
+              Open Actions &amp; Timeline →
+            </Link>
+          </div>
+
+          {openActions.length > 0 && (
+            <div className="rounded-xl border border-border bg-surface divide-y divide-border">
+              {openActions.map((a) => (
+                <div key={a.id} className="p-4 space-y-1.5 text-xs">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <span className="font-semibold text-foreground">
+                      {a.title}
+                    </span>
+                    <div className="flex flex-wrap items-center gap-1.5 shrink-0 text-[11px]">
+                      {a.status === "needs_review" && (
+                        <span className="rounded-full border border-warning/40 bg-warning/10 px-2 py-0.5 font-medium text-warning">
+                          Needs review
+                        </span>
+                      )}
+                      <span
+                        className={`rounded-full border px-2 py-0.5 font-medium ${
+                          a.isOverdue
+                            ? "border-danger/40 bg-danger/10 text-danger"
+                            : "border-border bg-surface-elevated text-muted"
+                        }`}
+                      >
+                        {a.isOverdue ? "Overdue · " : "Due "}
+                        {new Date(a.dueDate).toLocaleDateString("en-GB")}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted">
+                    {a.ownerName && <span>Owner: {a.ownerName}</span>}
+                    {a.breakfastTitle && a.breakfastEventId && (
+                      <Link
+                        href={`/breakfasts/${a.breakfastEventId}`}
+                        className="text-accent hover:underline"
+                      >
+                        {a.breakfastTitle}
+                      </Link>
+                    )}
+                  </div>
+                  {a.notes && (
+                    <p className="text-muted whitespace-pre-wrap pt-0.5">
+                      {a.notes}
+                    </p>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+
+          {closedActions.length > 0 && (
+            <details className="rounded-xl border border-border bg-surface p-3.5 text-xs">
+              <summary className="cursor-pointer select-none font-medium text-muted hover:text-foreground">
+                Completed / past actions ({closedActions.length})
+              </summary>
+              <div className="mt-3 divide-y divide-border rounded-lg border border-border bg-surface-elevated">
+                {closedActions.map((a) => (
+                  <div key={a.id} className="p-3 flex items-center justify-between gap-2">
+                    <span className="text-foreground">{a.title}</span>
+                    <span className="text-[11px] text-muted shrink-0">
+                      {a.status} · {new Date(a.dueDate).toLocaleDateString("en-GB")}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </details>
+          )}
+        </section>
       )}
 
       {/* Breakfast History */}

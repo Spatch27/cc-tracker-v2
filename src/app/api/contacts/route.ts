@@ -15,6 +15,7 @@ export async function GET(request: Request) {
     const q = url.searchParams.get("q") ?? undefined;
     const onlyInviteesParam = url.searchParams.get("onlyInvitees");
     const onlyBreakfastInvitees = onlyInviteesParam === "true";
+    const onlyGoldList = url.searchParams.get("onlyGoldList") === "true";
     const rawLimit = Number.parseInt(url.searchParams.get("limit") ?? "100", 10);
     const limit = Number.isFinite(rawLimit)
       ? Math.max(1, Math.min(500, rawLimit))
@@ -24,6 +25,7 @@ export async function GET(request: Request) {
     const contacts = await listContactsDirectory(db, {
       q,
       onlyBreakfastInvitees,
+      onlyGoldList,
       limit,
     });
 
