@@ -27,6 +27,11 @@ import {
   listGoldAccountsSummary,
   loadGoldAccountWorkspace,
 } from "@/lib/gold-lists/queries";
+import {
+  mutateGoldAccountContact,
+  recordGoldAccountIntel,
+  recordGoldAccountSignal,
+} from "@/lib/gold-lists/mutations";
 import { recordAuditEvent } from "@/lib/governance/audit";
 import {
   findSuppressedRecipient,
@@ -119,7 +124,7 @@ export const MCP_TOOLS: readonly McpToolDefinition[] = [
   {
     name: "submit_research_proposal",
     description:
-      "Submit proposed Folk or tracker updates with evidence, source URL/note, and base snapshot into pending_review. Never writes directly to Folk. Folk updates allow only: person updates (firstName, lastName, jobTitle, description, emails, urls), company updates (name, description, urls, industries), new person creation (firstName, lastName, fullName, jobTitle, description, emails, urls, companies, groups). Tracker updates allow: breakfast_event (venueName, venueAddress, bookingStatus, bookingReference, venueContact, bookingDocsUrl, depositAmountPence, depositDueDate, depositInvoiceRef, depositPaid, balanceAmountPence, balanceDueDate, balanceInvoiceRef, balancePaid, prereadUrl, prereadNotes, title, locale, eventDate, totalCapacity, status) and gold_account (status, marketingTeamSize, fitNotes, legacySetupNotes). Unsupported fields fail closed instead of silently succeeding.",
+      "Submit proposed Folk or tracker updates with evidence, source URL/note, and base snapshot into pending_review. Never writes directly to Folk. Folk updates allow only: person updates (firstName, lastName, jobTitle, description, emails, urls), company updates (name, description, urls, industries), new person creation (firstName, lastName, fullName, jobTitle, description, emails, urls, companies, groups). Tracker updates allow: breakfast_event and gold_account (status, marketingTeamSize, fitNotes, legacySetupNotes). For tracker-only Gold List contact status (former/gap), buying signals, or Team/Process/Data/Tech notes, use update_gold_account_contact, add_gold_account_signal, and add_gold_account_intel directly.",
     requiredScope: "propose:research",
     inputSchema: {
       type: "object",
@@ -274,6 +279,93 @@ export const MCP_TOOLS: readonly McpToolDefinition[] = [
         idempotencyKey: { type: "string" },
       },
       required: ["eventId", "invitationId"],
+    },
+  },
+  {
+    name: "update_gold_account_contact",
+    description:
+      "Update a mapped Gold List contact in the tracker (e.g. mark Former when someone has left the company, change roleCategory, or edit notes) or record a missing role Gap. Tracker-only: never modifies Folk CRM. Records full audit logs.",
+    requiredScope: "propose:research",
+    inputSchema: {
+      type: "object",
+      properties: {
+        goldAccountId: { type: "string", description: "UUID of the Gold List account." },
+        operation: {
+          type: "string",
+          enum: ["update", "add_gap"],
+          description: "Defaults to 'update'. Use 'add_gap' when adding an unmapped role gap.",
+        },
+        contactId: {
+          type: "string",
+          description: "UUID of the goldAccountContacts row (from get_gold_account_context.contacts[].id).",
+        },
+        folkPersonLinkId: {
+          type: "string",
+          description: "Optional folkPersonLinkId if contactId is not known.",
+        },
+        coverageStatus: {
+          type: "string",
+          enum: ["mapped", "gap", "former"],
+          description: "Set to 'former' when the person has left this company.",
+        },
+        roleCategory: {
+          type: "string",
+          enum: ["cmo", "vp_marketing", "marketing_director", "marketing_ops", "other"],
+        },
+        isPrimaryDecisionMaker: { type: "boolean" },
+        notes: { type: "string", description: "Short role/status note stored on this Gold List contact." },
+        sourceNote: { type: "string", description: "Optional source/audit note explaining the change." },
+      },
+      required: ["goldAccountId"],
+    },
+  },
+  {
+    name: "add_gold_account_signal",
+    description:
+      "Record a buying signal (e.g. leadership_change, funding, consolidation, acquisition) on a Gold List account in the tracker, deduplicating identical titles. Tracker-only: never modifies Folk CRM.",
+    requiredScope: "propose:research",
+    inputSchema: {
+      type: "object",
+      properties: {
+        goldAccountId: { type: "string", description: "UUID of the Gold List account." },
+        signalType: {
+          type: "string",
+          enum: [
+            "leadership_change",
+            "funding",
+            "consolidation",
+            "integration",
+            "acquisition",
+            "other",
+          ],
+        },
+        title: { type: "string", description: "Concise headline (e.g. 'Arfan Sabir left N Brown Group')." },
+        details: { type: "string", description: "Optional supporting detail." },
+        factType: { type: "string", enum: ["verified", "interpretation", "unknown"] },
+        signalDate: { type: "string", description: "Optional ISO date string." },
+        sourceUrl: { type: "string" },
+        sourceNote: { type: "string" },
+      },
+      required: ["goldAccountId", "signalType", "title"],
+    },
+  },
+  {
+    name: "add_gold_account_intel",
+    description:
+      "Add Team, Process, Data, or Tech intelligence to a Gold List account picture in the tracker, deduplicating identical summaries. Tracker-only: never modifies Folk CRM.",
+    requiredScope: "propose:research",
+    inputSchema: {
+      type: "object",
+      properties: {
+        goldAccountId: { type: "string", description: "UUID of the Gold List account." },
+        dimension: { type: "string", enum: ["team", "process", "data", "tech"] },
+        summary: { type: "string", description: "Concise intelligence note." },
+        factType: { type: "string", enum: ["verified", "interpretation", "unknown"] },
+        evidenceDate: { type: "string", description: "Optional ISO date string." },
+        sourceUrl: { type: "string" },
+        sourceNote: { type: "string" },
+      },
+      required: ["goldAccountId", "dimension", "summary"],
     },
   },
   {
@@ -507,6 +599,48 @@ const proposeInviteeStatusArgsSchema = z
       message: "Provide responseStatus and/or chaseStatus.",
     },
   );
+
+const updateGoldContactArgsSchema = z.object({
+  goldAccountId: z.string().uuid(),
+  operation: z.enum(["update", "add_gap"]).optional(),
+  contactId: z.string().uuid().nullable().optional(),
+  folkPersonLinkId: z.string().uuid().nullable().optional(),
+  coverageStatus: z.enum(["mapped", "gap", "former"]).optional(),
+  roleCategory: z
+    .enum(["cmo", "vp_marketing", "marketing_director", "marketing_ops", "other"])
+    .optional(),
+  isPrimaryDecisionMaker: z.boolean().optional(),
+  notes: z.string().max(1000).nullable().optional(),
+  sourceNote: z.string().max(500).nullable().optional(),
+});
+
+const addGoldSignalArgsSchema = z.object({
+  goldAccountId: z.string().uuid(),
+  signalType: z.enum([
+    "leadership_change",
+    "funding",
+    "consolidation",
+    "integration",
+    "acquisition",
+    "other",
+  ]),
+  title: z.string().min(1).max(240),
+  details: z.string().max(2000).nullable().optional(),
+  factType: z.enum(["verified", "interpretation", "unknown"]).optional(),
+  signalDate: z.string().nullable().optional(),
+  sourceUrl: z.string().max(500).nullable().optional(),
+  sourceNote: z.string().max(500).nullable().optional(),
+});
+
+const addGoldIntelArgsSchema = z.object({
+  goldAccountId: z.string().uuid(),
+  dimension: z.enum(["team", "process", "data", "tech"]),
+  summary: z.string().min(1).max(2000),
+  factType: z.enum(["verified", "interpretation", "unknown"]).optional(),
+  evidenceDate: z.string().nullable().optional(),
+  sourceUrl: z.string().max(500).nullable().optional(),
+  sourceNote: z.string().max(500).nullable().optional(),
+});
 
 function buildAgentHistoryNote(
   agentName: string,
@@ -912,6 +1046,41 @@ export function createDefaultMcpHandlers(agent: AgentIdentityRecord): McpToolHan
       });
 
       return { proposal };
+    },
+
+    async update_gold_account_contact(args) {
+      if (!isDatabaseConfigured()) throw new Error("Database is not configured");
+      const input = updateGoldContactArgsSchema.parse(args);
+      return mutateGoldAccountContact(getDb(), {
+        ...input,
+        actorType: "agent",
+        actorUserId: null,
+        actorAgentId: agent.id,
+      });
+    },
+
+    async add_gold_account_signal(args) {
+      if (!isDatabaseConfigured()) throw new Error("Database is not configured");
+      const input = addGoldSignalArgsSchema.parse(args);
+      return recordGoldAccountSignal(getDb(), {
+        ...input,
+        actorType: "agent",
+        actorUserId: null,
+        actorAgentId: agent.id,
+        actorLabel: agent.name,
+      });
+    },
+
+    async add_gold_account_intel(args) {
+      if (!isDatabaseConfigured()) throw new Error("Database is not configured");
+      const input = addGoldIntelArgsSchema.parse(args);
+      return recordGoldAccountIntel(getDb(), {
+        ...input,
+        actorType: "agent",
+        actorUserId: null,
+        actorAgentId: agent.id,
+        actorLabel: agent.name,
+      });
     },
 
     async get_proposal_status(args) {

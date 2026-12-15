@@ -78,6 +78,40 @@ vi.mock("@/lib/governance/audit", () => ({
   recordAuditEvent: vi.fn(async () => {}),
 }));
 
+const goldMocks = vi.hoisted(() => ({
+  mutateGoldAccountContact: vi.fn(async (_db: unknown, input: Record<string, unknown>) => ({
+    contact: {
+      id: "77777777-7777-4777-8777-777777777777",
+      goldAccountId: input.goldAccountId,
+      folkPersonLinkId: input.folkPersonLinkId ?? null,
+      roleCategory: input.roleCategory ?? "cmo",
+      isPrimaryDecisionMaker: input.coverageStatus === "former" ? false : true,
+      coverageStatus: input.coverageStatus ?? "mapped",
+      notes: input.notes ?? null,
+    },
+  })),
+  recordGoldAccountSignal: vi.fn(async (_db: unknown, input: Record<string, unknown>) => ({
+    signal: {
+      id: "88888888-8888-4888-8888-888888888888",
+      goldAccountId: input.goldAccountId,
+      signalType: input.signalType,
+      title: input.title,
+    },
+    deduplicated: false,
+  })),
+  recordGoldAccountIntel: vi.fn(async (_db: unknown, input: Record<string, unknown>) => ({
+    intelligence: {
+      id: "99999999-9999-4999-8999-999999999999",
+      goldAccountId: input.goldAccountId,
+      dimension: input.dimension,
+      summary: input.summary,
+    },
+    deduplicated: false,
+  })),
+}));
+
+vi.mock("@/lib/gold-lists/mutations", () => goldMocks);
+
 vi.mock("@/db", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/db")>();
   return {
@@ -783,5 +817,104 @@ describe("Tracker MCP server (Phase 4)", () => {
     expect(batchPayload.succeededCount).toBe(2);
     expect(batchPayload.failedCount).toBe(0);
     expect(applyBreakfastInvitationUpdate).toHaveBeenCalledTimes(2);
+  });
+
+  it("allows propose:research agents to update Gold List contacts, log buying signals, and add TPDT intel via tracker-only tools", async () => {
+    const readOnlyAgent = createTestAgent(["read:context"]);
+    const researchAgent = createTestAgent(["read:context", "propose:research"]);
+    const goldAccountId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const contactId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+
+    const readList = await handleMcpJsonRpc(
+      { jsonrpc: "2.0", id: 40, method: "tools/list" },
+      { agent: readOnlyAgent },
+    );
+    const readTools = (
+      readList.body?.result as { tools: Array<{ name: string }> }
+    ).tools.map((t) => t.name);
+    expect(readTools).not.toContain("update_gold_account_contact");
+    expect(readTools).not.toContain("add_gold_account_signal");
+    expect(readTools).not.toContain("add_gold_account_intel");
+
+    for (const toolName of [
+      "update_gold_account_contact",
+      "add_gold_account_signal",
+      "add_gold_account_intel",
+    ]) {
+      const denied = await handleMcpJsonRpc(
+        {
+          jsonrpc: "2.0",
+          id: 41,
+          method: "tools/call",
+          params: { name: toolName, arguments: { goldAccountId } },
+        },
+        { agent: readOnlyAgent },
+      );
+      expect((denied.body?.error as { code?: number } | undefined)?.code).toBe(-32003);
+    }
+
+    const contactRes = await handleMcpJsonRpc(
+      {
+        jsonrpc: "2.0",
+        id: 42,
+        method: "tools/call",
+        params: {
+          name: "update_gold_account_contact",
+          arguments: {
+            goldAccountId,
+            contactId,
+            coverageStatus: "former",
+            notes: "Arfan Sabir no longer at N Brown Group",
+          },
+        },
+      },
+      { agent: researchAgent },
+    );
+    expect(contactRes.status).toBe(200);
+    const contactPayload = JSON.parse(
+      (contactRes.body?.result as { content: Array<{ text: string }> }).content[0]
+        .text,
+    );
+    expect(contactPayload.contact.coverageStatus).toBe("former");
+    expect(contactPayload.contact.isPrimaryDecisionMaker).toBe(false);
+
+    const signalRes = await handleMcpJsonRpc(
+      {
+        jsonrpc: "2.0",
+        id: 43,
+        method: "tools/call",
+        params: {
+          name: "add_gold_account_signal",
+          arguments: {
+            goldAccountId,
+            signalType: "leadership_change",
+            title: "Arfan Sabir left N Brown Group",
+          },
+        },
+      },
+      { agent: researchAgent },
+    );
+    expect(signalRes.status).toBe(200);
+
+    const intelRes = await handleMcpJsonRpc(
+      {
+        jsonrpc: "2.0",
+        id: 44,
+        method: "tools/call",
+        params: {
+          name: "add_gold_account_intel",
+          arguments: {
+            goldAccountId,
+            dimension: "team",
+            summary: "Interim marketing leadership transition underway",
+          },
+        },
+      },
+      { agent: researchAgent },
+    );
+    expect(intelRes.status).toBe(200);
+    expect(goldMocks.mutateGoldAccountContact).toHaveBeenCalledTimes(1);
+    expect(goldMocks.recordGoldAccountSignal).toHaveBeenCalledTimes(1);
+    expect(goldMocks.recordGoldAccountIntel).toHaveBeenCalledTimes(1);
   });
 });
