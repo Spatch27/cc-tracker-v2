@@ -1,6 +1,7 @@
 import { and, eq } from "drizzle-orm";
 import type { AppDatabase } from "@/db";
 import { schema } from "@/db";
+import type { FolkClientInterface } from "@/lib/folk/types";
 import { recordAuditEvent } from "@/lib/governance/audit";
 
 export class GoldListMutationError extends Error {
@@ -37,9 +38,9 @@ export type GoldFactType = "verified" | "interpretation" | "unknown";
 async function assertGoldAccountExists(
   db: AppDatabase,
   goldAccountId: string,
-): Promise<void> {
+) {
   const [account] = await db
-    .select({ id: schema.goldAccounts.id })
+    .select()
     .from(schema.goldAccounts)
     .where(eq(schema.goldAccounts.id, goldAccountId))
     .limit(1);
@@ -47,6 +48,7 @@ async function assertGoldAccountExists(
   if (!account) {
     throw new GoldListMutationError("Gold account not found", 404);
   }
+  return account;
 }
 
 function parseOptionalTimestamp(
@@ -273,7 +275,7 @@ export async function recordGoldAccountSignal(
 
   const normalizedTitle = trimmedTitle.toLowerCase();
   const duplicate = existingRows.find(
-    (row) => row.title.trim().toLowerCase() === normalizedTitle,
+    (row) => !row.supersededAt && row.title.trim().toLowerCase() === normalizedTitle,
   );
   if (duplicate) {
     return { signal: duplicate, deduplicated: true };
@@ -404,4 +406,366 @@ export async function recordGoldAccountIntel(
   });
 
   return { intelligence: created, deduplicated: false };
+}
+
+export async function mapContactToGoldAccount(
+  db: AppDatabase,
+  input: {
+    goldAccountId: string;
+    folkPersonLinkId?: string | null;
+    folkPersonId?: string | null;
+    roleCategory: GoldRoleCategory;
+    isPrimaryDecisionMaker?: boolean;
+    notes?: string | null;
+    sourceNote?: string | null;
+    folkClient?: FolkClientInterface | null;
+    actorType: "human" | "agent";
+    actorUserId?: string | null;
+    actorAgentId?: string | null;
+  },
+) {
+  const account = await assertGoldAccountExists(db, input.goldAccountId);
+
+  if (!input.folkPersonLinkId && !input.folkPersonId) {
+    throw new GoldListMutationError(
+      "Provide folkPersonLinkId or folkPersonId to map a contact.",
+      400,
+    );
+  }
+
+  let personLink: typeof schema.folkPeopleLink.$inferSelect | undefined;
+
+  if (input.folkPersonLinkId) {
+    const [found] = await db
+      .select()
+      .from(schema.folkPeopleLink)
+      .where(eq(schema.folkPeopleLink.id, input.folkPersonLinkId))
+      .limit(1);
+    if (!found) {
+      throw new GoldListMutationError("Linked Folk contact not found", 404);
+    }
+    personLink = found;
+  } else if (input.folkPersonId) {
+    const trimmedFolkId = input.folkPersonId.trim();
+    const [foundByFolkId] = await db
+      .select()
+      .from(schema.folkPeopleLink)
+      .where(eq(schema.folkPeopleLink.folkPersonId, trimmedFolkId))
+      .limit(1);
+
+    if (foundByFolkId) {
+      personLink = foundByFolkId;
+    } else if (input.folkClient) {
+      const livePerson = await input.folkClient.getPerson(trimmedFolkId);
+      const fullName =
+        livePerson.fullName?.trim() ||
+        [livePerson.firstName, livePerson.lastName]
+          .filter((v): v is string => typeof v === "string" && v.trim().length > 0)
+          .join(" ")
+          .trim() ||
+        livePerson.emails?.[0] ||
+        "Unknown";
+      const email = livePerson.emails?.[0]?.trim() || null;
+      const jobTitle = livePerson.jobTitle?.trim() || null;
+      const linkedinUrl =
+        livePerson.urls?.find((u) => u.toLowerCase().includes("linkedin.com")) ??
+        null;
+
+      const [upserted] = await db
+        .insert(schema.folkPeopleLink)
+        .values({
+          folkPersonId: livePerson.id,
+          folkCompanyLinkId: account.folkCompanyLinkId,
+          fullName,
+          email,
+          jobTitle,
+          linkedinUrl,
+          lastSyncedAt: new Date(),
+          syncStatus: "linked",
+        })
+        .onConflictDoUpdate({
+          target: schema.folkPeopleLink.folkPersonId,
+          set: {
+            fullName,
+            email,
+            jobTitle,
+            linkedinUrl,
+            lastSyncedAt: new Date(),
+            updatedAt: new Date(),
+          },
+        })
+        .returning();
+      personLink = upserted;
+    } else {
+      throw new GoldListMutationError(
+        `No Folk contact link found for folkPersonId '${trimmedFolkId}'.`,
+        404,
+      );
+    }
+  }
+
+  if (!personLink) {
+    throw new GoldListMutationError("Linked Folk contact not found", 404);
+  }
+
+  const [existingContact] = await db
+    .select()
+    .from(schema.goldAccountContacts)
+    .where(
+      and(
+        eq(schema.goldAccountContacts.goldAccountId, input.goldAccountId),
+        eq(schema.goldAccountContacts.folkPersonLinkId, personLink.id),
+      ),
+    )
+    .limit(1);
+
+  if (existingContact && existingContact.coverageStatus === "mapped") {
+    return {
+      contact: existingContact,
+      person: {
+        id: personLink.id,
+        folkPersonId: personLink.folkPersonId,
+        fullName: personLink.fullName,
+        email: personLink.email,
+        jobTitle: personLink.jobTitle,
+      },
+      alreadyMapped: true,
+    };
+  }
+
+  const trimmedNotes =
+    input.notes === undefined
+      ? undefined
+      : input.notes === null
+        ? null
+        : input.notes.trim() || null;
+  const sourceNote = input.sourceNote?.trim() || null;
+
+  const [savedContact] = existingContact
+    ? await db
+        .update(schema.goldAccountContacts)
+        .set({
+          coverageStatus: "mapped",
+          roleCategory: input.roleCategory,
+          isPrimaryDecisionMaker: input.isPrimaryDecisionMaker ?? false,
+          ...(trimmedNotes !== undefined ? { notes: trimmedNotes } : {}),
+          updatedAt: new Date(),
+        })
+        .where(eq(schema.goldAccountContacts.id, existingContact.id))
+        .returning()
+    : await db
+        .insert(schema.goldAccountContacts)
+        .values({
+          goldAccountId: input.goldAccountId,
+          folkPersonLinkId: personLink.id,
+          roleCategory: input.roleCategory,
+          isPrimaryDecisionMaker: Boolean(input.isPrimaryDecisionMaker),
+          coverageStatus: "mapped",
+          notes: trimmedNotes ?? null,
+        })
+        .returning();
+
+  await recordAuditEvent({
+    actorType: input.actorType,
+    actorUserId: input.actorUserId ?? null,
+    actorAgentId: input.actorAgentId ?? null,
+    action: "gold_contact_mapped",
+    entityType: "gold_account_contact",
+    entityId: savedContact.id,
+    newValue: {
+      goldAccountId: input.goldAccountId,
+      folkPersonLinkId: personLink.id,
+      folkPersonId: personLink.folkPersonId,
+      fullName: personLink.fullName,
+      roleCategory: savedContact.roleCategory,
+      isPrimaryDecisionMaker: savedContact.isPrimaryDecisionMaker,
+      coverageStatus: savedContact.coverageStatus,
+    },
+    metadata: {
+      goldAccountId: input.goldAccountId,
+      sourceNote,
+    },
+    outcome: "succeeded",
+  });
+
+  return {
+    contact: savedContact,
+    person: {
+      id: personLink.id,
+      folkPersonId: personLink.folkPersonId,
+      fullName: personLink.fullName,
+      email: personLink.email,
+      jobTitle: personLink.jobTitle,
+    },
+    alreadyMapped: false,
+  };
+}
+
+export async function supersedeGoldAccountSignal(
+  db: AppDatabase,
+  input: {
+    goldAccountId: string;
+    signalId: string;
+    reason: string;
+    replacementSignalId?: string | null;
+    replacementSignal?: {
+      signalType: GoldSignalType;
+      title: string;
+      details?: string | null;
+      factType?: GoldFactType;
+      signalDate?: string | null;
+      sourceUrl?: string | null;
+      sourceNote?: string | null;
+    } | null;
+    actorType: "human" | "agent";
+    actorUserId?: string | null;
+    actorAgentId?: string | null;
+    actorLabel?: string | null;
+  },
+) {
+  await assertGoldAccountExists(db, input.goldAccountId);
+
+  const [existing] = await db
+    .select()
+    .from(schema.buyingSignals)
+    .where(
+      and(
+        eq(schema.buyingSignals.id, input.signalId),
+        eq(schema.buyingSignals.goldAccountId, input.goldAccountId),
+      ),
+    )
+    .limit(1);
+
+  if (!existing) {
+    throw new GoldListMutationError("Buying signal not found", 404);
+  }
+
+  if (existing.supersededAt) {
+    return {
+      signal: existing,
+      replacementSignal: null,
+      alreadySuperseded: true,
+    };
+  }
+
+  const reason = input.reason.trim();
+  if (!reason) {
+    throw new GoldListMutationError(
+      "A non-empty reason is required to supersede a buying signal.",
+      400,
+    );
+  }
+
+  let createdReplacement: typeof schema.buyingSignals.$inferSelect | null = null;
+  if (input.replacementSignal) {
+    const res = await recordGoldAccountSignal(db, {
+      goldAccountId: input.goldAccountId,
+      ...input.replacementSignal,
+      actorType: input.actorType,
+      actorUserId: input.actorUserId,
+      actorAgentId: input.actorAgentId,
+      actorLabel: input.actorLabel,
+    });
+    createdReplacement = res.signal;
+  }
+
+  const supersededBySignalId =
+    createdReplacement?.id ?? input.replacementSignalId ?? null;
+
+  const [updated] = await db
+    .update(schema.buyingSignals)
+    .set({
+      supersededAt: new Date(),
+      supersededReason: reason,
+      supersededBySignalId,
+    })
+    .where(
+      and(
+        eq(schema.buyingSignals.id, existing.id),
+        eq(schema.buyingSignals.goldAccountId, input.goldAccountId),
+      ),
+    )
+    .returning();
+
+  await recordAuditEvent({
+    actorType: input.actorType,
+    actorUserId: input.actorUserId ?? null,
+    actorAgentId: input.actorAgentId ?? null,
+    action: "gold_buying_signal_superseded",
+    entityType: "buying_signal",
+    entityId: updated.id,
+    previousValue: {
+      signalType: existing.signalType,
+      title: existing.title,
+    },
+    newValue: {
+      supersededAt: updated.supersededAt?.toISOString() ?? null,
+      supersededReason: updated.supersededReason,
+      supersededBySignalId: updated.supersededBySignalId,
+    },
+    metadata: {
+      goldAccountId: input.goldAccountId,
+    },
+    outcome: "succeeded",
+  });
+
+  return {
+    signal: updated,
+    replacementSignal: createdReplacement,
+    alreadySuperseded: false,
+  };
+}
+
+export async function setGoldAccountHold(
+  db: AppDatabase,
+  input: {
+    goldAccountId: string;
+    holdUntil: string | null;
+    holdReason?: string | null;
+    sourceNote?: string | null;
+    actorType: "human" | "agent";
+    actorUserId?: string | null;
+    actorAgentId?: string | null;
+  },
+) {
+  const existing = await assertGoldAccountExists(db, input.goldAccountId);
+
+  const parsedHoldUntil = input.holdUntil
+    ? parseOptionalTimestamp("holdUntil", input.holdUntil)
+    : null;
+  const nextHoldReason =
+    parsedHoldUntil === null ? null : input.holdReason?.trim() || null;
+
+  const [updated] = await db
+    .update(schema.goldAccounts)
+    .set({
+      holdUntil: parsedHoldUntil,
+      holdReason: nextHoldReason,
+      updatedAt: new Date(),
+    })
+    .where(eq(schema.goldAccounts.id, input.goldAccountId))
+    .returning();
+
+  await recordAuditEvent({
+    actorType: input.actorType,
+    actorUserId: input.actorUserId ?? null,
+    actorAgentId: input.actorAgentId ?? null,
+    action: "gold_account_hold_updated",
+    entityType: "gold_account",
+    entityId: input.goldAccountId,
+    previousValue: {
+      holdUntil: existing.holdUntil?.toISOString() ?? null,
+      holdReason: existing.holdReason ?? null,
+    },
+    newValue: {
+      holdUntil: updated.holdUntil?.toISOString() ?? null,
+      holdReason: updated.holdReason ?? null,
+    },
+    metadata: {
+      sourceNote: input.sourceNote?.trim() || null,
+    },
+    outcome: "succeeded",
+  });
+
+  return { account: updated };
 }

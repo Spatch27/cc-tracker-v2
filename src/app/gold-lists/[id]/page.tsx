@@ -42,6 +42,10 @@ export default async function GoldAccountDetailPage({
       marketingTeamSize: raw.account.marketingTeamSize,
       legacySetupNotes: raw.account.legacySetupNotes,
       fitNotes: raw.account.fitNotes,
+      holdUntil: raw.account.holdUntil
+        ? raw.account.holdUntil.toISOString()
+        : null,
+      holdReason: raw.account.holdReason ?? null,
       legacyScoreMetadataJson: raw.account.legacyScoreMetadataJson,
       lastInteractionsSyncAt: raw.account.lastInteractionsSyncAt
         ? raw.account.lastInteractionsSyncAt.toISOString()
@@ -99,6 +103,9 @@ export default async function GoldAccountDetailPage({
       observedAt: s.observedAt.toISOString(),
       sourceUrl: s.sourceUrl,
       sourceNote: s.sourceNote,
+      supersededAt: s.supersededAt ? s.supersededAt.toISOString() : null,
+      supersededReason: s.supersededReason ?? null,
+      supersededBySignalId: s.supersededBySignalId ?? null,
     })),
     activities: raw.activities.map((a) => ({
       id: a.id,

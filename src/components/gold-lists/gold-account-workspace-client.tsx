@@ -15,6 +15,7 @@ import {
   Layers,
   MailPlus,
   MessageSquarePlus,
+  PauseCircle,
   Plus,
   RefreshCw,
   RotateCcw,
@@ -36,6 +37,7 @@ import {
   GOLD_DIMENSION_META,
   GOLD_ROLE_LABELS,
   GOLD_SIGNAL_TYPE_LABELS,
+  isAccountOnHold,
   MAX_GOLD_ACCOUNTS_PER_FOUNDER,
   type AccountFitSummary,
   type GoldDimension,
@@ -50,6 +52,8 @@ export interface SerializedGoldWorkspace {
     marketingTeamSize: number | null;
     legacySetupNotes: string | null;
     fitNotes: string | null;
+    holdUntil: string | null;
+    holdReason: string | null;
     legacyScoreMetadataJson: Record<string, unknown> | null;
     lastInteractionsSyncAt: string | null;
     lastInteractionsSyncNote: string | null;
@@ -95,6 +99,9 @@ export interface SerializedGoldWorkspace {
     observedAt: string;
     sourceUrl: string | null;
     sourceNote: string | null;
+    supersededAt?: string | null;
+    supersededReason?: string | null;
+    supersededBySignalId?: string | null;
   }>;
   signals: Array<{
     id: string;
@@ -112,6 +119,9 @@ export interface SerializedGoldWorkspace {
     observedAt: string;
     sourceUrl: string | null;
     sourceNote: string | null;
+    supersededAt?: string | null;
+    supersededReason?: string | null;
+    supersededBySignalId?: string | null;
   }>;
   activities: Array<{
     id: string;
@@ -263,6 +273,21 @@ export function GoldAccountWorkspaceClient({
   );
   const [fitNotes, setFitNotes] = useState(ws.account.fitNotes ?? "");
 
+  // Hold editor
+  const [editingHold, setEditingHold] = useState(false);
+  const [holdUntilInput, setHoldUntilInput] = useState(
+    ws.account.holdUntil ? ws.account.holdUntil.slice(0, 10) : "",
+  );
+  const [holdReasonInput, setHoldReasonInput] = useState(
+    ws.account.holdReason ?? "",
+  );
+
+  // Supersede signal state
+  const [supersedingSignalId, setSupersedingSignalId] = useState<string | null>(
+    null,
+  );
+  const [supersedeReasonInput, setSupersedeReasonInput] = useState("");
+
   // Inline contact editor
   const [editingContactId, setEditingContactId] = useState<string | null>(null);
   const [editContactRole, setEditContactRole] = useState<
@@ -373,6 +398,12 @@ export function GoldAccountWorkspaceClient({
   const coveredDimensions = Array.from(
     new Set(ws.intelligence.map((i) => i.dimension)),
   );
+  const activeSignals = ws.signals.filter((s) => !s.supersededAt);
+  const supersededSignals = ws.signals.filter((s) => Boolean(s.supersededAt));
+  const accountOnHold = isAccountOnHold(
+    ws.account.holdUntil ? new Date(ws.account.holdUntil) : null,
+    referenceNow,
+  );
 
   const suggestedMoves = computeSuggestedNextMoves(
     {
@@ -386,7 +417,7 @@ export function GoldAccountWorkspaceClient({
         email: c.person?.email ?? null,
         contactSuppressed: c.person?.contactSuppressed,
       })),
-      signals: ws.signals.map((s) => ({
+      signals: activeSignals.map((s) => ({
         signalType: s.signalType,
         title: s.title,
         signalDate: s.signalDate ? new Date(s.signalDate) : null,
@@ -406,6 +437,8 @@ export function GoldAccountWorkspaceClient({
       marketingTeamSize: ws.account.marketingTeamSize,
       hasUpcomingBreakfastInvite,
       hasAvailableUpcomingBreakfasts: upcomingBreakfasts.length > 0,
+      holdUntil: ws.account.holdUntil ? new Date(ws.account.holdUntil) : null,
+      holdReason: ws.account.holdReason,
     },
     referenceNow,
   );
@@ -456,7 +489,7 @@ export function GoldAccountWorkspaceClient({
         : 0,
       breakfast,
     })),
-    ...ws.signals.map((signal) => ({
+    ...activeSignals.map((signal) => ({
       kind: "signal" as const,
       id: `sig_${signal.id}`,
       sortMs: new Date(signal.signalDate ?? signal.observedAt).getTime(),
@@ -1125,17 +1158,108 @@ export function GoldAccountWorkspaceClient({
                 <span className="text-foreground">{ws.account.fitNotes}</span>
               </span>
             )}
+            {accountOnHold && ws.account.holdUntil && (
+              <span className="inline-flex items-center gap-1 rounded-full border border-warning/40 bg-warning/10 px-2.5 py-0.5 text-[11px] font-medium text-warning">
+                <PauseCircle className="h-3 w-3" />
+                On hold until{" "}
+                {new Date(ws.account.holdUntil).toLocaleDateString("en-GB", {
+                  timeZone: "UTC",
+                })}
+                {ws.account.holdReason ? ` · ${ws.account.holdReason}` : ""}
+              </span>
+            )}
           </div>
 
-          <button
-            type="button"
-            onClick={() => setEditingFit((prev) => !prev)}
-            className="inline-flex items-center gap-1 rounded-lg border border-border bg-surface-elevated px-2.5 py-1 text-[11px] font-medium text-foreground hover:border-accent/50"
-          >
-            <Edit3 className="h-3 w-3 text-accent" />
-            {editingFit ? "Close Fit Editor" : "Edit Fit"}
-          </button>
+          <div className="flex items-center gap-2">
+            {accountOnHold && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={async () => {
+                  const ok = await patchAccount(
+                    { holdUntil: null, holdReason: null },
+                    "Cleared account hold.",
+                  );
+                  if (ok) {
+                    setHoldUntilInput("");
+                    setHoldReasonInput("");
+                    setEditingHold(false);
+                  }
+                }}
+                className="rounded-lg border border-warning/40 bg-warning/10 px-2.5 py-1 text-[11px] font-medium text-warning hover:bg-warning/20"
+              >
+                Clear Hold
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setHoldUntilInput(
+                  ws.account.holdUntil ? ws.account.holdUntil.slice(0, 10) : "",
+                );
+                setHoldReasonInput(ws.account.holdReason ?? "");
+                setEditingHold((prev) => !prev);
+              }}
+              className="inline-flex items-center gap-1 rounded-lg border border-border bg-surface-elevated px-2.5 py-1 text-[11px] font-medium text-foreground hover:border-accent/50"
+            >
+              <PauseCircle className="h-3 w-3 text-accent" />
+              {editingHold ? "Close Hold" : accountOnHold ? "Edit Hold" : "Set Hold"}
+            </button>
+            <button
+              type="button"
+              onClick={() => setEditingFit((prev) => !prev)}
+              className="inline-flex items-center gap-1 rounded-lg border border-border bg-surface-elevated px-2.5 py-1 text-[11px] font-medium text-foreground hover:border-accent/50"
+            >
+              <Edit3 className="h-3 w-3 text-accent" />
+              {editingFit ? "Close Fit Editor" : "Edit Fit"}
+            </button>
+          </div>
         </div>
+
+        {editingHold && (
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (!holdUntilInput.trim()) {
+                setBanner({
+                  kind: "error",
+                  text: "Choose a hold-until date or click Clear Hold.",
+                });
+                return;
+              }
+              const ok = await patchAccount(
+                {
+                  holdUntil: new Date(holdUntilInput).toISOString(),
+                  holdReason: holdReasonInput.trim() || null,
+                },
+                "Saved account hold.",
+              );
+              if (ok) setEditingHold(false);
+            }}
+            className="grid grid-cols-1 md:grid-cols-4 gap-3 pt-2 border-t border-border"
+          >
+            <input
+              type="date"
+              value={holdUntilInput}
+              onChange={(e) => setHoldUntilInput(e.target.value)}
+              className="rounded-lg border border-border bg-surface-elevated px-2.5 py-1.5"
+            />
+            <input
+              type="text"
+              value={holdReasonInput}
+              onChange={(e) => setHoldReasonInput(e.target.value)}
+              placeholder="Hold reason (e.g. Revisit in Jan after budget freeze)"
+              className="md:col-span-2 rounded-lg border border-border bg-surface-elevated px-2.5 py-1.5"
+            />
+            <button
+              type="submit"
+              disabled={busy}
+              className="rounded-lg bg-accent px-3 py-1.5 font-semibold text-accent-foreground"
+            >
+              Save Hold
+            </button>
+          </form>
+        )}
 
         {editingFit && (
           <form
@@ -1771,7 +1895,7 @@ export function GoldAccountWorkspaceClient({
               <div className="flex items-center justify-between gap-2">
                 <h2 className="text-sm font-semibold flex items-center gap-1.5">
                   <Sparkles className="h-4 w-4 text-accent" />
-                  Buying Signals ({ws.signals.length})
+                  Buying Signals ({activeSignals.length})
                 </h2>
                 <button
                   type="button"
@@ -1885,15 +2009,15 @@ export function GoldAccountWorkspaceClient({
                 </form>
               )}
 
-              {ws.signals.length === 0 ? (
+              {activeSignals.length === 0 ? (
                 <p className="text-xs text-muted">
-                  No buying signals recorded yet. Leadership changes, brand
+                  No active buying signals recorded yet. Leadership changes, brand
                   consolidations, or integrations appear here automatically from
                   Folk Sync or manual notes.
                 </p>
               ) : (
                 <div className="space-y-2.5">
-                  {ws.signals.map((s) => {
+                  {activeSignals.map((s) => {
                     const validUrl = safeExternalUrl(s.sourceUrl);
                     return (
                       <div
@@ -1917,6 +2041,22 @@ export function GoldAccountWorkspaceClient({
                                 s.signalDate ?? s.observedAt,
                               ).toLocaleDateString("en-GB")}
                             </span>
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => {
+                                if (supersedingSignalId === s.id) {
+                                  setSupersedingSignalId(null);
+                                  setSupersedeReasonInput("");
+                                } else {
+                                  setSupersedingSignalId(s.id);
+                                  setSupersedeReasonInput("");
+                                }
+                              }}
+                              className="text-[11px] text-muted hover:text-warning"
+                            >
+                              Supersede
+                            </button>
                             <button
                               type="button"
                               disabled={busy}
@@ -1971,10 +2111,104 @@ export function GoldAccountWorkspaceClient({
                             {s.sourceNote && <span>{s.sourceNote}</span>}
                           </div>
                         )}
+                        {supersedingSignalId === s.id && (
+                          <form
+                            onSubmit={async (e) => {
+                              e.preventDefault();
+                              if (!supersedeReasonInput.trim()) return;
+                              setBusy(true);
+                              setBanner(null);
+                              try {
+                                const res = await fetch(
+                                  `/api/gold-lists/${ws.account.id}/signals`,
+                                  {
+                                    method: "PATCH",
+                                    headers: {
+                                      "Content-Type": "application/json",
+                                    },
+                                    body: JSON.stringify({
+                                      signalId: s.id,
+                                      reason: supersedeReasonInput.trim(),
+                                    }),
+                                  },
+                                );
+                                const data = await res.json();
+                                if (!res.ok) {
+                                  setBanner({
+                                    kind: "error",
+                                    text:
+                                      data.error ??
+                                      "Failed to supersede buying signal",
+                                  });
+                                  return;
+                                }
+                                setSupersedingSignalId(null);
+                                setSupersedeReasonInput("");
+                                setBanner({
+                                  kind: "info",
+                                  text: "Marked signal as superseded (audit trail preserved).",
+                                });
+                                await refreshWorkspace();
+                              } finally {
+                                setBusy(false);
+                              }
+                            }}
+                            className="flex gap-2 pt-1.5 border-t border-border"
+                          >
+                            <input
+                              type="text"
+                              value={supersedeReasonInput}
+                              onChange={(e) =>
+                                setSupersedeReasonInput(e.target.value)
+                              }
+                              placeholder="Reason superseded (e.g. Person left role / outdated)"
+                              required
+                              className="flex-1 rounded border border-border bg-surface px-2 py-1 text-[11px]"
+                            />
+                            <button
+                              type="submit"
+                              disabled={busy}
+                              className="rounded bg-warning/20 border border-warning/40 px-2.5 py-1 text-[11px] font-medium text-warning hover:bg-warning/30"
+                            >
+                              Mark Superseded
+                            </button>
+                          </form>
+                        )}
                       </div>
                     );
                   })}
                 </div>
+              )}
+
+              {supersededSignals.length > 0 && (
+                <details className="pt-1 text-xs">
+                  <summary className="cursor-pointer select-none text-[11px] text-muted hover:text-foreground">
+                    Show {supersededSignals.length} superseded signal
+                    {supersededSignals.length === 1 ? "" : "s"}
+                  </summary>
+                  <div className="mt-2 space-y-2">
+                    {supersededSignals.map((s) => (
+                      <div
+                        key={s.id}
+                        className="rounded-lg border border-border/60 bg-surface-elevated/50 p-2.5 text-[11px] text-muted space-y-1"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-medium line-through">
+                            {s.title}
+                          </span>
+                          <span>
+                            {new Date(
+                              s.supersededAt ?? s.observedAt,
+                            ).toLocaleDateString("en-GB")}
+                          </span>
+                        </div>
+                        {s.supersededReason && (
+                          <p>Superseded: {s.supersededReason}</p>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </details>
               )}
             </div>
           </div>

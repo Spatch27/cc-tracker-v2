@@ -307,6 +307,8 @@ export const goldAccounts = pgTable("gold_accounts", {
   marketingTeamSize: integer("marketing_team_size"),
   legacySetupNotes: text("legacy_setup_notes"),
   fitNotes: text("fit_notes"),
+  holdUntil: timestamp("hold_until", { withTimezone: true }),
+  holdReason: text("hold_reason"),
   legacyScoreMetadataJson: jsonb("legacy_score_metadata_json").$type<Record<string, unknown>>(),
   lastInteractionsSyncAt: timestamp("last_interactions_sync_at", { withTimezone: true }),
   lastInteractionsSyncNote: text("last_interactions_sync_note"),
@@ -391,6 +393,9 @@ export const buyingSignals = pgTable("buying_signals", {
   sourceUrl: text("source_url"),
   sourceNote: text("source_note"),
   recordedByUserId: uuid("recorded_by_user_id").references(() => users.id),
+  supersededAt: timestamp("superseded_at", { withTimezone: true }),
+  supersededReason: text("superseded_reason"),
+  supersededBySignalId: uuid("superseded_by_signal_id"),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 });
 

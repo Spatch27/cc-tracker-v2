@@ -22,6 +22,8 @@ const patchGoldAccountSchema = z.object({
   marketingTeamSize: z.number().int().min(0).max(100000).nullable().optional(),
   legacySetupNotes: z.string().max(2000).nullable().optional(),
   fitNotes: z.string().max(2000).nullable().optional(),
+  holdUntil: z.string().nullable().optional(),
+  holdReason: z.string().max(500).nullable().optional(),
 });
 
 export async function GET(
@@ -109,6 +111,26 @@ export async function PATCH(
     }
     if (body.fitNotes !== undefined) {
       patch.fitNotes = body.fitNotes?.trim() || null;
+    }
+    if (body.holdUntil !== undefined) {
+      if (body.holdUntil === null || body.holdUntil.trim() === "") {
+        patch.holdUntil = null;
+        if (body.holdReason === undefined) {
+          patch.holdReason = null;
+        }
+      } else {
+        const parsed = new Date(body.holdUntil);
+        if (Number.isNaN(parsed.getTime())) {
+          return Response.json(
+            { error: "Invalid holdUntil date" },
+            { status: 400 },
+          );
+        }
+        patch.holdUntil = parsed;
+      }
+    }
+    if (body.holdReason !== undefined) {
+      patch.holdReason = body.holdReason?.trim() || null;
     }
 
     await db

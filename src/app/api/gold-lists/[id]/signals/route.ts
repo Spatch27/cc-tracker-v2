@@ -3,6 +3,10 @@ import { z } from "zod";
 import { getDb, isDatabaseConfigured, schema } from "@/db";
 import { errorResponse } from "@/lib/api-auth";
 import { requireFounderSession } from "@/lib/auth";
+import {
+  GoldListMutationError,
+  supersedeGoldAccountSignal,
+} from "@/lib/gold-lists/mutations";
 import { recordAuditEvent } from "@/lib/governance/audit";
 
 export const dynamic = "force-dynamic";
@@ -70,6 +74,43 @@ export async function POST(
 
     return Response.json({ signal: created }, { status: 201 });
   } catch (err) {
+    return errorResponse(err);
+  }
+}
+
+const supersedeSignalSchema = z.object({
+  signalId: z.string().uuid(),
+  reason: z.string().min(1).max(500),
+});
+
+export async function PATCH(
+  request: Request,
+  context: { params: Promise<{ id: string }> },
+) {
+  try {
+    const founder = await requireFounderSession();
+    if (!isDatabaseConfigured()) {
+      return Response.json(
+        { error: "Database is not configured" },
+        { status: 503 },
+      );
+    }
+
+    const { id: goldAccountId } = await context.params;
+    const body = supersedeSignalSchema.parse(await request.json());
+    const result = await supersedeGoldAccountSignal(getDb(), {
+      goldAccountId,
+      signalId: body.signalId,
+      reason: body.reason,
+      actorType: "human",
+      actorUserId: founder.userId,
+    });
+
+    return Response.json(result);
+  } catch (err) {
+    if (err instanceof GoldListMutationError) {
+      return Response.json({ error: err.message }, { status: err.statusCode });
+    }
     return errorResponse(err);
   }
 }

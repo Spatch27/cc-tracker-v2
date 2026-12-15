@@ -140,6 +140,7 @@ export async function listGoldAccountsSummary(db: AppDatabase) {
     typeof schema.buyingSignals.$inferSelect
   >();
   for (const s of signals) {
+    if (s.supersededAt) continue;
     if (!latestSignalByAcc.has(s.goldAccountId)) {
       latestSignalByAcc.set(s.goldAccountId, s);
     }

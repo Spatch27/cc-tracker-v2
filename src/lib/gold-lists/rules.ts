@@ -425,6 +425,18 @@ export interface SuggestedMovesInput {
   marketingTeamSize: number | null;
   hasUpcomingBreakfastInvite: boolean;
   hasAvailableUpcomingBreakfasts: boolean;
+  holdUntil?: Date | null;
+  holdReason?: string | null;
+}
+
+export function isAccountOnHold(
+  holdUntil: Date | null | undefined,
+  now: Date = new Date(),
+): boolean {
+  if (!holdUntil) return false;
+  const startOfToday = new Date(now);
+  startOfToday.setUTCHours(0, 0, 0, 0);
+  return holdUntil.getTime() >= startOfToday.getTime();
 }
 
 function pickPrimaryActiveContact<
@@ -488,6 +500,10 @@ export function computeSuggestedNextMoves(
       actionLabel: "Open Actions",
       targetActionId: needsReviewAction.id,
     });
+  }
+
+  if (isAccountOnHold(input.holdUntil, now)) {
+    return moves.slice(0, 3);
   }
 
   // 2. Overdue open action
@@ -657,11 +673,25 @@ export function computeAccountMomentumCue(
     lastActivityAt: Date | null;
     upcomingBreakfastLabel: string | null;
     dimensionsCoveredCount: number;
+    holdUntil?: Date | null;
+    holdReason?: string | null;
   },
   now: Date = new Date(),
 ): AccountMomentumCue {
   if (input.needsReviewActionsCount > 0) {
     return { label: "Reply arrived", tone: "warning", priorityScore: 100 };
+  }
+  if (isAccountOnHold(input.holdUntil, now)) {
+    const formatted = new Intl.DateTimeFormat("en-GB", {
+      day: "numeric",
+      month: "short",
+      timeZone: "UTC",
+    }).format(input.holdUntil!);
+    return {
+      label: `On hold until ${formatted}`,
+      tone: "muted",
+      priorityScore: 5,
+    };
   }
   if (input.overdueActionsCount > 0) {
     return { label: "Overdue action", tone: "danger", priorityScore: 90 };

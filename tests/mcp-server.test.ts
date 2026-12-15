@@ -108,6 +108,41 @@ const goldMocks = vi.hoisted(() => ({
     },
     deduplicated: false,
   })),
+  mapContactToGoldAccount: vi.fn(async (_db: unknown, input: Record<string, unknown>) => ({
+    contact: {
+      id: "77777777-7777-4777-8777-777777777778",
+      goldAccountId: input.goldAccountId,
+      folkPersonLinkId: input.folkPersonLinkId ?? "44444444-4444-4444-8444-444444444444",
+      roleCategory: input.roleCategory,
+      isPrimaryDecisionMaker: Boolean(input.isPrimaryDecisionMaker),
+      coverageStatus: "mapped",
+    },
+    person: {
+      id: "44444444-4444-4444-8444-444444444444",
+      folkPersonId: input.folkPersonId ?? "per_aparna",
+      fullName: "Aparna Sarin",
+      email: "aparna@hiscox.com",
+      jobTitle: "CMO",
+    },
+    alreadyMapped: false,
+  })),
+  supersedeGoldAccountSignal: vi.fn(async (_db: unknown, input: Record<string, unknown>) => ({
+    signal: {
+      id: input.signalId,
+      goldAccountId: input.goldAccountId,
+      supersededAt: new Date().toISOString(),
+      supersededReason: input.reason,
+    },
+    replacementSignal: null,
+    alreadySuperseded: false,
+  })),
+  setGoldAccountHold: vi.fn(async (_db: unknown, input: Record<string, unknown>) => ({
+    account: {
+      id: input.goldAccountId,
+      holdUntil: input.holdUntil,
+      holdReason: input.holdReason ?? null,
+    },
+  })),
 }));
 
 vi.mock("@/lib/gold-lists/mutations", () => goldMocks);
@@ -119,11 +154,25 @@ vi.mock("@/db", async (importOriginal) => {
     isDatabaseConfigured: () => true,
     getDb: () => ({
       select: () => ({
-        from: () => ({
-          where: () => ({
-            limit: async () => [routeMocks.inviteeState],
-          }),
-        }),
+        from: (table: unknown) => {
+          if (table === actual.schema.changeProposals) {
+            return {
+              orderBy: () => ({
+                limit: async (n: number) => routeMocks.proposals.slice(0, n),
+              }),
+              where: () => ({
+                orderBy: () => ({
+                  limit: async (n: number) => routeMocks.proposals.slice(0, n),
+                }),
+              }),
+            };
+          }
+          return {
+            where: () => ({
+              limit: async () => [routeMocks.inviteeState],
+            }),
+          };
+        },
       }),
     }),
   };
@@ -916,5 +965,123 @@ describe("Tracker MCP server (Phase 4)", () => {
     expect(goldMocks.mutateGoldAccountContact).toHaveBeenCalledTimes(1);
     expect(goldMocks.recordGoldAccountSignal).toHaveBeenCalledTimes(1);
     expect(goldMocks.recordGoldAccountIntel).toHaveBeenCalledTimes(1);
+  });
+
+  it("exposes map_contact_to_account, supersede_gold_account_signal, set_gold_account_hold (propose:research), and list_proposals (read:context)", async () => {
+    const readOnlyAgent = createTestAgent(["read:context"]);
+    const researchAgent = createTestAgent(["read:context", "propose:research"]);
+    const goldAccountId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const signalId = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+
+    const readList = await handleMcpJsonRpc(
+      { jsonrpc: "2.0", id: 50, method: "tools/list" },
+      { agent: readOnlyAgent },
+    );
+    const readTools = (
+      readList.body?.result as { tools: Array<{ name: string }> }
+    ).tools.map((t) => t.name);
+    expect(readTools).toContain("list_proposals");
+    expect(readTools).not.toContain("map_contact_to_account");
+    expect(readTools).not.toContain("supersede_gold_account_signal");
+    expect(readTools).not.toContain("set_gold_account_hold");
+
+    const mapRes = await handleMcpJsonRpc(
+      {
+        jsonrpc: "2.0",
+        id: 51,
+        method: "tools/call",
+        params: {
+          name: "map_contact_to_account",
+          arguments: {
+            goldAccountId,
+            folkPersonId: "per_aparna",
+            roleCategory: "cmo",
+            isPrimaryDecisionMaker: true,
+          },
+        },
+      },
+      { agent: researchAgent },
+    );
+    expect(mapRes.status).toBe(200);
+    expect(goldMocks.mapContactToGoldAccount).toHaveBeenCalledTimes(1);
+
+    const supRes = await handleMcpJsonRpc(
+      {
+        jsonrpc: "2.0",
+        id: 52,
+        method: "tools/call",
+        params: {
+          name: "supersede_gold_account_signal",
+          arguments: {
+            goldAccountId,
+            signalId,
+            reason: "Outdated headline from old spreadsheet",
+          },
+        },
+      },
+      { agent: researchAgent },
+    );
+    expect(supRes.status).toBe(200);
+    expect(goldMocks.supersedeGoldAccountSignal).toHaveBeenCalledTimes(1);
+
+    const holdRes = await handleMcpJsonRpc(
+      {
+        jsonrpc: "2.0",
+        id: 53,
+        method: "tools/call",
+        params: {
+          name: "set_gold_account_hold",
+          arguments: {
+            goldAccountId,
+            holdUntil: "2027-01-31",
+            holdReason: "Revisit in late January",
+          },
+        },
+      },
+      { agent: researchAgent },
+    );
+    expect(holdRes.status).toBe(200);
+    expect(goldMocks.setGoldAccountHold).toHaveBeenCalledTimes(1);
+
+    // Seed a proposal via submit_research_proposal and verify list_proposals reads it
+    await handleMcpJsonRpc(
+      {
+        jsonrpc: "2.0",
+        id: 54,
+        method: "tools/call",
+        params: {
+          name: "submit_research_proposal",
+          arguments: {
+            targetSystem: "folk",
+            entityType: "person",
+            entityId: "per_1",
+            folkRecordId: "per_1",
+            summary: "Update CMO note",
+            proposedChangesJson: { description: "Verified CMO note" },
+          },
+        },
+      },
+      { agent: researchAgent },
+    );
+
+    const listPropsRes = await handleMcpJsonRpc(
+      {
+        jsonrpc: "2.0",
+        id: 55,
+        method: "tools/call",
+        params: {
+          name: "list_proposals",
+          arguments: { status: "pending_review", limit: 20 },
+        },
+      },
+      { agent: readOnlyAgent },
+    );
+    expect(listPropsRes.status).toBe(200);
+    const listPropsPayload = JSON.parse(
+      (listPropsRes.body?.result as { content: Array<{ text: string }> })
+        .content[0].text,
+    );
+    expect(listPropsPayload.count).toBeGreaterThanOrEqual(1);
+    expect(listPropsPayload.proposals[0]?.summary).toBe("Update CMO note");
   });
 });

@@ -11,6 +11,7 @@ import {
   formatGoldSignalTypeLabel,
   GoldListRuleError,
   inferFolkInteractionDirection,
+  isAccountOnHold,
   MAX_GOLD_ACCOUNTS_PER_FOUNDER,
   normalizeFolkInteraction,
 } from "@/lib/gold-lists/rules";
@@ -475,5 +476,65 @@ describe("Gold-list formatting, next moves & momentum cues", () => {
     expect(breakfastCue).toEqual({ label: "Breakfast: London Feb '27", tone: "success", priorityScore: 30 });
     expect(pictureCue).toEqual({ label: "Build picture", tone: "muted", priorityScore: 25 });
     expect(activeCue).toEqual({ label: "Active", tone: "success", priorityScore: 10 });
+  });
+
+  it("pauses proactive moves and lowers cue priority while an account is on hold, while preserving reply reviews", () => {
+    const now = new Date("2026-12-15T12:00:00.000Z");
+    const holdUntil = new Date("2027-01-31T00:00:00.000Z");
+
+    expect(isAccountOnHold(holdUntil, now)).toBe(true);
+    expect(isAccountOnHold(new Date("2026-12-14T23:59:59.000Z"), now)).toBe(false);
+
+    const movesOnHoldWithReply = computeSuggestedNextMoves(
+      {
+        contacts: [],
+        signals: [],
+        activities: [],
+        actions: [
+          {
+            id: "act_reply",
+            title: "Reply from CMO",
+            status: "needs_review",
+            dueDate: new Date("2026-12-16T00:00:00.000Z"),
+          },
+          {
+            id: "act_overdue",
+            title: "Overdue chase",
+            status: "open",
+            dueDate: new Date("2026-12-10T00:00:00.000Z"),
+          },
+        ],
+        coveredDimensions: [],
+        marketingTeamSize: null,
+        hasUpcomingBreakfastInvite: false,
+        hasAvailableUpcomingBreakfasts: true,
+        holdUntil,
+        holdReason: "Paused until Jan",
+      },
+      now,
+    );
+
+    expect(movesOnHoldWithReply.map((m) => m.actionKind)).toEqual(["review_reply"]);
+
+    const holdCue = computeAccountMomentumCue(
+      {
+        mappedContactsCount: 0,
+        formerContactsCount: 1,
+        needsReviewActionsCount: 0,
+        overdueActionsCount: 2,
+        latestSignal: null,
+        lastActivityAt: null,
+        upcomingBreakfastLabel: null,
+        dimensionsCoveredCount: 0,
+        holdUntil,
+        holdReason: "Paused until Jan",
+      },
+      now,
+    );
+    expect(holdCue).toEqual({
+      label: "On hold until 31 Jan",
+      tone: "muted",
+      priorityScore: 5,
+    });
   });
 });

@@ -15,7 +15,10 @@ import {
   type ResponseStatus,
 } from "@/lib/breakfasts/rules";
 import { createFolkClientFromEnv } from "@/lib/folk/client";
-import { extractPrimaryDomain } from "@/lib/folk/reconcile";
+import {
+  extractPrimaryDomain,
+  inferMarketingRoleCategory,
+} from "@/lib/folk/reconcile";
 import { recordAuditEvent } from "@/lib/governance/audit";
 import {
   ApprovalRequiredError,
@@ -248,10 +251,91 @@ async function syncCreatedFolkPersonToTracker(params: {
       ) ?? null
     : null;
 
+  const VALID_GOLD_ROLES = new Set([
+    "cmo",
+    "vp_marketing",
+    "marketing_director",
+    "marketing_ops",
+    "other",
+  ]);
+
+  let targetGoldAccount:
+    | { id: string; folkCompanyLinkId: string }
+    | null = null;
+
+  if (
+    typeof changes._goldAccountId === "string" &&
+    UUID_REGEX.test(changes._goldAccountId)
+  ) {
+    const [matchedAccount] = await db
+      .select({
+        id: schema.goldAccounts.id,
+        folkCompanyLinkId: schema.goldAccounts.folkCompanyLinkId,
+      })
+      .from(schema.goldAccounts)
+      .where(eq(schema.goldAccounts.id, changes._goldAccountId))
+      .limit(1);
+    if (matchedAccount) {
+      targetGoldAccount = matchedAccount;
+    }
+  }
+
+  let matchedCompanyLinkId: string | null =
+    targetGoldAccount?.folkCompanyLinkId ?? null;
+
+  if (!matchedCompanyLinkId && Array.isArray(changes.companies)) {
+    for (const entry of changes.companies) {
+      if (!entry || typeof entry !== "object") continue;
+      const compObj = entry as Record<string, unknown>;
+      if (typeof compObj.id === "string" && compObj.id.trim()) {
+        const [byFolkId] = await db
+          .select({ id: schema.folkCompaniesLink.id })
+          .from(schema.folkCompaniesLink)
+          .where(eq(schema.folkCompaniesLink.folkCompanyId, compObj.id.trim()))
+          .limit(1);
+        if (byFolkId) {
+          matchedCompanyLinkId = byFolkId.id;
+          break;
+        }
+      }
+      if (typeof compObj.name === "string" && compObj.name.trim()) {
+        const wanted = compObj.name.trim().toLowerCase();
+        const allCompanies = await db
+          .select({
+            id: schema.folkCompaniesLink.id,
+            name: schema.folkCompaniesLink.name,
+          })
+          .from(schema.folkCompaniesLink);
+        const byName = allCompanies.find(
+          (c) => c.name.trim().toLowerCase() === wanted,
+        );
+        if (byName) {
+          matchedCompanyLinkId = byName.id;
+          break;
+        }
+      }
+    }
+  }
+
+  if (!targetGoldAccount && matchedCompanyLinkId) {
+    const [byCompany] = await db
+      .select({
+        id: schema.goldAccounts.id,
+        folkCompanyLinkId: schema.goldAccounts.folkCompanyLinkId,
+      })
+      .from(schema.goldAccounts)
+      .where(eq(schema.goldAccounts.folkCompanyLinkId, matchedCompanyLinkId))
+      .limit(1);
+    if (byCompany) {
+      targetGoldAccount = byCompany;
+    }
+  }
+
   const [personLink] = await db
     .insert(schema.folkPeopleLink)
     .values({
       folkPersonId: params.createdFolkId,
+      folkCompanyLinkId: matchedCompanyLinkId,
       fullName,
       email,
       jobTitle,
@@ -262,6 +346,9 @@ async function syncCreatedFolkPersonToTracker(params: {
     .onConflictDoUpdate({
       target: schema.folkPeopleLink.folkPersonId,
       set: {
+        ...(matchedCompanyLinkId
+          ? { folkCompanyLinkId: matchedCompanyLinkId }
+          : {}),
         fullName,
         email,
         jobTitle,
@@ -271,6 +358,75 @@ async function syncCreatedFolkPersonToTracker(params: {
       },
     })
     .returning();
+
+  if (targetGoldAccount && personLink) {
+    const [existingGoldContact] = await db
+      .select({ id: schema.goldAccountContacts.id })
+      .from(schema.goldAccountContacts)
+      .where(
+        and(
+          eq(schema.goldAccountContacts.goldAccountId, targetGoldAccount.id),
+          eq(schema.goldAccountContacts.folkPersonLinkId, personLink.id),
+        ),
+      )
+      .limit(1);
+
+    if (!existingGoldContact) {
+      const requestedRole =
+        typeof changes._roleCategory === "string" &&
+        VALID_GOLD_ROLES.has(changes._roleCategory)
+          ? (changes._roleCategory as
+              | "cmo"
+              | "vp_marketing"
+              | "marketing_director"
+              | "marketing_ops"
+              | "other")
+          : typeof changes.roleCategory === "string" &&
+              VALID_GOLD_ROLES.has(changes.roleCategory)
+            ? (changes.roleCategory as
+                | "cmo"
+                | "vp_marketing"
+                | "marketing_director"
+                | "marketing_ops"
+                | "other")
+            : (inferMarketingRoleCategory(jobTitle) as
+                | "cmo"
+                | "vp_marketing"
+                | "marketing_director"
+                | "marketing_ops"
+                | "other");
+
+      const [mappedContact] = await db
+        .insert(schema.goldAccountContacts)
+        .values({
+          goldAccountId: targetGoldAccount.id,
+          folkPersonLinkId: personLink.id,
+          roleCategory: requestedRole,
+          isPrimaryDecisionMaker: false,
+          coverageStatus: "mapped",
+          notes: "Auto-mapped from approved Folk contact creation proposal",
+        })
+        .returning();
+
+      if (mappedContact) {
+        await recordAuditEvent({
+          actorType: "human",
+          actorUserId: params.founderUserId,
+          action: "gold_contact_mapped",
+          entityType: "gold_account_contact",
+          entityId: mappedContact.id,
+          newValue: {
+            goldAccountId: targetGoldAccount.id,
+            folkPersonLinkId: personLink.id,
+            folkPersonId: params.createdFolkId,
+            fullName,
+            roleCategory: requestedRole,
+          },
+          outcome: "succeeded",
+        });
+      }
+    }
+  }
 
   const targetEventId =
     typeof changes._targetBreakfastEventId === "string" &&

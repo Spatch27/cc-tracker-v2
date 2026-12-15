@@ -10,6 +10,7 @@ import {
   LayoutGrid,
   List,
   Plus,
+  RefreshCw,
   Search,
   Sparkles,
   Upload,
@@ -22,6 +23,7 @@ import {
   formatGoldRoleLabel,
   formatGoldSignalTypeLabel,
   GOLD_DIMENSION_META,
+  isAccountOnHold,
   MAX_GOLD_ACCOUNTS_PER_FOUNDER,
   type AccountFitSummary,
   type GoldDimension,
@@ -37,6 +39,8 @@ export interface GoldListItem {
   folkCompanyId: string | null;
   marketingTeamSize: number | null;
   legacySetupNotes: string | null;
+  holdUntil?: string | null;
+  holdReason?: string | null;
   fit: AccountFitSummary;
   mappedContactsCount: number;
   coverageGapsCount: number;
@@ -128,8 +132,12 @@ export function GoldListsClient({
   const [searchQuery, setSearchQuery] = useState("");
   const [quickFilter, setQuickFilter] = useState<SignalContactFilter>("all");
   const [sortMode, setSortMode] = useState<SortMode>("name_asc");
+  const [hideOnHold, setHideOnHold] = useState(false);
   const [viewMode, setViewMode] = useState<"table" | "cards">("table");
   const [showAdd, setShowAdd] = useState(false);
+  const [bulkSyncing, setBulkSyncing] = useState(false);
+  const [bulkSyncProgress, setBulkSyncProgress] = useState<string | null>(null);
+  const [syncNotice, setSyncNotice] = useState<string | null>(null);
 
   const [companyQuery, setCompanyQuery] = useState("");
   const [folkCompanies, setFolkCompanies] = useState<FolkCompanyOption[]>([]);
@@ -144,6 +152,69 @@ export function GoldListsClient({
   const [legacyNotes, setLegacyNotes] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  async function handleSyncAllFolk() {
+    setBulkSyncing(true);
+    setError(null);
+    setSyncNotice(null);
+    setBulkSyncProgress("Starting sync...");
+
+    let totalProcessed = 0;
+    let totalInserted = 0;
+    let totalFlagged = 0;
+    let totalErrors = 0;
+    let totalOverall: number | null = null;
+
+    try {
+      for (let round = 0; round < 10; round += 1) {
+        const res = await fetch("/api/gold-lists/sync-folk", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            batchSize: 20,
+            staleAfterMinutes: 5,
+            maxPagesPerContact: 2,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          setError(data.error ?? "Failed to sync Folk interactions");
+          break;
+        }
+
+        const processed = Number(data.accountsProcessed ?? 0);
+        const remaining = Number(data.remainingCount ?? 0);
+        if (totalOverall === null) {
+          totalOverall = processed + remaining;
+        }
+        totalProcessed += processed;
+        totalInserted += Number(data.insertedCount ?? 0);
+        totalFlagged += Number(data.actionsFlaggedForReview ?? 0);
+        totalErrors += Number(data.errorCount ?? 0);
+
+        setBulkSyncProgress(
+          `Syncing Folk interactions... ${Math.min(totalProcessed, totalOverall)} / ${totalOverall}`,
+        );
+
+        if (remaining === 0 || processed === 0) {
+          setSyncNotice(
+            `Synced ${totalProcessed} active Gold account(s): ${totalInserted} new interaction(s)${
+              totalFlagged > 0
+                ? `, ${totalFlagged} follow-up action(s) flagged for reply review`
+                : ""
+            }${totalErrors > 0 ? ` (${totalErrors} contact error(s))` : ""}.`,
+          );
+          router.refresh();
+          break;
+        }
+      }
+    } catch {
+      setError("Network error during bulk Folk interaction sync");
+    } finally {
+      setBulkSyncing(false);
+      setBulkSyncProgress(null);
+    }
+  }
 
   async function searchFolkCompanies(q: string) {
     setSearching(true);
@@ -210,6 +281,12 @@ export function GoldListsClient({
   const qLower = searchQuery.trim().toLowerCase();
   const filtered = ownerScoped
     .filter((a) => {
+      if (
+        hideOnHold &&
+        isAccountOnHold(a.holdUntil ? new Date(a.holdUntil) : null, referenceNow)
+      ) {
+        return false;
+      }
       if (quickFilter === "has_gaps" && a.coverageGapsCount === 0) return false;
       if (quickFilter === "no_contacts" && a.mappedContactsCount > 0) return false;
       if (quickFilter === "has_signals" && !a.latestSignal) return false;
@@ -251,6 +328,8 @@ export function GoldListsClient({
             : null,
           upcomingBreakfastLabel: acc.upcomingBreakfastLabel ?? null,
           dimensionsCoveredCount: acc.dimensionsCovered?.length ?? 0,
+          holdUntil: acc.holdUntil ? new Date(acc.holdUntil) : null,
+          holdReason: acc.holdReason ?? null,
         },
         referenceNow,
       ),
@@ -305,6 +384,17 @@ export function GoldListsClient({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={!dbReady || bulkSyncing}
+            onClick={handleSyncAllFolk}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface-elevated px-3.5 py-2 text-xs font-medium text-foreground hover:border-accent disabled:opacity-40"
+          >
+            <RefreshCw
+              className={`h-3.5 w-3.5 text-accent ${bulkSyncing ? "animate-spin" : ""}`}
+            />
+            {bulkSyncProgress ?? "Sync All Folk Interactions"}
+          </button>
           <Link
             href="/gold-lists/import"
             className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface-elevated px-3.5 py-2 text-xs font-medium text-foreground hover:border-accent"
@@ -327,6 +417,24 @@ export function GoldListsClient({
           </button>
         </div>
       </div>
+
+      {syncNotice && (
+        <div className="rounded-xl border border-success/40 bg-success/10 p-3.5 text-xs text-success flex items-center justify-between gap-2">
+          <span>{syncNotice}</span>
+          <button type="button" onClick={() => setSyncNotice(null)}>
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
+      {error && !showAdd && (
+        <div className="rounded-xl border border-danger/40 bg-danger/10 p-3.5 text-xs text-danger flex items-center justify-between gap-2">
+          <span>{error}</span>
+          <button type="button" onClick={() => setError(null)}>
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
 
       {!dbReady && (
         <div className="rounded-xl border border-warning/40 bg-warning/10 p-4 text-xs text-warning">
@@ -486,9 +594,20 @@ export function GoldListsClient({
               </button>
             ))}
           </div>
-          <span className="text-[11px] text-muted">
-            Showing {filtered.length} of {ownerScoped.length}
-          </span>
+          <div className="flex items-center gap-3">
+            <label className="inline-flex items-center gap-1.5 text-[11px] text-muted cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={hideOnHold}
+                onChange={(e) => setHideOnHold(e.target.checked)}
+                className="rounded border-border"
+              />
+              <span>Hide on hold</span>
+            </label>
+            <span className="text-[11px] text-muted">
+              Showing {filtered.length} of {ownerScoped.length}
+            </span>
+          </div>
         </div>
       </div>
 
@@ -608,6 +727,7 @@ export function GoldListsClient({
                     <td className="py-3 px-3 max-w-[260px] space-y-1">
                       <div className="flex flex-wrap items-center gap-1.5">
                         <span
+                          title={acc.holdReason ?? undefined}
                           className={`rounded-full border px-2 py-0.5 text-[10px] font-medium ${getCueBadgeClass(
                             cue.tone,
                           )}`}
@@ -679,6 +799,7 @@ export function GoldListsClient({
                     </p>
                   </div>
                   <span
+                    title={acc.holdReason ?? undefined}
                     className={`rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${getCueBadgeClass(
                       cue.tone,
                     )}`}

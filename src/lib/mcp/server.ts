@@ -1,6 +1,7 @@
-import { and, desc, eq, inArray, or } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, or, type SQL } from "drizzle-orm";
 import { z } from "zod";
 import { getDb, isDatabaseConfigured, schema } from "@/db";
+import { createFolkClientFromEnv } from "@/lib/folk/client";
 import {
   flagActionsForInboundReply,
   snoozeFollowUpAction,
@@ -28,9 +29,12 @@ import {
   loadGoldAccountWorkspace,
 } from "@/lib/gold-lists/queries";
 import {
+  mapContactToGoldAccount,
   mutateGoldAccountContact,
   recordGoldAccountIntel,
   recordGoldAccountSignal,
+  setGoldAccountHold,
+  supersedeGoldAccountSignal,
 } from "@/lib/gold-lists/mutations";
 import { recordAuditEvent } from "@/lib/governance/audit";
 import {
@@ -369,6 +373,109 @@ export const MCP_TOOLS: readonly McpToolDefinition[] = [
     },
   },
   {
+    name: "map_contact_to_account",
+    description:
+      "Map an existing Folk contact (by folkPersonId or folkPersonLinkId) onto a Gold List account in the tracker, or reactivate a Former contact to Mapped. Reads Folk read-only if the person isn't linked locally yet; never writes to Folk.",
+    requiredScope: "propose:research",
+    inputSchema: {
+      type: "object",
+      properties: {
+        goldAccountId: { type: "string", description: "UUID of the Gold List account." },
+        folkPersonId: { type: "string", description: "Folk person ID (e.g. per_...)." },
+        folkPersonLinkId: { type: "string", description: "Optional local folkPeopleLink UUID." },
+        roleCategory: {
+          type: "string",
+          enum: ["cmo", "vp_marketing", "marketing_director", "marketing_ops", "other"],
+        },
+        isPrimaryDecisionMaker: { type: "boolean" },
+        notes: { type: "string" },
+        sourceNote: { type: "string" },
+      },
+      required: ["goldAccountId", "roleCategory"],
+    },
+  },
+  {
+    name: "supersede_gold_account_signal",
+    description:
+      "Mark an outdated or incorrect buying signal on a Gold List account as superseded while keeping its audit trail (optionally attaching a replacement signal). Tracker-only: never modifies Folk CRM.",
+    requiredScope: "propose:research",
+    inputSchema: {
+      type: "object",
+      properties: {
+        goldAccountId: { type: "string", description: "UUID of the Gold List account." },
+        signalId: { type: "string", description: "UUID of the buying signal to supersede." },
+        reason: { type: "string", description: "Short explanation of why the old signal is superseded." },
+        replacementSignalId: { type: "string", description: "Optional existing signal UUID that replaces this one." },
+        replacementSignal: {
+          type: "object",
+          description: "Optional new signal to record atomically as the replacement.",
+          properties: {
+            signalType: {
+              type: "string",
+              enum: [
+                "leadership_change",
+                "funding",
+                "consolidation",
+                "integration",
+                "acquisition",
+                "other",
+              ],
+            },
+            title: { type: "string" },
+            details: { type: "string" },
+            factType: { type: "string", enum: ["verified", "interpretation", "unknown"] },
+            signalDate: { type: "string" },
+            sourceUrl: { type: "string" },
+            sourceNote: { type: "string" },
+          },
+          required: ["signalType", "title"],
+        },
+      },
+      required: ["goldAccountId", "signalId", "reason"],
+    },
+  },
+  {
+    name: "set_gold_account_hold",
+    description:
+      "Set or clear a structured hold date (holdUntil) and holdReason on a Gold List account so suggested next moves automatically pause proactive outreach until that date. Pass holdUntil: null to clear the hold. Tracker-only: never modifies Folk CRM.",
+    requiredScope: "propose:research",
+    inputSchema: {
+      type: "object",
+      properties: {
+        goldAccountId: { type: "string", description: "UUID of the Gold List account." },
+        holdUntil: {
+          type: ["string", "null"],
+          description: "ISO date string (e.g. '2027-01-31') or null to clear the hold.",
+        },
+        holdReason: { type: "string", description: "Short reason (e.g. 'Asked to revisit in January')." },
+        sourceNote: { type: "string" },
+      },
+      required: ["goldAccountId", "holdUntil"],
+    },
+  },
+  {
+    name: "list_proposals",
+    description:
+      "List research and sync proposals in the Review Queue filtered by status, targetSystem, entityType, or creation date.",
+    requiredScope: "read:context",
+    inputSchema: {
+      type: "object",
+      properties: {
+        status: {
+          type: "string",
+          enum: ["pending_review", "approved", "rejected", "conflict", "applied", "failed"],
+        },
+        targetSystem: { type: "string", enum: ["folk", "tracker"] },
+        entityType: {
+          type: "string",
+          enum: ["person", "company", "gold_account", "breakfast_event"],
+        },
+        since: { type: "string", description: "Optional ISO timestamp filter (createdAt >= since)." },
+        limit: { type: "integer", description: "Max proposals to return (1-100, default 50)." },
+      },
+    },
+  },
+  {
     name: "get_proposal_status",
     description:
       "Inspect a research proposal's current review/conflict/applied status and payload hash.",
@@ -640,6 +747,78 @@ const addGoldIntelArgsSchema = z.object({
   evidenceDate: z.string().nullable().optional(),
   sourceUrl: z.string().max(500).nullable().optional(),
   sourceNote: z.string().max(500).nullable().optional(),
+});
+
+const mapContactToAccountArgsSchema = z
+  .object({
+    goldAccountId: z.string().uuid(),
+    folkPersonId: z.string().min(1).max(200).nullable().optional(),
+    folkPersonLinkId: z.string().uuid().nullable().optional(),
+    roleCategory: z.enum([
+      "cmo",
+      "vp_marketing",
+      "marketing_director",
+      "marketing_ops",
+      "other",
+    ]),
+    isPrimaryDecisionMaker: z.boolean().optional(),
+    notes: z.string().max(1000).nullable().optional(),
+    sourceNote: z.string().max(500).nullable().optional(),
+  })
+  .refine((v) => Boolean(v.folkPersonId || v.folkPersonLinkId), {
+    message: "Provide folkPersonId or folkPersonLinkId.",
+  });
+
+const supersedeSignalArgsSchema = z.object({
+  goldAccountId: z.string().uuid(),
+  signalId: z.string().uuid(),
+  reason: z.string().min(1).max(500),
+  replacementSignalId: z.string().uuid().nullable().optional(),
+  replacementSignal: z
+    .object({
+      signalType: z.enum([
+        "leadership_change",
+        "funding",
+        "consolidation",
+        "integration",
+        "acquisition",
+        "other",
+      ]),
+      title: z.string().min(1).max(240),
+      details: z.string().max(2000).nullable().optional(),
+      factType: z.enum(["verified", "interpretation", "unknown"]).optional(),
+      signalDate: z.string().nullable().optional(),
+      sourceUrl: z.string().max(500).nullable().optional(),
+      sourceNote: z.string().max(500).nullable().optional(),
+    })
+    .nullable()
+    .optional(),
+});
+
+const setGoldHoldArgsSchema = z.object({
+  goldAccountId: z.string().uuid(),
+  holdUntil: z.string().nullable(),
+  holdReason: z.string().max(500).nullable().optional(),
+  sourceNote: z.string().max(500).nullable().optional(),
+});
+
+const listProposalsArgsSchema = z.object({
+  status: z
+    .enum([
+      "pending_review",
+      "approved",
+      "rejected",
+      "conflict",
+      "applied",
+      "failed",
+    ])
+    .optional(),
+  targetSystem: z.enum(["folk", "tracker"]).optional(),
+  entityType: z
+    .enum(["person", "company", "gold_account", "breakfast_event"])
+    .optional(),
+  since: z.string().optional(),
+  limit: z.number().int().min(1).max(100).optional(),
 });
 
 function buildAgentHistoryNote(
@@ -1081,6 +1260,82 @@ export function createDefaultMcpHandlers(agent: AgentIdentityRecord): McpToolHan
         actorAgentId: agent.id,
         actorLabel: agent.name,
       });
+    },
+
+    async map_contact_to_account(args) {
+      if (!isDatabaseConfigured()) throw new Error("Database is not configured");
+      const input = mapContactToAccountArgsSchema.parse(args);
+      return mapContactToGoldAccount(getDb(), {
+        ...input,
+        folkClient: createFolkClientFromEnv() ?? undefined,
+        actorType: "agent",
+        actorUserId: null,
+        actorAgentId: agent.id,
+      });
+    },
+
+    async supersede_gold_account_signal(args) {
+      if (!isDatabaseConfigured()) throw new Error("Database is not configured");
+      const input = supersedeSignalArgsSchema.parse(args);
+      return supersedeGoldAccountSignal(getDb(), {
+        ...input,
+        actorType: "agent",
+        actorUserId: null,
+        actorAgentId: agent.id,
+        actorLabel: agent.name,
+      });
+    },
+
+    async set_gold_account_hold(args) {
+      if (!isDatabaseConfigured()) throw new Error("Database is not configured");
+      const input = setGoldHoldArgsSchema.parse(args);
+      return setGoldAccountHold(getDb(), {
+        ...input,
+        actorType: "agent",
+        actorUserId: null,
+        actorAgentId: agent.id,
+      });
+    },
+
+    async list_proposals(args) {
+      if (!isDatabaseConfigured()) throw new Error("Database is not configured");
+      const input = listProposalsArgsSchema.parse(args);
+      const conditions: SQL[] = [];
+      if (input.status) {
+        conditions.push(eq(schema.changeProposals.status, input.status));
+      }
+      if (input.targetSystem) {
+        conditions.push(eq(schema.changeProposals.targetSystem, input.targetSystem));
+      }
+      if (input.entityType) {
+        conditions.push(eq(schema.changeProposals.entityType, input.entityType));
+      }
+      if (input.since) {
+        const sinceDate = new Date(input.since);
+        if (Number.isNaN(sinceDate.getTime())) {
+          throw new Error("Invalid 'since' ISO date string.");
+        }
+        conditions.push(gte(schema.changeProposals.createdAt, sinceDate));
+      }
+
+      const db = getDb();
+      const baseQuery = db
+        .select()
+        .from(schema.changeProposals)
+        .orderBy(desc(schema.changeProposals.createdAt))
+        .limit(input.limit ?? 50);
+
+      const proposals =
+        conditions.length > 0
+          ? await db
+              .select()
+              .from(schema.changeProposals)
+              .where(and(...conditions))
+              .orderBy(desc(schema.changeProposals.createdAt))
+              .limit(input.limit ?? 50)
+          : await baseQuery;
+
+      return { count: proposals.length, proposals };
     },
 
     async get_proposal_status(args) {

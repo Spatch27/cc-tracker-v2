@@ -29,6 +29,13 @@
       "when": 1796885416060,
       "tag": "0003_chilly_kree",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1797344146627,
+      "tag": "0004_volatile_madripoor",
+      "breakpoints": true
     }
   ]
 }

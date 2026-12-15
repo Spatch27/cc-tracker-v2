@@ -38,6 +38,8 @@ export default async function GoldListsPage() {
         folkCompanyId: a.folkCompanyId,
         marketingTeamSize: a.marketingTeamSize,
         legacySetupNotes: a.legacySetupNotes,
+        holdUntil: a.holdUntil ? a.holdUntil.toISOString() : null,
+        holdReason: a.holdReason ?? null,
         fit: a.fit,
         mappedContactsCount: a.mappedContactsCount,
         coverageGapsCount: a.coverageGapsCount,

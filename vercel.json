@@ -6,6 +6,12 @@
       "timezone": "Europe/London",
       "path": "/api/folk/reconcile",
       "requestMethod": "POST"
+    },
+    "gold-interactions-sync": {
+      "schedule": "15 7 * * *",
+      "timezone": "Europe/London",
+      "path": "/api/gold-lists/sync-folk",
+      "requestMethod": "POST"
     }
   }
 }
