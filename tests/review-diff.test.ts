@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
+  getDefaultLogBuyingSignal,
   getProposalDiffRows,
   getSnapshotDisplayFields,
   hasRealFolkRecordId,
   isCreatePersonProposalRecord,
+  isLikelySameBrandCompanyMove,
   isNewPlaceholderId,
 } from "@/lib/governance/review-diff";
 
@@ -170,6 +172,46 @@ describe("Review Queue diff helper", () => {
         folkRecordId: "per_123",
         entityId: "per_123",
         proposedChangesJson: { _operation: "create_person", fullName: "Existing" },
+      }),
+    ).toBe(false);
+  });
+
+  it("identifies same-brand Folk duplicate/subsidiary company moves cleanly", () => {
+    expect(isLikelySameBrandCompanyMove("Hiscox UK", "Hiscox")).toBe(true);
+    expect(isLikelySameBrandCompanyMove("Just Group PLC", "Just")).toBe(true);
+    expect(isLikelySameBrandCompanyMove("The Adaptivist Group", "Adaptivist")).toBe(true);
+    expect(isLikelySameBrandCompanyMove("Liberty", "Liberty London")).toBe(true);
+
+    expect(isLikelySameBrandCompanyMove("McArthurGlen", "Newcastle United")).toBe(false);
+    expect(isLikelySameBrandCompanyMove("Barclays", "Barclaycard")).toBe(false);
+    expect(isLikelySameBrandCompanyMove(null, "Hiscox")).toBe(false);
+  });
+
+  it("defaults buying signal logging off for existing Gold contact mapping and same-brand moves", () => {
+    expect(
+      getDefaultLogBuyingSignal({
+        baseSnapshotJson: {},
+        proposedChangesJson: { _operation: "new_gold_list_contact" },
+      }),
+    ).toBe(false);
+
+    expect(
+      getDefaultLogBuyingSignal({
+        baseSnapshotJson: { companyName: "McArthurGlen" },
+        proposedChangesJson: {
+          _operation: "person_company_move",
+          companyName: "Newcastle United",
+        },
+      }),
+    ).toBe(true);
+
+    expect(
+      getDefaultLogBuyingSignal({
+        baseSnapshotJson: { companyName: "Hiscox UK" },
+        proposedChangesJson: {
+          _operation: "person_company_move",
+          companyName: "Hiscox",
+        },
       }),
     ).toBe(false);
   });

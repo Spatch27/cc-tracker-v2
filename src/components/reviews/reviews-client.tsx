@@ -5,10 +5,12 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import type { ProposalContext } from "@/lib/governance/review-context";
 import {
+  getDefaultLogBuyingSignal,
   getProposalDiffRows,
   getSnapshotDisplayFields,
   hasRealFolkRecordId,
   isCreatePersonProposalRecord,
+  isLikelySameBrandCompanyMove,
 } from "@/lib/governance/review-diff";
 import {
   AlertTriangle,
@@ -1553,7 +1555,18 @@ export function ReviewsClient({
                 : typeof p.proposedChangesJson._inferredRoleCategory === "string"
                   ? p.proposedChangesJson._inferredRoleCategory
                   : "other");
-            const logSignalChecked = logSignalById[p.id] ?? true;
+            const defaultLogSignal = getDefaultLogBuyingSignal(p);
+            const logSignalChecked = logSignalById[p.id] ?? defaultLogSignal;
+            const isLikelySameBrandMove =
+              isCompanyMove &&
+              isLikelySameBrandCompanyMove(
+                typeof p.baseSnapshotJson?.companyName === "string"
+                  ? p.baseSnapshotJson.companyName
+                  : null,
+                typeof p.proposedChangesJson?.companyName === "string"
+                  ? p.proposedChangesJson.companyName
+                  : null,
+              );
             const categoryMeta = getProposalCategoryMeta(p);
             const historyMeta = getHistoryStatusMeta(p.status);
             const context = contextById[p.id];
@@ -2133,7 +2146,10 @@ export function ReviewsClient({
                             }
                             className="rounded border-border"
                           />
-                          <span>Log Leadership Change buying signal</span>
+                          <span>
+                            Log Leadership Change buying signal (only tick if
+                            newly hired/promoted)
+                          </span>
                         </label>
                       </div>
                     )}
@@ -2229,6 +2245,13 @@ export function ReviewsClient({
 
                     {isCompanyMove && affectedGoldAccounts.length > 0 && canAct && (
                       <div className="rounded-lg border border-warning/30 bg-warning/5 px-3.5 py-2.5 text-xs space-y-2">
+                        {isLikelySameBrandMove && (
+                          <p className="text-warning font-medium">
+                            Possible Folk duplicate or subsidiary company (e.g.
+                            Hiscox UK vs Hiscox) — double-check before marking
+                            Former or logging a departure signal.
+                          </p>
+                        )}
                         <p className="text-foreground">
                           Applying this move will mark them{" "}
                           <strong>Former</strong> on{" "}

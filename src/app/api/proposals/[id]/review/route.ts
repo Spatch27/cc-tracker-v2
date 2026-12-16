@@ -35,6 +35,7 @@ import {
   type ChangeProposalRecord,
 } from "@/lib/governance/proposals";
 import { applyTrackerProposalMutation } from "@/lib/governance/tracker-apply";
+import { isLikelySameBrandCompanyMove } from "@/lib/governance/review-diff";
 
 export const dynamic = "force-dynamic";
 
@@ -665,8 +666,11 @@ export async function POST(
             .where(eq(schema.goldAccountContacts.id, gc.contactId));
           markedFormerCount += 1;
 
+          const shouldLogMoveSignal =
+            body.logBuyingSignal ??
+            !isLikelySameBrandCompanyMove(oldCompanyName, newCompanyName);
           if (
-            body.logBuyingSignal !== false &&
+            shouldLogMoveSignal &&
             !loggedSignalGoldIds.has(gc.goldAccountId)
           ) {
             loggedSignalGoldIds.add(gc.goldAccountId);
