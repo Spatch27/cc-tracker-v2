@@ -155,7 +155,7 @@ export const MCP_TOOLS: readonly McpToolDefinition[] = [
   {
     name: "submit_research_proposal",
     description:
-      "Submit proposed Folk or tracker updates with evidence, source URL/note, and base snapshot into pending_review. Never writes directly to Folk. Folk updates allow only: person updates (firstName, lastName, jobTitle, description, emails, urls), company updates (name, description, urls, industries), new person creation (firstName, lastName, fullName, jobTitle, description, emails, urls, companies, groups). Tracker updates allow: breakfast_event and gold_account (status, marketingTeamSize, fitNotes, legacySetupNotes). For tracker-only Gold List contact status (former/gap), buying signals, or Team/Process/Data/Tech notes, use update_gold_account_contact, add_gold_account_signal, and add_gold_account_intel directly.",
+      "Submit proposed Folk CRM identity updates (or new Folk person records) with evidence, source URL/note, and base snapshot into pending_review. Never writes directly to Folk. Keep Folk strictly for identity/CRM fields: person updates (firstName, lastName, jobTitle, emails, urls/LinkedIn, companies), company updates (name, urls, industries), new person creation (firstName, lastName, fullName, jobTitle, emails, urls, companies, groups). Do NOT propose Folk description/note edits for research findings, signals, T/P/D/T intel, or talking points — write those autonomously in the tracker via add_gold_account_signal, batch_add_signals, add_gold_account_intel, batch_add_intel, update_gold_account_contact, update_breakfast_invitee, or upsert_warm_list_item / update_warm_list_item.",
     requiredScope: "propose:research",
     inputSchema: {
       type: "object",
@@ -694,7 +694,7 @@ export const MCP_TOOLS: readonly McpToolDefinition[] = [
   {
     name: "get_weekly_briefing",
     description:
-      "Return the founder weekly task briefing split into 3 sections: upcoming CMO Breakfasts, Warm List due/overdue this week (with last touchpoint and agent talking points), and Gold List planned outreach (due actions + priority active accounts with LinkedIn URLs). Tracker-only: never writes to Folk.",
+      "Return the founder weekly task briefing split into 3 sections: upcoming CMO Breakfasts + weekly chase schedule (breakfastChasesDue), Warm List due/overdue this week (with last touchpoint and agent talking points), and Gold List planned outreach (due actions + priority active accounts with LinkedIn URLs), plus pendingReviewItems (Folk identity proposals waiting for 1-click sign-off in /reviews). Tracker-only: never writes to Folk.",
     requiredScope: "read:context",
     inputSchema: {
       type: "object",

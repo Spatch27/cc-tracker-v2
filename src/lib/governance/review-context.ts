@@ -11,6 +11,7 @@ export interface ProposalContext {
   entityLabel: "Contact" | "Company" | "Breakfast" | "Gold Account";
   relatedContactNames: string[];
   links: ProposalContextLink[];
+  ownerUserIds: string[];
 }
 
 export interface ProposalContextInput {
@@ -18,7 +19,22 @@ export interface ProposalContextInput {
   entityType: "person" | "company" | "gold_account" | "breakfast_event";
   entityId: string;
   folkRecordId: string | null;
+  proposedByUserId?: string | null;
   proposedChangesJson: Record<string, unknown>;
+}
+
+/**
+ * Matches a proposal against a founder owner filter (`"all"` or a founder userId).
+ * Shared or non-Gold proposals with no resolved Gold owner (`ownerUserIds` empty)
+ * remain visible to both founders so shared items aren't hidden.
+ */
+export function matchesProposalOwnerFilter(
+  ownerUserIds: readonly string[] | undefined,
+  ownerFilter: string,
+): boolean {
+  if (!ownerFilter || ownerFilter === "all") return true;
+  if (!ownerUserIds || ownerUserIds.length === 0) return true;
+  return ownerUserIds.includes(ownerFilter);
 }
 
 const UUID_REGEX =
@@ -93,6 +109,21 @@ export async function buildProposalContextMap(
       }
     } else if (p.entityType === "gold_account") {
       if (isUuid(p.entityId)) goldAccountUuids.add(p.entityId.trim());
+    }
+    if (typeof p.proposedChangesJson._goldAccountId === "string" && isUuid(p.proposedChangesJson._goldAccountId)) {
+      goldAccountUuids.add(p.proposedChangesJson._goldAccountId.trim());
+    }
+    if (Array.isArray(p.proposedChangesJson._affectedGoldAccounts)) {
+      for (const ga of p.proposedChangesJson._affectedGoldAccounts) {
+        if (
+          ga &&
+          typeof ga === "object" &&
+          typeof (ga as { goldAccountId?: unknown }).goldAccountId === "string" &&
+          isUuid((ga as { goldAccountId: string }).goldAccountId)
+        ) {
+          goldAccountUuids.add((ga as { goldAccountId: string }).goldAccountId.trim());
+        }
+      }
     }
   }
 
@@ -200,6 +231,7 @@ export async function buildProposalContextMap(
           .select({
             id: schema.goldAccounts.id,
             companyName: schema.folkCompaniesLink.name,
+            ownerUserId: schema.goldAccounts.ownerUserId,
           })
           .from(schema.goldAccounts)
           .innerJoin(
@@ -260,6 +292,7 @@ export async function buildProposalContextMap(
             id: schema.goldAccounts.id,
             folkCompanyLinkId: schema.goldAccounts.folkCompanyLinkId,
             companyName: schema.folkCompaniesLink.name,
+            ownerUserId: schema.goldAccounts.ownerUserId,
           })
           .from(schema.goldAccounts)
           .innerJoin(
@@ -294,12 +327,13 @@ export async function buildProposalContextMap(
 
   const goldByCompanyUuid = new Map<
     string,
-    { id: string; companyName: string }
+    { id: string; companyName: string; ownerUserId: string }
   >();
   for (const g of goldAccountsByCompanyRows) {
     goldByCompanyUuid.set(g.folkCompanyLinkId, {
       id: g.id,
       companyName: g.companyName,
+      ownerUserId: g.ownerUserId,
     });
   }
 
@@ -335,6 +369,7 @@ export async function buildProposalContextMap(
             folkPersonLinkId: schema.goldAccountContacts.folkPersonLinkId,
             goldAccountId: schema.goldAccounts.id,
             companyName: schema.folkCompaniesLink.name,
+            ownerUserId: schema.goldAccounts.ownerUserId,
           })
           .from(schema.goldAccountContacts)
           .innerJoin(
@@ -369,7 +404,7 @@ export async function buildProposalContextMap(
 
   const goldLinksByPersonUuid = new Map<
     string,
-    Array<{ goldAccountId: string; companyName: string }>
+    Array<{ goldAccountId: string; companyName: string; ownerUserId: string }>
   >();
   for (const row of goldContactsForPeople) {
     if (!row.folkPersonLinkId) continue;
@@ -377,6 +412,7 @@ export async function buildProposalContextMap(
     list.push({
       goldAccountId: row.goldAccountId,
       companyName: row.companyName,
+      ownerUserId: row.ownerUserId,
     });
     goldLinksByPersonUuid.set(row.folkPersonLinkId, list);
   }
@@ -385,6 +421,10 @@ export async function buildProposalContextMap(
     const entityLabel = getDefaultEntityLabel(p.entityType);
     const contactNames = new Set<string>();
     const linkMap = new Map<string, ProposalContextLink>();
+    const ownerIds = new Set<string>();
+    if (p.proposedByUserId) {
+      ownerIds.add(p.proposedByUserId);
+    }
 
     if (p.entityType === "person") {
       const person =
@@ -401,6 +441,7 @@ export async function buildProposalContextMap(
           });
         }
         for (const g of goldLinksByPersonUuid.get(person.id) ?? []) {
+          ownerIds.add(g.ownerUserId);
           addUniqueLink(linkMap, {
             kind: "gold_account",
             label: `Gold List: ${g.companyName}`,
@@ -410,6 +451,7 @@ export async function buildProposalContextMap(
         if (person.folkCompanyLinkId) {
           const g = goldByCompanyUuid.get(person.folkCompanyLinkId);
           if (g) {
+            ownerIds.add(g.ownerUserId);
             addUniqueLink(linkMap, {
               kind: "gold_account",
               label: `Gold List: ${g.companyName}`,
@@ -427,6 +469,10 @@ export async function buildProposalContextMap(
             typeof (ga as { companyName?: unknown }).companyName === "string"
           ) {
             const ref = ga as { goldAccountId: string; companyName: string };
+            const resolvedGold = goldById.get(ref.goldAccountId);
+            if (resolvedGold?.ownerUserId) {
+              ownerIds.add(resolvedGold.ownerUserId);
+            }
             addUniqueLink(linkMap, {
               kind: "gold_account",
               label: `Gold List: ${ref.companyName}`,
@@ -444,6 +490,7 @@ export async function buildProposalContextMap(
       if (company) {
         const gold = goldByCompanyUuid.get(company.id);
         if (gold) {
+          ownerIds.add(gold.ownerUserId);
           addUniqueLink(linkMap, {
             kind: "gold_account",
             label: `Gold List: ${gold.companyName}`,
@@ -480,6 +527,7 @@ export async function buildProposalContextMap(
         if (inv) {
           contactNames.add(inv.personName);
           for (const g of goldLinksByPersonUuid.get(inv.folkPersonLinkId) ?? []) {
+            ownerIds.add(g.ownerUserId);
             addUniqueLink(linkMap, {
               kind: "gold_account",
               label: `Gold List: ${g.companyName}`,
@@ -491,6 +539,7 @@ export async function buildProposalContextMap(
     } else if (p.entityType === "gold_account") {
       const gold = goldById.get(p.entityId);
       if (gold) {
+        ownerIds.add(gold.ownerUserId);
         addUniqueLink(linkMap, {
           kind: "gold_account",
           label: `Gold List: ${gold.companyName}`,
@@ -503,6 +552,7 @@ export async function buildProposalContextMap(
       entityLabel,
       relatedContactNames: Array.from(contactNames),
       links: Array.from(linkMap.values()),
+      ownerUserIds: Array.from(ownerIds),
     };
   }
 

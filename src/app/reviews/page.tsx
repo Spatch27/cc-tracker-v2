@@ -9,6 +9,7 @@ import {
 import { getDb, isDatabaseConfigured, schema } from "@/db";
 import { getFounderAccessState } from "@/lib/auth";
 import { getIntegrationStatus } from "@/lib/env";
+import { ensureAllowlistedFounders, type FounderOption } from "@/lib/founders";
 import {
   buildProposalContextMap,
   type ProposalContext,
@@ -16,52 +17,61 @@ import {
 
 export const dynamic = "force-dynamic";
 
-export default async function ReviewsPage() {
+export default async function ReviewsPage({
+  searchParams,
+}: {
+  searchParams?: Promise<{ owner?: string }>;
+}) {
   const access = await getFounderAccessState();
   if (access.status === "unauthenticated") redirect("/sign-in");
   if (access.status === "forbidden") redirect("/access-denied");
   const founder = access.status === "authenticated" ? access.founder : null;
   const envStatus = getIntegrationStatus();
+  const resolvedParams = searchParams ? await searchParams : {};
 
   let proposals: SerializedProposal[] = [];
   let contextById: Record<string, ProposalContext> = {};
+  let founders: FounderOption[] = [];
   let lastReconcileRun: SerializedSyncRun | null = null;
   let dbReady = false;
 
   if (isDatabaseConfigured()) {
     try {
       const db = getDb();
-      const [activeRows, historyRows, [reconcileRow]] = await Promise.all([
-        db
-          .select()
-          .from(schema.changeProposals)
-          .where(
-            inArray(schema.changeProposals.status, [
-              "pending_review",
-              "conflict",
-              "approved",
-            ]),
-          )
-          .orderBy(desc(schema.changeProposals.createdAt)),
-        db
-          .select()
-          .from(schema.changeProposals)
-          .where(
-            inArray(schema.changeProposals.status, [
-              "applied",
-              "rejected",
-              "failed",
-            ]),
-          )
-          .orderBy(desc(schema.changeProposals.createdAt))
-          .limit(100),
-        db
-          .select()
-          .from(schema.syncRuns)
-          .where(and(eq(schema.syncRuns.source, "folk_reconcile")))
-          .orderBy(desc(schema.syncRuns.startedAt))
-          .limit(1),
-      ]);
+      const [loadedFounders, activeRows, historyRows, [reconcileRow]] =
+        await Promise.all([
+          ensureAllowlistedFounders(db),
+          db
+            .select()
+            .from(schema.changeProposals)
+            .where(
+              inArray(schema.changeProposals.status, [
+                "pending_review",
+                "conflict",
+                "approved",
+              ]),
+            )
+            .orderBy(desc(schema.changeProposals.createdAt)),
+          db
+            .select()
+            .from(schema.changeProposals)
+            .where(
+              inArray(schema.changeProposals.status, [
+                "applied",
+                "rejected",
+                "failed",
+              ]),
+            )
+            .orderBy(desc(schema.changeProposals.createdAt))
+            .limit(100),
+          db
+            .select()
+            .from(schema.syncRuns)
+            .where(and(eq(schema.syncRuns.source, "folk_reconcile")))
+            .orderBy(desc(schema.syncRuns.startedAt))
+            .limit(1),
+        ]);
+      founders = loadedFounders;
       const proposalRows = [...activeRows, ...historyRows].sort(
         (a, b) => b.createdAt.getTime() - a.createdAt.getTime(),
       );
@@ -92,12 +102,24 @@ export default async function ReviewsPage() {
     }
   }
 
+  const requestedOwner = resolvedParams.owner?.trim();
+  const initialOwnerFilter =
+    requestedOwner === "all" ||
+    (requestedOwner && founders.some((f) => f.id === requestedOwner))
+      ? requestedOwner
+      : founder?.userId && founders.some((f) => f.id === founder.userId)
+        ? founder.userId
+        : "all";
+
   return (
     <AppShell activePath="/reviews" founder={founder}>
       <ReviewsClient
         initialProposals={proposals}
         initialContextById={contextById}
         initialLastReconcileRun={lastReconcileRun}
+        founders={founders}
+        currentFounderUserId={founder?.userId ?? null}
+        initialOwnerFilter={initialOwnerFilter}
         dbReady={dbReady}
         folkConfigured={envStatus.folkConfigured}
       />

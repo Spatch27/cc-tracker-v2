@@ -34,6 +34,7 @@ export default async function HomePage() {
     founders: [],
     pendingReviewsCount: summary.pendingProposalsCount,
     conflictProposalsCount: summary.conflictProposalsCount,
+    pendingReviewItems: [],
     awaitingApprovalMessagesCount: summary.awaitingApprovalMessagesCount,
     breakfasts: [],
     breakfastChasesDue: [],

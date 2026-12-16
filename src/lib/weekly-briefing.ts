@@ -1,4 +1,4 @@
-import { asc, count, eq, inArray } from "drizzle-orm";
+import { asc, count, desc, eq, inArray } from "drizzle-orm";
 import type { AppDatabase } from "@/db";
 import { schema } from "@/db";
 import {
@@ -9,6 +9,11 @@ import {
 } from "@/lib/breakfasts/rules";
 import { ensureAllowlistedFounders, type FounderOption } from "@/lib/founders";
 import { getGoldAccountsNextActions } from "@/lib/gold-lists/queries";
+import {
+  buildProposalContextMap,
+  matchesProposalOwnerFilter,
+  type ProposalContextLink,
+} from "@/lib/governance/review-context";
 import { listWarmListItems, type SerializedWarmListItem } from "@/lib/warm-list/queries";
 import {
   getEndOfCurrentWeekUtc,
@@ -91,6 +96,17 @@ export interface WeeklyGoldPriorityAccount {
   openActionsCount: number;
 }
 
+export interface WeeklyPendingReviewItem {
+  id: string;
+  summary: string;
+  status: string;
+  targetSystem: string;
+  entityType: string;
+  createdAt: string;
+  links: ProposalContextLink[];
+  reviewUrl: string;
+}
+
 export interface WeeklyBriefingPayload {
   generatedAt: string;
   weekEnding: string;
@@ -98,6 +114,7 @@ export interface WeeklyBriefingPayload {
   founders: FounderOption[];
   pendingReviewsCount: number;
   conflictProposalsCount: number;
+  pendingReviewItems: WeeklyPendingReviewItem[];
   awaitingApprovalMessagesCount: number;
   breakfasts: WeeklyBreakfastSummary[];
   breakfastChasesDue: WeeklyBreakfastChaseItem[];
@@ -129,8 +146,7 @@ export async function getWeeklyBriefingData(
     accounts,
     companies,
     people,
-    [pendingProp],
-    [conflictProp],
+    activeProposalRows,
     [awaitingMsg],
     warmAllItems,
     goldNext,
@@ -167,13 +183,13 @@ export async function getWeeklyBriefingData(
       })
       .from(schema.folkPeopleLink),
     db
-      .select({ value: count() })
+      .select()
       .from(schema.changeProposals)
-      .where(eq(schema.changeProposals.status, "pending_review")),
-    db
-      .select({ value: count() })
-      .from(schema.changeProposals)
-      .where(eq(schema.changeProposals.status, "conflict")),
+      .where(
+        inArray(schema.changeProposals.status, ["pending_review", "conflict"]),
+      )
+      .orderBy(desc(schema.changeProposals.createdAt))
+      .limit(50),
     db
       .select({ value: count() })
       .from(schema.messageApprovals)
@@ -389,13 +405,45 @@ export async function getWeeklyBriefingData(
     }),
   );
 
+  const proposalContextById = await buildProposalContextMap(
+    db,
+    activeProposalRows,
+  );
+  const reviewUrl =
+    ownerFilter === "all" ? "/reviews?owner=all" : `/reviews?owner=${ownerFilter}`;
+  const ownerScopedProposals = activeProposalRows.filter((p) =>
+    matchesProposalOwnerFilter(
+      proposalContextById[p.id]?.ownerUserIds,
+      ownerFilter,
+    ),
+  );
+  const pendingReviewsCount = ownerScopedProposals.filter(
+    (p) => p.status === "pending_review",
+  ).length;
+  const conflictProposalsCount = ownerScopedProposals.filter(
+    (p) => p.status === "conflict",
+  ).length;
+  const pendingReviewItems: WeeklyPendingReviewItem[] = ownerScopedProposals
+    .slice(0, 15)
+    .map((p) => ({
+      id: p.id,
+      summary: p.summary,
+      status: p.status,
+      targetSystem: p.targetSystem,
+      entityType: p.entityType,
+      createdAt: p.createdAt.toISOString(),
+      links: proposalContextById[p.id]?.links ?? [],
+      reviewUrl,
+    }));
+
   return {
     generatedAt: now.toISOString(),
     weekEnding: endOfWeek.toISOString(),
     ownerUserId: ownerFilter,
     founders,
-    pendingReviewsCount: Number(pendingProp?.value ?? 0),
-    conflictProposalsCount: Number(conflictProp?.value ?? 0),
+    pendingReviewsCount,
+    conflictProposalsCount,
+    pendingReviewItems,
     awaitingApprovalMessagesCount: Number(awaitingMsg?.value ?? 0),
     breakfasts,
     breakfastChasesDue,

@@ -247,7 +247,11 @@ export function WeeklyBriefingClient({
 
           {totalPendingReviews > 0 && (
             <Link
-              href="/reviews"
+              href={
+                selectedOwner === "all"
+                  ? "/reviews?owner=all"
+                  : `/reviews?owner=${selectedOwner}`
+              }
               className="inline-flex items-center gap-1.5 rounded-lg border border-warning/40 bg-warning/10 px-3 py-1.5 text-xs font-medium text-warning hover:bg-warning/15"
             >
               <ClipboardCheck className="h-3.5 w-3.5" />

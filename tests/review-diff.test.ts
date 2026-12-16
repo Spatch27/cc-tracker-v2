@@ -8,6 +8,7 @@ import {
   isLikelySameBrandCompanyMove,
   isNewPlaceholderId,
 } from "@/lib/governance/review-diff";
+import { matchesProposalOwnerFilter } from "@/lib/governance/review-context";
 
 describe("Review Queue diff helper", () => {
   it("only shows actually proposed fields when a full base snapshot is present", () => {
@@ -214,5 +215,14 @@ describe("Review Queue diff helper", () => {
         },
       }),
     ).toBe(false);
+  });
+
+  it("filters Review Queue proposals cleanly by founder ownership while preserving shared items", () => {
+    expect(matchesProposalOwnerFilter(["user_tim"], "all")).toBe(true);
+    expect(matchesProposalOwnerFilter(["user_tim"], "user_tim")).toBe(true);
+    expect(matchesProposalOwnerFilter(["user_tim"], "user_ben")).toBe(false);
+    expect(matchesProposalOwnerFilter(["user_tim", "user_ben"], "user_ben")).toBe(true);
+    expect(matchesProposalOwnerFilter([], "user_ben")).toBe(true);
+    expect(matchesProposalOwnerFilter(undefined, "user_ben")).toBe(true);
   });
 });

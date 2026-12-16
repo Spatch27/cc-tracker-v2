@@ -1,9 +1,13 @@
 "use client";
 
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import type { ProposalContext } from "@/lib/governance/review-context";
+import type { FounderOption } from "@/lib/founders";
+import {
+  matchesProposalOwnerFilter,
+  type ProposalContext,
+} from "@/lib/governance/review-context";
 import {
   getDefaultLogBuyingSignal,
   getProposalDiffRows,
@@ -207,6 +211,67 @@ const CHASE_STATUS_LABELS: Record<string, string> = {
 
 function formatFieldLabel(field: string): string {
   return FIELD_LABELS[field] ?? field;
+}
+
+function toSafeWebUrl(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed || /\s/.test(trimmed)) return null;
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  if (/^(?:www\.)?linkedin\.com\//i.test(trimmed)) {
+    return `https://${trimmed}`;
+  }
+  return null;
+}
+
+function renderFriendlyValue(field: string, val: unknown): ReactNode {
+  if (typeof val === "string") {
+    const href = toSafeWebUrl(val);
+    if (href) {
+      return (
+        <a
+          href={href}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="text-accent hover:underline inline-flex items-center gap-1 break-all"
+        >
+          <span>{val.trim()}</span>
+          <ExternalLink className="h-3 w-3 shrink-0" />
+        </a>
+      );
+    }
+    return formatFriendlyValue(field, val);
+  }
+  if (Array.isArray(val)) {
+    const items = val
+      .map((item) => (typeof item === "string" ? item.trim() : JSON.stringify(item)))
+      .filter(Boolean);
+    if (items.length === 0) return "—";
+    if (items.some((item) => toSafeWebUrl(item) !== null)) {
+      return (
+        <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-1">
+          {items.map((item, idx) => {
+            const href = toSafeWebUrl(item);
+            return href ? (
+              <a
+                key={`${item}-${idx}`}
+                href={href}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-accent hover:underline inline-flex items-center gap-1 break-all"
+              >
+                <span>{item}</span>
+                <ExternalLink className="h-3 w-3 shrink-0" />
+              </a>
+            ) : (
+              <span key={`${item}-${idx}`}>{item}</span>
+            );
+          })}
+        </span>
+      );
+    }
+    return items.join(", ");
+  }
+  return formatFriendlyValue(field, val);
 }
 
 function formatFriendlyValue(field: string, val: unknown): string {
@@ -446,12 +511,18 @@ export function ReviewsClient({
   initialProposals,
   initialContextById = {},
   initialLastReconcileRun,
+  founders = [],
+  currentFounderUserId = null,
+  initialOwnerFilter = "all",
   dbReady,
   folkConfigured,
 }: {
   initialProposals: SerializedProposal[];
   initialContextById?: Record<string, ProposalContext>;
   initialLastReconcileRun: SerializedSyncRun | null;
+  founders?: FounderOption[];
+  currentFounderUserId?: string | null;
+  initialOwnerFilter?: string;
   dbReady: boolean;
   folkConfigured: boolean;
 }) {
@@ -462,7 +533,17 @@ export function ReviewsClient({
   const [lastRun, setLastRun] = useState<SerializedSyncRun | null>(
     initialLastReconcileRun,
   );
+  const [ownerFilter, setOwnerFilter] = useState<string>(initialOwnerFilter);
   const [tab, setTab] = useState<FilterTab>("pending_review");
+
+  function selectOwnerFilter(nextOwner: string) {
+    setOwnerFilter(nextOwner);
+    if (typeof window !== "undefined") {
+      const url = new URL(window.location.href);
+      url.searchParams.set("owner", nextOwner);
+      window.history.replaceState(null, "", url.pathname + url.search);
+    }
+  }
   const [searchQuery, setSearchQuery] = useState("");
   const [targetFilter, setTargetFilter] = useState<"all" | "folk" | "tracker">("all");
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -515,17 +596,23 @@ export function ReviewsClient({
   const [newSourceNote, setNewSourceNote] = useState("");
   const [creating, setCreating] = useState(false);
 
+  const ownerScopedProposals = proposals.filter((p) =>
+    matchesProposalOwnerFilter(contextById[p.id]?.ownerUserIds, ownerFilter),
+  );
+
   const counts = {
-    pending_review: proposals.filter((p) => p.status === "pending_review").length,
-    conflict: proposals.filter((p) => p.status === "conflict").length,
-    approved: proposals.filter((p) => p.status === "approved").length,
-    history: proposals.filter((p) =>
+    pending_review: ownerScopedProposals.filter(
+      (p) => p.status === "pending_review",
+    ).length,
+    conflict: ownerScopedProposals.filter((p) => p.status === "conflict").length,
+    approved: ownerScopedProposals.filter((p) => p.status === "approved").length,
+    history: ownerScopedProposals.filter((p) =>
       ["applied", "rejected", "failed"].includes(p.status),
     ).length,
   };
 
   const qLower = searchQuery.trim().toLowerCase();
-  const visibleProposals = proposals.filter((p) => {
+  const visibleProposals = ownerScopedProposals.filter((p) => {
     const matchesTab =
       tab === "history"
         ? ["applied", "rejected", "failed"].includes(p.status)
@@ -1455,6 +1542,50 @@ export function ReviewsClient({
         </div>
       )}
 
+      {founders.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5 text-xs">
+          {founders.map((f) => {
+            const activeCount = proposals.filter(
+              (p) =>
+                ["pending_review", "conflict", "approved"].includes(p.status) &&
+                matchesProposalOwnerFilter(contextById[p.id]?.ownerUserIds, f.id),
+            ).length;
+            return (
+              <button
+                key={f.id}
+                type="button"
+                onClick={() => selectOwnerFilter(f.id)}
+                className={`rounded-lg border px-3 py-1 font-medium transition-colors ${
+                  ownerFilter === f.id
+                    ? "border-accent bg-accent/15 text-accent"
+                    : "border-border bg-surface text-muted hover:text-foreground"
+                }`}
+              >
+                {f.id === currentFounderUserId ? `Mine (${f.name})` : f.name} (
+                {activeCount})
+              </button>
+            );
+          })}
+          <button
+            type="button"
+            onClick={() => selectOwnerFilter("all")}
+            className={`rounded-lg border px-3 py-1 font-medium transition-colors ${
+              ownerFilter === "all"
+                ? "border-accent bg-accent/15 text-accent"
+                : "border-border bg-surface text-muted hover:text-foreground"
+            }`}
+          >
+            All (
+            {
+              proposals.filter((p) =>
+                ["pending_review", "conflict", "approved"].includes(p.status),
+              ).length
+            }
+            )
+          </button>
+        </div>
+      )}
+
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap gap-2">
           {(
@@ -2031,7 +2162,7 @@ export function ReviewsClient({
                         <div>
                           URLs:{" "}
                           <span className="text-foreground break-all">
-                            {formatFriendlyValue("urls", recheck.liveRecord.urls)}
+                            {renderFriendlyValue("urls", recheck.liveRecord.urls)}
                           </span>
                         </div>
                       </div>
@@ -2047,7 +2178,7 @@ export function ReviewsClient({
                         <div key={field} className="break-all">
                           {formatFieldLabel(field)}:{" "}
                           <span className="text-foreground">
-                            {formatFriendlyValue(
+                            {renderFriendlyValue(
                               field,
                               p.baseSnapshotJson?.[field],
                             )}
@@ -2191,7 +2322,7 @@ export function ReviewsClient({
                                   {formatFieldLabel(row.field)}
                                 </td>
                                 <td className="px-3 py-2 text-muted break-all">
-                                  {formatFriendlyValue(
+                                  {renderFriendlyValue(
                                     row.field,
                                     row.beforeValue,
                                   )}
@@ -2208,7 +2339,7 @@ export function ReviewsClient({
                                         : "Will clear value"}
                                     </span>
                                   ) : (
-                                    formatFriendlyValue(
+                                    renderFriendlyValue(
                                       row.field,
                                       row.proposedValue,
                                     )
@@ -2222,7 +2353,7 @@ export function ReviewsClient({
                                         : "text-success"
                                     }`}
                                   >
-                                    {formatFriendlyValue(
+                                    {renderFriendlyValue(
                                       row.field,
                                       recheck.liveRecord[row.field],
                                     )}
