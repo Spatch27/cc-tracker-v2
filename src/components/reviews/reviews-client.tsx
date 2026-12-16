@@ -180,6 +180,7 @@ const FIELD_LABELS: Record<string, string> = {
   marketingTeamSize: "Marketing Team Size",
   fitNotes: "Fit Notes",
   legacySetupNotes: "Legacy Setup Notes",
+  folkCompanyLinkId: "Folk Company Record",
   companyName: "Company",
   roleCategory: "Gold List Role",
 };

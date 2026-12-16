@@ -1807,6 +1807,7 @@ export async function POST(
             proposal,
             founderUserId: founder.userId!,
             skipStaleCheck: true,
+            folkClient,
           }),
       });
 
@@ -1888,6 +1889,7 @@ export async function POST(
           applyTrackerProposalMutation(getDb(), {
             proposal,
             founderUserId: founder.userId!,
+            folkClient,
           }),
       });
     } catch (applyErr) {

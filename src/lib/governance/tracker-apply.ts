@@ -14,6 +14,8 @@ import {
   UnsupportedTrackerProposalError,
   type ChangeProposalRecord,
 } from "@/lib/governance/proposals";
+import { extractPrimaryDomain } from "@/lib/folk/reconcile";
+import type { FolkClientInterface } from "@/lib/folk/types";
 
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -48,6 +50,7 @@ export const ALLOWED_TRACKER_GOLD_ACCOUNT_FIELDS = [
   "marketingTeamSize",
   "fitNotes",
   "legacySetupNotes",
+  "folkCompanyLinkId",
 ] as const;
 
 export const ALLOWED_TRACKER_PERSON_LINK_FIELDS = [
@@ -147,6 +150,7 @@ export async function applyTrackerProposalMutation(
     proposal: ChangeProposalRecord;
     founderUserId: string;
     skipStaleCheck?: boolean;
+    folkClient?: FolkClientInterface | null;
   },
 ) {
   if (params.proposal.targetSystem !== "tracker") {
@@ -549,13 +553,124 @@ export async function applyTrackerProposalMutation(
     }
 
     const [existingAccount] = await db
-      .select({ id: schema.goldAccounts.id })
+      .select({
+        id: schema.goldAccounts.id,
+        folkCompanyLinkId: schema.goldAccounts.folkCompanyLinkId,
+      })
       .from(schema.goldAccounts)
       .where(eq(schema.goldAccounts.id, goldAccountId))
       .limit(1);
 
     if (!existingAccount) {
       throw new BreakfastRuleError("Gold account not found", 404);
+    }
+
+    let resolvedTargetCompany: {
+      id: string;
+      name: string;
+      folkCompanyId: string;
+    } | null = null;
+
+    if ("folkCompanyLinkId" in publicChanges) {
+      if (
+        typeof publicChanges.folkCompanyLinkId !== "string" ||
+        publicChanges.folkCompanyLinkId.trim().length === 0
+      ) {
+        throw new UnsupportedTrackerProposalError(
+          "Field 'folkCompanyLinkId' must be a non-empty UUID or Folk company ID.",
+        );
+      }
+
+      const rawCompanyId = publicChanges.folkCompanyLinkId.trim();
+      const isLocalUuid = UUID_REGEX.test(rawCompanyId);
+
+      const [existingCompany] = await db
+        .select({
+          id: schema.folkCompaniesLink.id,
+          name: schema.folkCompaniesLink.name,
+          folkCompanyId: schema.folkCompaniesLink.folkCompanyId,
+        })
+        .from(schema.folkCompaniesLink)
+        .where(
+          isLocalUuid
+            ? eq(schema.folkCompaniesLink.id, rawCompanyId)
+            : eq(schema.folkCompaniesLink.folkCompanyId, rawCompanyId),
+        )
+        .limit(1);
+
+      let targetCompany = existingCompany ?? null;
+
+      if (!targetCompany && !isLocalUuid && params.folkClient) {
+        let live;
+        try {
+          live = await params.folkClient.getCompany(rawCompanyId);
+        } catch (err) {
+          throw new UnsupportedTrackerProposalError(
+            `Target Folk company '${rawCompanyId}' could not be fetched from Folk: ${
+              err instanceof Error ? err.message : "Unknown error"
+            }`,
+          );
+        }
+        const now = new Date();
+        const domain = extractPrimaryDomain(live.urls ?? []);
+        const [upserted] = await db
+          .insert(schema.folkCompaniesLink)
+          .values({
+            folkCompanyId: live.id,
+            name: live.name,
+            domain,
+            lastSyncedAt: now,
+            syncStatus: "linked",
+            syncError: null,
+          })
+          .onConflictDoUpdate({
+            target: schema.folkCompaniesLink.folkCompanyId,
+            set: {
+              name: live.name,
+              domain,
+              lastSyncedAt: now,
+              syncStatus: "linked",
+              syncError: null,
+              updatedAt: now,
+            },
+          })
+          .returning({
+            id: schema.folkCompaniesLink.id,
+            name: schema.folkCompaniesLink.name,
+            folkCompanyId: schema.folkCompaniesLink.folkCompanyId,
+          });
+        targetCompany = upserted ?? null;
+      }
+
+      if (!targetCompany) {
+        throw new UnsupportedTrackerProposalError(
+          `Target Folk company link '${rawCompanyId}' was not found in the tracker.`,
+        );
+      }
+
+      const [conflictingAccount] = await db
+        .select({ id: schema.goldAccounts.id })
+        .from(schema.goldAccounts)
+        .where(eq(schema.goldAccounts.folkCompanyLinkId, targetCompany.id))
+        .limit(1);
+
+      if (conflictingAccount && conflictingAccount.id !== goldAccountId) {
+        throw new ProposalConflictError(
+          `Cannot switch company record to '${targetCompany.name}': another Gold List account is already linked to that company.`,
+          [
+            {
+              field: "folkCompanyLinkId",
+              baseValue: existingAccount.folkCompanyLinkId,
+              liveFolkValue: conflictingAccount.id,
+              proposedValue: targetCompany.id,
+            },
+          ],
+        );
+      }
+
+      resolvedTargetCompany = targetCompany;
+      patch.folkCompanyLinkId = targetCompany.id;
+      updatedFields.push("folkCompanyLinkId");
     }
 
     await db
@@ -569,7 +684,16 @@ export async function applyTrackerProposalMutation(
       action: "gold_account_updated",
       entityType: "gold_account",
       entityId: goldAccountId,
-      newValue: publicChanges,
+      previousValue: resolvedTargetCompany
+        ? { folkCompanyLinkId: existingAccount.folkCompanyLinkId }
+        : undefined,
+      newValue: resolvedTargetCompany
+        ? {
+            ...publicChanges,
+            folkCompanyLinkId: resolvedTargetCompany.id,
+            companyName: resolvedTargetCompany.name,
+          }
+        : publicChanges,
       outcome: "succeeded",
       metadata: { proposalId: params.proposal.id },
     });

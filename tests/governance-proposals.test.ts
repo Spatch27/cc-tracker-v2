@@ -1047,4 +1047,187 @@ describe("proposal governance (Phase 1 exit check)", () => {
     expect(folkClient.getPerson).not.toHaveBeenCalledWith("new");
     expect(folkClient.getPerson).toHaveBeenCalledWith("per_created_999");
   });
+
+  it("relinks gold_account folkCompanyLinkId by UUID or Folk ID and detects conflicts", async () => {
+    const store = createInMemoryProposalStore();
+    const service = new ProposalGovernanceService(store);
+    const goldAccountId = "33333333-3333-4333-8333-333333333333";
+    const oldCompanyLinkId = "44444444-4444-4444-8444-444444444444";
+    const newCompanyLinkId = "55555555-5555-4555-8555-555555555555";
+    const fetchedCompanyLinkId = "66666666-6666-4666-8666-666666666666";
+
+    function makeFakeDb(
+      selectQueue: unknown[][],
+      insertReturningRow?: { id: string; name: string; folkCompanyId: string },
+    ) {
+      const updateSetSpy = vi.fn(() => ({
+        where: vi.fn(async () => []),
+      }));
+      const insertValuesSpy = vi.fn(() => ({
+        onConflictDoUpdate: vi.fn(() => ({
+          returning: vi.fn(async () =>
+            insertReturningRow ? [insertReturningRow] : [],
+          ),
+        })),
+      }));
+      const fakeDb = {
+        select: () => ({
+          from: () => ({
+            where: () => ({
+              limit: async () => selectQueue.shift() ?? [],
+            }),
+          }),
+        }),
+        insert: vi.fn(() => ({
+          values: insertValuesSpy,
+        })),
+        update: vi.fn(() => ({
+          set: updateSetSpy,
+        })),
+      } as unknown as AppDatabase;
+      return { fakeDb, updateSetSpy, insertValuesSpy };
+    }
+
+    // 1. Relinking by local folk_companies_link UUID succeeds
+    const { fakeDb: db1, updateSetSpy: update1 } = makeFakeDb([
+      [{ id: goldAccountId, folkCompanyLinkId: oldCompanyLinkId }],
+      [
+        {
+          id: newCompanyLinkId,
+          name: "Liberty London",
+          folkCompanyId: "cmp_liberty_london",
+        },
+      ],
+      [], // no other gold account uses newCompanyLinkId
+    ]);
+
+    const uuidProposal = await service.createProposal({
+      targetSystem: "tracker",
+      entityType: "gold_account",
+      entityId: goldAccountId,
+      summary: "Switch Liberty to Liberty London",
+      proposedChangesJson: { folkCompanyLinkId: newCompanyLinkId },
+      baseSnapshotJson: { folkCompanyLinkId: oldCompanyLinkId },
+    });
+
+    const uuidEffect = await applyTrackerProposalMutation(db1, {
+      proposal: uuidProposal,
+      founderUserId: "founder_tim",
+    });
+
+    expect(uuidEffect).toEqual({
+      entityType: "gold_account",
+      goldAccountId,
+      updatedFields: ["folkCompanyLinkId"],
+    });
+    expect(update1).toHaveBeenCalledWith(
+      expect.objectContaining({
+        folkCompanyLinkId: newCompanyLinkId,
+      }),
+    );
+
+    // 2. Relinking by Folk cmp_... ID fetches from Folk and upserts locally when uncached
+    const liveLibertyLondon: FolkCompany = {
+      id: "cmp_liberty_live",
+      name: "Liberty London",
+      urls: ["https://www.libertylondon.com"],
+      industries: [],
+      groups: [],
+    };
+    const folkClient = createFakeFolkClient(basePerson, {
+      getCompany: vi.fn(async () => liveLibertyLondon),
+    });
+    const { fakeDb: db2, updateSetSpy: update2, insertValuesSpy: insert2 } =
+      makeFakeDb(
+        [
+          [{ id: goldAccountId, folkCompanyLinkId: oldCompanyLinkId }],
+          [], // not cached yet in folk_companies_link
+          [], // no conflicting gold account
+        ],
+        {
+          id: fetchedCompanyLinkId,
+          name: "Liberty London",
+          folkCompanyId: "cmp_liberty_live",
+        },
+      );
+
+    const folkIdProposal = await service.createProposal({
+      targetSystem: "tracker",
+      entityType: "gold_account",
+      entityId: goldAccountId,
+      summary: "Switch to Liberty London by Folk ID",
+      proposedChangesJson: { folkCompanyLinkId: "cmp_liberty_live" },
+      baseSnapshotJson: { folkCompanyLinkId: oldCompanyLinkId },
+    });
+
+    const folkIdEffect = await applyTrackerProposalMutation(db2, {
+      proposal: folkIdProposal,
+      founderUserId: "founder_tim",
+      folkClient,
+    });
+
+    expect(folkClient.getCompany).toHaveBeenCalledWith("cmp_liberty_live");
+    expect(insert2).toHaveBeenCalledWith(
+      expect.objectContaining({
+        folkCompanyId: "cmp_liberty_live",
+        name: "Liberty London",
+        domain: "libertylondon.com",
+      }),
+    );
+    expect(update2).toHaveBeenCalledWith(
+      expect.objectContaining({
+        folkCompanyLinkId: fetchedCompanyLinkId,
+      }),
+    );
+    expect(folkIdEffect).toEqual({
+      entityType: "gold_account",
+      goldAccountId,
+      updatedFields: ["folkCompanyLinkId"],
+    });
+
+    // 3. Relinking when another gold account already owns the target company rejects with ProposalConflictError
+    const otherGoldAccountId = "77777777-7777-4777-8777-777777777777";
+    const { fakeDb: db3, updateSetSpy: update3 } = makeFakeDb([
+      [{ id: goldAccountId, folkCompanyLinkId: oldCompanyLinkId }],
+      [
+        {
+          id: newCompanyLinkId,
+          name: "Liberty London",
+          folkCompanyId: "cmp_liberty_london",
+        },
+      ],
+      [{ id: otherGoldAccountId }],
+    ]);
+
+    await expect(
+      applyTrackerProposalMutation(db3, {
+        proposal: uuidProposal,
+        founderUserId: "founder_tim",
+      }),
+    ).rejects.toBeInstanceOf(ProposalConflictError);
+    expect(update3).not.toHaveBeenCalled();
+
+    // 4. Relinking to an unknown UUID rejects cleanly with UnsupportedTrackerProposalError
+    const { fakeDb: db4 } = makeFakeDb([
+      [{ id: goldAccountId, folkCompanyLinkId: oldCompanyLinkId }],
+      [],
+    ]);
+    const missingProposal = await service.createProposal({
+      targetSystem: "tracker",
+      entityType: "gold_account",
+      entityId: goldAccountId,
+      summary: "Unknown UUID",
+      proposedChangesJson: {
+        folkCompanyLinkId: "88888888-8888-4888-8888-888888888888",
+      },
+      baseSnapshotJson: {},
+    });
+
+    await expect(
+      applyTrackerProposalMutation(db4, {
+        proposal: missingProposal,
+        founderUserId: "founder_tim",
+      }),
+    ).rejects.toBeInstanceOf(UnsupportedTrackerProposalError);
+  });
 });
