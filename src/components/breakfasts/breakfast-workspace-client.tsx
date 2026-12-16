@@ -28,6 +28,7 @@ import {
 import type { FounderOption } from "@/lib/founders";
 import {
   buildInviteDraftMessage,
+  evaluateBreakfastChaseSchedule,
   isConfirmedGuestSeat,
   isPaymentOverdue,
   selectBulkInviteDraftCandidates,
@@ -48,6 +49,8 @@ export interface SerializedInvitee {
   attendanceOutcome: "pending" | "attended" | "cancelled_in_advance" | "no_show";
   waitlistStatus: "none" | "waitlisted" | "offered_place" | "confirmed_replacement";
   chaseStatus: string;
+  invitedAt?: string | null;
+  lastChasedAt?: string | null;
   carriedForwardFromEventId: string | null;
   dietaryNotes: string | null;
   specialRequests: string | null;
@@ -284,11 +287,14 @@ function enqueueCapacityPatch(
 export function BreakfastWorkspaceClient({
   initialWorkspace,
   currentFounderUserId,
+  nowIso,
 }: {
   initialWorkspace: SerializedBreakfastWorkspace;
   currentFounderUserId: string | null;
+  nowIso?: string;
 }) {
   const router = useRouter();
+  const [referenceNowIso] = useState(() => nowIso ?? new Date().toISOString());
   const [ws, setWs] = useState<SerializedBreakfastWorkspace>(initialWorkspace);
   const [activeTab, setActiveTab] = useState<
     "invitees" | "logistics" | "preread"
@@ -893,6 +899,14 @@ export function BreakfastWorkspaceClient({
               attendanceOutcome: updatedInv.attendanceOutcome,
               waitlistStatus: updatedInv.waitlistStatus,
               chaseStatus: updatedInv.chaseStatus,
+              invitedAt:
+                "invitedAt" in updatedInv
+                  ? (updatedInv.invitedAt ?? null)
+                  : inv.invitedAt,
+              lastChasedAt:
+                "lastChasedAt" in updatedInv
+                  ? (updatedInv.lastChasedAt ?? null)
+                  : inv.lastChasedAt,
               dietaryNotes: updatedInv.dietaryNotes,
               specialRequests: updatedInv.specialRequests,
               earlyDepartureNote: updatedInv.earlyDepartureNote,
@@ -2021,18 +2035,83 @@ export function BreakfastWorkspaceClient({
                                   ),
                                 )}
                               </select>
-                              {inv.lastActivityAt && (
-                                <p className="mt-1 text-[10px] text-muted">
-                                  Updated{" "}
-                                  {new Date(inv.lastActivityAt).toLocaleDateString(
-                                    "en-GB",
+                              {(() => {
+                                const chaseSchedule =
+                                  evaluateBreakfastChaseSchedule(
                                     {
-                                      day: "numeric",
-                                      month: "short",
+                                      responseStatus: inv.responseStatus,
+                                      chaseStatus: inv.chaseStatus,
+                                      invitedAt: inv.invitedAt,
+                                      lastChasedAt: inv.lastChasedAt,
+                                      updatedAt: inv.lastActivityAt,
+                                      eventDate: ws.event.eventDate,
+                                      eventStatus: ws.event.status,
+                                      contactSuppressed:
+                                        inv.person?.contactSuppressed,
                                     },
-                                  )}
-                                </p>
-                              )}
+                                    new Date(referenceNowIso),
+                                  );
+
+                                return (
+                                  <div className="mt-1 space-y-0.5 text-[10px]">
+                                    {inv.invitedAt ? (
+                                      <p className="text-muted">
+                                        Invited{" "}
+                                        {new Date(
+                                          inv.invitedAt,
+                                        ).toLocaleDateString("en-GB", {
+                                          day: "numeric",
+                                          month: "short",
+                                        })}
+                                        {inv.lastChasedAt
+                                          ? ` · Chased ${new Date(
+                                              inv.lastChasedAt,
+                                            ).toLocaleDateString("en-GB", {
+                                              day: "numeric",
+                                              month: "short",
+                                            })}`
+                                          : ""}
+                                      </p>
+                                    ) : inv.lastActivityAt ? (
+                                      <p className="text-muted">
+                                        Updated{" "}
+                                        {new Date(
+                                          inv.lastActivityAt,
+                                        ).toLocaleDateString("en-GB", {
+                                          day: "numeric",
+                                          month: "short",
+                                        })}
+                                      </p>
+                                    ) : null}
+
+                                    {chaseSchedule.chaseComplete ? (
+                                      <p className="text-muted">
+                                        All 3 chases sent
+                                      </p>
+                                    ) : chaseSchedule.eligible &&
+                                      chaseSchedule.nextChaseDueAt ? (
+                                      <p
+                                        className={
+                                          chaseSchedule.dueBucket === "overdue"
+                                            ? "text-danger font-medium"
+                                            : chaseSchedule.dueBucket ===
+                                                "due_this_week"
+                                              ? "text-warning font-medium"
+                                              : "text-muted"
+                                        }
+                                      >
+                                        {chaseSchedule.nextChaseLabel} due{" "}
+                                        {new Date(
+                                          chaseSchedule.nextChaseDueAt,
+                                        ).toLocaleDateString("en-GB", {
+                                          day: "numeric",
+                                          month: "short",
+                                        })}
+                                      </p>
+                                    ) : null}
+                                  </div>
+                                );
+                              })()}
                             </td>
 
                             <td className="px-4 py-3 align-top text-right whitespace-nowrap">
@@ -2201,39 +2280,78 @@ export function BreakfastWorkspaceClient({
                                 colSpan={tableColSpan}
                                 className="px-4 py-4 space-y-4"
                               >
-                                {!showAttendanceColumn && (
-                                  <div className="flex items-center gap-2 text-xs">
-                                    <span className="text-muted">
-                                      Attendance:
-                                    </span>
-                                    <select
-                                      aria-label="Attendance outcome"
+                                <div className="flex flex-wrap items-center gap-4 text-xs">
+                                  {!showAttendanceColumn && (
+                                    <div className="flex items-center gap-2">
+                                      <span className="text-muted">
+                                        Attendance:
+                                      </span>
+                                      <select
+                                        aria-label="Attendance outcome"
+                                        disabled={rowBusy}
+                                        value={inv.attendanceOutcome}
+                                        onChange={(e) =>
+                                          patchInvitee(inv.id, {
+                                            attendanceOutcome: e.target.value,
+                                          })
+                                        }
+                                        className="rounded-lg border border-border bg-surface px-2.5 py-1 text-xs text-foreground"
+                                      >
+                                        {(
+                                          Object.entries(
+                                            ATTENDANCE_LABELS,
+                                          ) as Array<
+                                            [
+                                              SerializedInvitee["attendanceOutcome"],
+                                              string,
+                                            ]
+                                          >
+                                        ).map(([val, lbl]) => (
+                                          <option key={val} value={val}>
+                                            {lbl}
+                                          </option>
+                                        ))}
+                                      </select>
+                                    </div>
+                                  )}
+                                  <div className="flex items-center gap-2">
+                                    <label
+                                      htmlFor={`invited-at-${inv.id}`}
+                                      className="text-muted"
+                                    >
+                                      Invite sent:
+                                    </label>
+                                    <input
+                                      id={`invited-at-${inv.id}`}
+                                      type="date"
                                       disabled={rowBusy}
-                                      value={inv.attendanceOutcome}
+                                      value={
+                                        inv.invitedAt
+                                          ? inv.invitedAt.slice(0, 10)
+                                          : ""
+                                      }
                                       onChange={(e) =>
-                                        patchInvitee(inv.id, {
-                                          attendanceOutcome: e.target.value,
+                                        void patchInvitee(inv.id, {
+                                          invitedAt: e.target.value
+                                            ? `${e.target.value}T09:00:00.000Z`
+                                            : null,
                                         })
                                       }
                                       className="rounded-lg border border-border bg-surface px-2.5 py-1 text-xs text-foreground"
-                                    >
-                                      {(
-                                        Object.entries(
-                                          ATTENDANCE_LABELS,
-                                        ) as Array<
-                                          [
-                                            SerializedInvitee["attendanceOutcome"],
-                                            string,
-                                          ]
-                                        >
-                                      ).map(([val, lbl]) => (
-                                        <option key={val} value={val}>
-                                          {lbl}
-                                        </option>
-                                      ))}
-                                    </select>
+                                    />
                                   </div>
-                                )}
+                                  {inv.lastChasedAt && (
+                                    <span className="text-muted">
+                                      Last chased:{" "}
+                                      {new Date(
+                                        inv.lastChasedAt,
+                                      ).toLocaleDateString("en-GB", {
+                                        day: "numeric",
+                                        month: "short",
+                                      })}
+                                    </span>
+                                  )}
+                                </div>
 
                                 {/* Part (a): Carry-forward (only if status = interested_next_time) */}
                                 {inv.responseStatus ===

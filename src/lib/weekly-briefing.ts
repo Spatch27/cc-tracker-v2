@@ -3,7 +3,9 @@ import type { AppDatabase } from "@/db";
 import { schema } from "@/db";
 import {
   calculateBreakfastCapacity,
+  evaluateBreakfastChaseSchedule,
   isPaymentOverdue,
+  type BreakfastNextChaseStatus,
 } from "@/lib/breakfasts/rules";
 import { ensureAllowlistedFounders, type FounderOption } from "@/lib/founders";
 import { getGoldAccountsNextActions } from "@/lib/gold-lists/queries";
@@ -26,7 +28,33 @@ export interface WeeklyBreakfastSummary {
   notInvitedCount: number;
   awaitingReplyCount: number;
   needsChaseCount: number;
+  firstChaseDueCount: number;
+  secondChaseDueCount: number;
+  finalChaseDueCount: number;
+  chaseCompleteCount: number;
   hasOverduePayment: boolean;
+}
+
+export interface WeeklyBreakfastChaseItem {
+  invitationId: string;
+  eventId: string;
+  eventTitle: string;
+  eventLocale: string;
+  eventDate: string;
+  folkPersonLinkId: string;
+  fullName: string;
+  companyName: string | null;
+  email: string | null;
+  linkedinUrl: string | null;
+  currentChaseStatus: string;
+  nextChaseStatus: BreakfastNextChaseStatus;
+  nextChaseLabel: string;
+  chaseNumber: 1 | 2 | 3;
+  invitedAt: string | null;
+  lastChasedAt: string | null;
+  nextChaseDueAt: string;
+  dueBucket: "overdue" | "due_this_week";
+  notes: string | null;
 }
 
 export interface WeeklyGoldActionItem {
@@ -72,6 +100,7 @@ export interface WeeklyBriefingPayload {
   conflictProposalsCount: number;
   awaitingApprovalMessagesCount: number;
   breakfasts: WeeklyBreakfastSummary[];
+  breakfastChasesDue: WeeklyBreakfastChaseItem[];
   warmListDue: SerializedWarmListItem[];
   warmListTotalActive: number;
   warmListUpcomingCount: number;
@@ -131,7 +160,10 @@ export async function getWeeklyBriefingData(
       .select({
         id: schema.folkPeopleLink.id,
         fullName: schema.folkPeopleLink.fullName,
+        email: schema.folkPeopleLink.email,
         linkedinUrl: schema.folkPeopleLink.linkedinUrl,
+        folkCompanyLinkId: schema.folkPeopleLink.folkCompanyLinkId,
+        contactSuppressed: schema.folkPeopleLink.contactSuppressed,
       })
       .from(schema.folkPeopleLink),
     db
@@ -164,7 +196,7 @@ export async function getWeeklyBriefingData(
   const companyMap = new Map(companies.map((c) => [c.id, c]));
   const personMap = new Map(people.map((p) => [p.id, p]));
 
-  const chaseCutoffMs = now.getTime() - 4 * 24 * 60 * 60 * 1000;
+  const breakfastChasesDue: WeeklyBreakfastChaseItem[] = [];
 
   const breakfasts: WeeklyBreakfastSummary[] = eventRows.map((ev) => {
     const invs = invitationRows.filter((i) => i.eventId === ev.id);
@@ -180,12 +212,74 @@ export async function getWeeklyBriefingData(
     const awaitingReplyInvites = invs.filter(
       (i) => i.responseStatus === "no_response",
     );
-    const needsChaseCount = awaitingReplyInvites.filter(
-      (i) =>
-        i.chaseStatus === "invited" ||
-        i.chaseStatus === "none" ||
-        i.updatedAt.getTime() < chaseCutoffMs,
-    ).length;
+
+    let firstChaseDueCount = 0;
+    let secondChaseDueCount = 0;
+    let finalChaseDueCount = 0;
+    let chaseCompleteCount = 0;
+
+    for (const inv of awaitingReplyInvites) {
+      const person = personMap.get(inv.folkPersonLinkId);
+      const schedule = evaluateBreakfastChaseSchedule(
+        {
+          responseStatus: inv.responseStatus,
+          chaseStatus: inv.chaseStatus,
+          invitedAt: inv.invitedAt,
+          lastChasedAt: inv.lastChasedAt,
+          updatedAt: inv.updatedAt,
+          eventDate: ev.eventDate,
+          eventStatus: ev.status,
+          contactSuppressed: person?.contactSuppressed ?? false,
+        },
+        now,
+      );
+
+      if (schedule.chaseComplete) {
+        chaseCompleteCount += 1;
+        continue;
+      }
+
+      if (
+        schedule.eligible &&
+        schedule.isDueThisWeek &&
+        schedule.nextChaseStatus &&
+        schedule.nextChaseDueAt &&
+        (schedule.dueBucket === "overdue" ||
+          schedule.dueBucket === "due_this_week")
+      ) {
+        if (schedule.chaseNumber === 1) firstChaseDueCount += 1;
+        else if (schedule.chaseNumber === 2) secondChaseDueCount += 1;
+        else if (schedule.chaseNumber === 3) finalChaseDueCount += 1;
+
+        const comp = person?.folkCompanyLinkId
+          ? companyMap.get(person.folkCompanyLinkId)
+          : undefined;
+        breakfastChasesDue.push({
+          invitationId: inv.id,
+          eventId: ev.id,
+          eventTitle: ev.title,
+          eventLocale: ev.locale,
+          eventDate: ev.eventDate.toISOString(),
+          folkPersonLinkId: inv.folkPersonLinkId,
+          fullName: person?.fullName ?? "Unknown",
+          companyName: comp?.name ?? null,
+          email: person?.email ?? null,
+          linkedinUrl: person?.linkedinUrl ?? null,
+          currentChaseStatus: inv.chaseStatus,
+          nextChaseStatus: schedule.nextChaseStatus,
+          nextChaseLabel: schedule.nextChaseLabel,
+          chaseNumber: schedule.chaseNumber as 1 | 2 | 3,
+          invitedAt: schedule.sentAt,
+          lastChasedAt: schedule.lastChasedAt,
+          nextChaseDueAt: schedule.nextChaseDueAt,
+          dueBucket: schedule.dueBucket,
+          notes: inv.specialRequests ?? null,
+        });
+      }
+    }
+
+    const needsChaseCount =
+      firstChaseDueCount + secondChaseDueCount + finalChaseDueCount;
 
     const depositOverdue = isPaymentOverdue(
       ev.depositDueDate,
@@ -211,8 +305,27 @@ export async function getWeeklyBriefingData(
       notInvitedCount,
       awaitingReplyCount: awaitingReplyInvites.length,
       needsChaseCount,
+      firstChaseDueCount,
+      secondChaseDueCount,
+      finalChaseDueCount,
+      chaseCompleteCount,
       hasOverduePayment: depositOverdue || balanceOverdue,
     };
+  });
+
+  breakfastChasesDue.sort((a, b) => {
+    if (a.dueBucket !== b.dueBucket) {
+      return a.dueBucket === "overdue" ? -1 : 1;
+    }
+    const eventDiff =
+      new Date(a.eventDate).getTime() - new Date(b.eventDate).getTime();
+    if (eventDiff !== 0) return eventDiff;
+    if (a.chaseNumber !== b.chaseNumber) return b.chaseNumber - a.chaseNumber;
+    const dueDiff =
+      new Date(a.nextChaseDueAt).getTime() -
+      new Date(b.nextChaseDueAt).getTime();
+    if (dueDiff !== 0) return dueDiff;
+    return a.fullName.localeCompare(b.fullName);
   });
 
   const warmActiveItems = warmAllItems.filter(
@@ -285,6 +398,7 @@ export async function getWeeklyBriefingData(
     conflictProposalsCount: Number(conflictProp?.value ?? 0),
     awaitingApprovalMessagesCount: Number(awaitingMsg?.value ?? 0),
     breakfasts,
+    breakfastChasesDue,
     warmListDue,
     warmListTotalActive: warmActiveItems.length,
     warmListUpcomingCount,

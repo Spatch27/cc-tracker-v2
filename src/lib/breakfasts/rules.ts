@@ -1,3 +1,8 @@
+import {
+  getEndOfCurrentWeekUtc,
+  getStartOfTodayUtc,
+} from "@/lib/warm-list/rules";
+
 export type ResponseStatus =
   | "provisional"
   | "no_response"
@@ -727,4 +732,137 @@ export function isPaymentOverdue(
     now.getUTCDate(),
   );
   return dueUtcDay < nowUtcDay;
+}
+
+export const BREAKFAST_CHASE_INTERVAL_DAYS = 7;
+
+export type BreakfastNextChaseStatus = "chased_1" | "chased_2" | "final_chase";
+
+export interface BreakfastChaseSchedule {
+  eligible: boolean;
+  chaseComplete: boolean;
+  nextChaseStatus: BreakfastNextChaseStatus | null;
+  nextChaseLabel: string;
+  chaseNumber: 0 | 1 | 2 | 3;
+  sentAt: string | null;
+  lastChasedAt: string | null;
+  nextChaseDueAt: string | null;
+  dueBucket: "overdue" | "due_this_week" | "upcoming" | "complete" | "not_applicable";
+  isDueThisWeek: boolean;
+}
+
+function toValidDate(val: Date | string | null | undefined): Date | null {
+  if (!val) return null;
+  const d = val instanceof Date ? val : new Date(val);
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
+/**
+ * Evaluates the weekly 3-round non-reply chase cadence:
+ *   Invited (none/invited) -> +7d -> 1st chase (chased_1)
+ *   1st chase (chased_1)   -> +7d -> 2nd chase (chased_2)
+ *   2nd chase (chased_2)   -> +7d -> Final chase (final_chase)
+ *   Final chase            -> complete (stops after 3 chases)
+ */
+export function evaluateBreakfastChaseSchedule(
+  params: {
+    responseStatus: string;
+    chaseStatus: string;
+    invitedAt?: Date | string | null;
+    lastChasedAt?: Date | string | null;
+    updatedAt?: Date | string | null;
+    eventDate: Date | string;
+    eventStatus?: string;
+    contactSuppressed?: boolean;
+  },
+  now: Date = new Date(),
+): BreakfastChaseSchedule {
+  const invitedDate = toValidDate(params.invitedAt);
+  const lastChasedDate = toValidDate(params.lastChasedAt);
+  const updatedDate = toValidDate(params.updatedAt);
+  const eventDateObj = toValidDate(params.eventDate);
+  const startOfToday = getStartOfTodayUtc(now);
+
+  if (
+    params.contactSuppressed ||
+    params.responseStatus !== "no_response" ||
+    params.eventStatus === "completed" ||
+    params.eventStatus === "cancelled" ||
+    !eventDateObj ||
+    eventDateObj.getTime() < startOfToday.getTime()
+  ) {
+    return {
+      eligible: false,
+      chaseComplete: false,
+      nextChaseStatus: null,
+      nextChaseLabel: "Not eligible",
+      chaseNumber: 0,
+      sentAt: invitedDate ? invitedDate.toISOString() : null,
+      lastChasedAt: lastChasedDate ? lastChasedDate.toISOString() : null,
+      nextChaseDueAt: null,
+      dueBucket: "not_applicable",
+      isDueThisWeek: false,
+    };
+  }
+
+  if (params.chaseStatus === "final_chase") {
+    return {
+      eligible: false,
+      chaseComplete: true,
+      nextChaseStatus: null,
+      nextChaseLabel: "All 3 chases sent",
+      chaseNumber: 3,
+      sentAt: invitedDate ? invitedDate.toISOString() : null,
+      lastChasedAt: lastChasedDate ? lastChasedDate.toISOString() : null,
+      nextChaseDueAt: null,
+      dueBucket: "complete",
+      isDueThisWeek: false,
+    };
+  }
+
+  let nextChaseStatus: BreakfastNextChaseStatus;
+  let nextChaseLabel: string;
+  let chaseNumber: 1 | 2 | 3;
+  let referenceDate: Date;
+
+  if (params.chaseStatus === "chased_2") {
+    nextChaseStatus = "final_chase";
+    nextChaseLabel = "Final chase";
+    chaseNumber = 3;
+    referenceDate = lastChasedDate ?? invitedDate ?? updatedDate ?? now;
+  } else if (params.chaseStatus === "chased_1") {
+    nextChaseStatus = "chased_2";
+    nextChaseLabel = "2nd chase";
+    chaseNumber = 2;
+    referenceDate = lastChasedDate ?? invitedDate ?? updatedDate ?? now;
+  } else {
+    nextChaseStatus = "chased_1";
+    nextChaseLabel = "1st chase";
+    chaseNumber = 1;
+    referenceDate = invitedDate ?? updatedDate ?? now;
+  }
+
+  const nextChaseDueAt = new Date(
+    referenceDate.getTime() + BREAKFAST_CHASE_INTERVAL_DAYS * 86_400_000,
+  );
+  const endOfWeek = getEndOfCurrentWeekUtc(now);
+  const dueBucket: "overdue" | "due_this_week" | "upcoming" =
+    nextChaseDueAt.getTime() < startOfToday.getTime()
+      ? "overdue"
+      : nextChaseDueAt.getTime() <= endOfWeek.getTime()
+        ? "due_this_week"
+        : "upcoming";
+
+  return {
+    eligible: true,
+    chaseComplete: false,
+    nextChaseStatus,
+    nextChaseLabel,
+    chaseNumber,
+    sentAt: (invitedDate ?? updatedDate)?.toISOString() ?? null,
+    lastChasedAt: lastChasedDate ? lastChasedDate.toISOString() : null,
+    nextChaseDueAt: nextChaseDueAt.toISOString(),
+    dueBucket,
+    isDueThisWeek: dueBucket === "overdue" || dueBucket === "due_this_week",
+  };
 }

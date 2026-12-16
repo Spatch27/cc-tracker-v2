@@ -50,6 +50,13 @@
       "when": 1797356702043,
       "tag": "0006_luxuriant_the_hood",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1797413964212,
+      "tag": "0007_noisy_brother_voodoo",
+      "breakpoints": true
     }
   ]
 }

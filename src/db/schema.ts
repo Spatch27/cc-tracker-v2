@@ -193,6 +193,8 @@ export const breakfastInvitations = pgTable(
       .notNull()
       .default("none"),
     chaseStatus: text("chase_status").notNull().default("none"),
+    invitedAt: timestamp("invited_at", { withTimezone: true }),
+    lastChasedAt: timestamp("last_chased_at", { withTimezone: true }),
     carriedForwardFromEventId: uuid("carried_forward_from_event_id").references(
       () => breakfastEvents.id,
     ),

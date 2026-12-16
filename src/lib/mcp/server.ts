@@ -23,6 +23,7 @@ import {
 import {
   computeInviteeLastActivityAt,
   deriveChaseCount,
+  evaluateBreakfastChaseSchedule,
 } from "@/lib/breakfasts/rules";
 import {
   getGoldAccountsNextActions,
@@ -204,6 +205,14 @@ export const MCP_TOOLS: readonly McpToolDefinition[] = [
           enum: ["none", "invited", "chased_1", "chased_2", "final_chase"],
           description: "Invite/chase stage for this invitee.",
         },
+        invitedAt: {
+          type: ["string", "null"],
+          description: "Optional ISO timestamp when initial invite was sent.",
+        },
+        lastChasedAt: {
+          type: ["string", "null"],
+          description: "Optional ISO timestamp when latest chase was sent.",
+        },
         carryForwardReason: {
           type: "string",
           description: "Optional free-text reason when status is interested_next_time.",
@@ -256,6 +265,8 @@ export const MCP_TOOLS: readonly McpToolDefinition[] = [
                 type: "string",
                 enum: ["none", "invited", "chased_1", "chased_2", "final_chase"],
               },
+              invitedAt: { type: ["string", "null"] },
+              lastChasedAt: { type: ["string", "null"] },
               carryForwardReason: { type: "string" },
               carryForwardLocales: { type: "array", items: { type: "string" } },
               notes: { type: "string" },
@@ -803,6 +814,8 @@ const updateInviteeItemSchema = z
     invitationId: z.string().uuid(),
     responseStatus: responseStatusEnum.optional(),
     chaseStatus: chaseStatusEnum.optional(),
+    invitedAt: z.string().nullable().optional(),
+    lastChasedAt: z.string().nullable().optional(),
     carryForwardReason: z.string().max(500).nullable().optional(),
     carryForwardLocales: z
       .array(z.string().min(1).max(80))
@@ -816,12 +829,14 @@ const updateInviteeItemSchema = z
     (v) =>
       v.responseStatus !== undefined ||
       v.chaseStatus !== undefined ||
+      v.invitedAt !== undefined ||
+      v.lastChasedAt !== undefined ||
       v.carryForwardReason !== undefined ||
       v.carryForwardLocales !== undefined ||
       v.notes !== undefined,
     {
       message:
-        "Provide at least one field to update (responseStatus, chaseStatus, carryForwardReason, carryForwardLocales, or notes).",
+        "Provide at least one field to update (responseStatus, chaseStatus, invitedAt, lastChasedAt, carryForwardReason, carryForwardLocales, or notes).",
     },
   );
 
@@ -831,6 +846,8 @@ const updateInviteeArgsSchema = z
     invitationId: z.string().uuid(),
     responseStatus: responseStatusEnum.optional(),
     chaseStatus: chaseStatusEnum.optional(),
+    invitedAt: z.string().nullable().optional(),
+    lastChasedAt: z.string().nullable().optional(),
     carryForwardReason: z.string().max(500).nullable().optional(),
     carryForwardLocales: z
       .array(z.string().min(1).max(80))
@@ -844,12 +861,14 @@ const updateInviteeArgsSchema = z
     (v) =>
       v.responseStatus !== undefined ||
       v.chaseStatus !== undefined ||
+      v.invitedAt !== undefined ||
+      v.lastChasedAt !== undefined ||
       v.carryForwardReason !== undefined ||
       v.carryForwardLocales !== undefined ||
       v.notes !== undefined,
     {
       message:
-        "Provide at least one field to update (responseStatus, chaseStatus, carryForwardReason, carryForwardLocales, or notes).",
+        "Provide at least one field to update (responseStatus, chaseStatus, invitedAt, lastChasedAt, carryForwardReason, carryForwardLocales, or notes).",
     },
   );
 
@@ -1179,6 +1198,7 @@ export function createDefaultMcpHandlers(agent: AgentIdentityRecord): McpToolHan
         }
       }
 
+      const now = new Date();
       const invitees = ws.invitations.map((inv) => {
         const latestOutreach = latestActByPerson.get(inv.folkPersonLinkId) ?? null;
         const latestHistory = inv.history[0]?.createdAt ?? null;
@@ -1186,6 +1206,22 @@ export function createDefaultMcpHandlers(agent: AgentIdentityRecord): McpToolHan
           outreachOccurredAt: [latestOutreach],
           historyCreatedAt: [latestHistory],
         });
+        const invitedAtRaw = (inv as { invitedAt?: Date | string | null }).invitedAt ?? null;
+        const lastChasedAtRaw =
+          (inv as { lastChasedAt?: Date | string | null }).lastChasedAt ?? null;
+        const chaseSchedule = evaluateBreakfastChaseSchedule(
+          {
+            responseStatus: inv.responseStatus,
+            chaseStatus: inv.chaseStatus,
+            invitedAt: invitedAtRaw,
+            lastChasedAt: lastChasedAtRaw,
+            updatedAt: inv.updatedAt,
+            eventDate: ws.event.eventDate,
+            eventStatus: ws.event.status,
+            contactSuppressed: inv.person?.contactSuppressed ?? false,
+          },
+          now,
+        );
 
         return {
           invitationId: inv.id,
@@ -1200,6 +1236,15 @@ export function createDefaultMcpHandlers(agent: AgentIdentityRecord): McpToolHan
           waitlistStatus: inv.waitlistStatus,
           chaseStatus: inv.chaseStatus,
           chaseCount: deriveChaseCount(inv.chaseStatus),
+          invitedAt:
+            invitedAtRaw instanceof Date
+              ? invitedAtRaw.toISOString()
+              : invitedAtRaw,
+          lastChasedAt:
+            lastChasedAtRaw instanceof Date
+              ? lastChasedAtRaw.toISOString()
+              : lastChasedAtRaw,
+          chaseSchedule,
           carryForwardReason: inv.carryForwardReason ?? null,
           carryForwardLocales: inv.carryForwardLocales ?? null,
           contactSuppressed: inv.person?.contactSuppressed ?? false,
@@ -1296,6 +1341,8 @@ export function createDefaultMcpHandlers(agent: AgentIdentityRecord): McpToolHan
         actorType: "agent",
         responseStatus: input.responseStatus,
         chaseStatus: input.chaseStatus,
+        invitedAt: input.invitedAt,
+        lastChasedAt: input.lastChasedAt,
         carryForwardReason: input.carryForwardReason,
         carryForwardLocales: input.carryForwardLocales,
         specialRequests: input.notes,
@@ -1339,6 +1386,8 @@ export function createDefaultMcpHandlers(agent: AgentIdentityRecord): McpToolHan
             actorType: "agent",
             responseStatus: item.responseStatus,
             chaseStatus: item.chaseStatus,
+            invitedAt: item.invitedAt,
+            lastChasedAt: item.lastChasedAt,
             carryForwardReason: item.carryForwardReason,
             carryForwardLocales: item.carryForwardLocales,
             specialRequests: item.notes,

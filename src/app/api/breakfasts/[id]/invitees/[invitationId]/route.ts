@@ -42,6 +42,8 @@ const patchInviteeSchema = z.object({
     .enum(["offer_place", "confirm_replacement", "remove_from_waitlist"])
     .optional(),
   chaseStatus: z.string().max(80).optional(),
+  invitedAt: z.string().nullable().optional(),
+  lastChasedAt: z.string().nullable().optional(),
   dietaryNotes: z.string().max(1000).nullable().optional(),
   specialRequests: z.string().max(1000).nullable().optional(),
   earlyDepartureNote: z.string().max(500).nullable().optional(),
@@ -383,6 +385,8 @@ export async function PATCH(
       attendanceOutcome: body.attendanceOutcome,
       waitlistAction: body.waitlistAction,
       chaseStatus: body.chaseStatus,
+      invitedAt: body.invitedAt,
+      lastChasedAt: body.lastChasedAt,
       dietaryNotes: body.dietaryNotes,
       specialRequests: body.specialRequests,
       earlyDepartureNote: body.earlyDepartureNote,

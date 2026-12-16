@@ -840,4 +840,61 @@ describe("Breakfast mutations, MCP sent reporting, and bulk draft parity (Items 
     expect(secondJson.createdCount).toBe(0);
     expect(mockState.messages).toHaveLength(3);
   });
+
+  it("auto-stamps invitedAt when invited and lastChasedAt on chase progression without overwriting invitedAt", async () => {
+    mockState.invitations = [
+      {
+        id: "inv-chase",
+        eventId: EVENT_ID,
+        folkPersonLinkId: PERSON_A,
+        responseStatus: "provisional",
+        attendanceOutcome: "pending",
+        waitlistStatus: "none",
+        chaseStatus: "none",
+        invitedAt: null,
+        lastChasedAt: null,
+        dietaryNotes: null,
+        specialRequests: null,
+        earlyDepartureNote: null,
+        carryForwardReason: null,
+        carryForwardLocales: null,
+        updatedAt: new Date("2026-12-01T10:00:00.000Z"),
+      },
+    ];
+
+    const db = createFakeDb();
+
+    // 1. Move to Invited (no reply) -> stamps invitedAt, leaves lastChasedAt null
+    const invitedRes = await applyBreakfastInvitationUpdate(db, {
+      eventId: EVENT_ID,
+      invitationId: "inv-chase",
+      actorUserId: FOUNDER_ID,
+      actorType: "human",
+      responseStatus: "no_response",
+      chaseStatus: "invited",
+    });
+    const firstInvitedAt = (
+      invitedRes.invitation as { invitedAt?: Date | null }
+    ).invitedAt;
+    expect(firstInvitedAt).toBeInstanceOf(Date);
+    expect(
+      (invitedRes.invitation as { lastChasedAt?: Date | null }).lastChasedAt ??
+        null,
+    ).toBeNull();
+
+    // 2. Move to chased_1 -> stamps lastChasedAt while preserving invitedAt
+    const chasedRes = await applyBreakfastInvitationUpdate(db, {
+      eventId: EVENT_ID,
+      invitationId: "inv-chase",
+      actorUserId: FOUNDER_ID,
+      actorType: "human",
+      chaseStatus: "chased_1",
+    });
+    expect(
+      (chasedRes.invitation as { invitedAt?: Date | null }).invitedAt,
+    ).toEqual(firstInvitedAt);
+    expect(
+      (chasedRes.invitation as { lastChasedAt?: Date | null }).lastChasedAt,
+    ).toBeInstanceOf(Date);
+  });
 });

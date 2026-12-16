@@ -20,7 +20,10 @@ import {
 import { ContactQuickSearch } from "@/components/contacts/contact-quick-search";
 import { formatLocaleLabel } from "@/lib/breakfasts/rules";
 import { computePushDate } from "@/lib/warm-list/rules";
-import type { WeeklyBriefingPayload } from "@/lib/weekly-briefing";
+import type {
+  WeeklyBreakfastChaseItem,
+  WeeklyBriefingPayload,
+} from "@/lib/weekly-briefing";
 
 function getCueBadgeClass(tone: string): string {
   switch (tone) {
@@ -62,6 +65,48 @@ export function WeeklyBriefingClient({
   const [doneWarmId, setDoneWarmId] = useState<string | null>(null);
   const [doneTouchpoint, setDoneTouchpoint] = useState("");
   const [doneNextDate, setDoneNextDate] = useState("");
+
+  // Breakfast chase filters
+  const [chaseStageFilter, setChaseStageFilter] = useState<
+    "all" | "chased_1" | "chased_2" | "final_chase"
+  >("all");
+  const [chaseEventFilter, setChaseEventFilter] = useState<string>("all");
+
+  async function markBreakfastChaseSent(item: WeeklyBreakfastChaseItem) {
+    setBusyId(item.invitationId);
+    setNotice(null);
+    try {
+      const res = await fetch(
+        `/api/breakfasts/${item.eventId}/invitees/${item.invitationId}`,
+        {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            chaseStatus: item.nextChaseStatus,
+          }),
+        },
+      );
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        setNotice({
+          kind: "error",
+          text: errData.error ?? "Failed to update breakfast chase",
+        });
+        return;
+      }
+      setNotice({
+        kind: "info",
+        text:
+          item.nextChaseStatus === "final_chase"
+            ? `Marked Final chase sent for ${item.fullName} — all 3 chases complete.`
+            : `Marked ${item.nextChaseLabel} sent for ${item.fullName} — next chase due in 7 days.`,
+      });
+      await loadOwnerBriefing(selectedOwner);
+      router.refresh();
+    } finally {
+      setBusyId(null);
+    }
+  }
 
   async function loadOwnerBriefing(nextOwner: string) {
     setSelectedOwner(nextOwner);
@@ -299,8 +344,11 @@ export function WeeklyBriefingClient({
 
                   <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
                     {ev.needsChaseCount > 0 && (
-                      <span className="rounded-full border border-warning/40 bg-warning/10 px-2 py-0.5 font-medium text-warning">
-                        {ev.needsChaseCount} to chase
+                      <span
+                        title={`${ev.firstChaseDueCount} 1st · ${ev.secondChaseDueCount} 2nd · ${ev.finalChaseDueCount} final`}
+                        className="rounded-full border border-warning/40 bg-warning/10 px-2 py-0.5 font-medium text-warning"
+                      >
+                        {ev.needsChaseCount} chase{ev.needsChaseCount === 1 ? "" : "s"} due
                       </span>
                     )}
                     {ev.notInvitedCount > 0 && (
@@ -328,6 +376,182 @@ export function WeeklyBriefingClient({
             })}
           </div>
         )}
+
+        {/* Weekly 3-chase schedule for non-replies */}
+        <div className="border-t border-border pt-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-xs font-semibold text-muted uppercase tracking-wider">
+              Weekly Chase Schedule ({data.breakfastChasesDue.length} due)
+            </h3>
+
+            <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+              {(
+                [
+                  ["all", `All (${data.breakfastChasesDue.length})`],
+                  [
+                    "chased_1",
+                    `1st chase (${data.breakfastChasesDue.filter((c) => c.nextChaseStatus === "chased_1").length})`,
+                  ],
+                  [
+                    "chased_2",
+                    `2nd chase (${data.breakfastChasesDue.filter((c) => c.nextChaseStatus === "chased_2").length})`,
+                  ],
+                  [
+                    "final_chase",
+                    `Final chase (${data.breakfastChasesDue.filter((c) => c.nextChaseStatus === "final_chase").length})`,
+                  ],
+                ] as const
+              ).map(([val, lbl]) => (
+                <button
+                  key={val}
+                  type="button"
+                  onClick={() => setChaseStageFilter(val)}
+                  className={`rounded-full border px-2.5 py-0.5 font-medium ${
+                    chaseStageFilter === val
+                      ? "border-accent/60 bg-accent/10 text-accent"
+                      : "border-border bg-surface-elevated text-muted hover:text-foreground"
+                  }`}
+                >
+                  {lbl}
+                </button>
+              ))}
+
+              {data.breakfasts.length > 1 && (
+                <select
+                  aria-label="Filter chases by breakfast"
+                  value={chaseEventFilter}
+                  onChange={(e) => setChaseEventFilter(e.target.value)}
+                  className="rounded-lg border border-border bg-surface-elevated px-2 py-0.5 text-[11px] text-foreground"
+                >
+                  <option value="all">All breakfasts</option>
+                  {data.breakfasts.map((ev) => (
+                    <option key={ev.id} value={ev.id}>
+                      {formatLocaleLabel(ev.locale)}
+                    </option>
+                  ))}
+                </select>
+              )}
+            </div>
+          </div>
+
+          {(() => {
+            const visibleChases = data.breakfastChasesDue.filter((c) => {
+              if (
+                chaseStageFilter !== "all" &&
+                c.nextChaseStatus !== chaseStageFilter
+              ) {
+                return false;
+              }
+              if (chaseEventFilter !== "all" && c.eventId !== chaseEventFilter) {
+                return false;
+              }
+              return true;
+            });
+
+            if (visibleChases.length === 0) {
+              return (
+                <p className="text-xs text-muted">
+                  No breakfast invitees need chasing under this filter right now.
+                </p>
+              );
+            }
+
+            return (
+              <ul className="space-y-2 text-xs">
+                {visibleChases.map((item) => {
+                  const isBusy = busyId === item.invitationId;
+                  return (
+                    <li
+                      key={item.invitationId}
+                      className="rounded-lg border border-border bg-surface-elevated p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
+                    >
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <Link
+                            href={`/contacts/${item.folkPersonLinkId}`}
+                            className="font-semibold text-foreground hover:text-accent hover:underline"
+                          >
+                            {item.fullName}
+                          </Link>
+                          {item.companyName && (
+                            <span className="text-muted">
+                              {item.companyName}
+                            </span>
+                          )}
+                          <Link
+                            href={`/breakfasts/${item.eventId}`}
+                            className="rounded-full border border-border bg-surface px-2 py-0.5 text-[10px] text-muted hover:text-foreground"
+                          >
+                            {formatLocaleLabel(item.eventLocale)}
+                          </Link>
+                          <span
+                            className={`rounded-full border px-2 py-0.5 text-[10px] font-medium ${
+                              item.nextChaseStatus === "final_chase"
+                                ? "border-danger/40 bg-danger/10 text-danger"
+                                : item.nextChaseStatus === "chased_2"
+                                  ? "border-warning/40 bg-warning/10 text-warning"
+                                  : "border-accent/40 bg-accent/10 text-accent"
+                            }`}
+                          >
+                            {item.nextChaseLabel} (chase {item.chaseNumber}/3)
+                          </span>
+                          <span
+                            className={`rounded-full border px-2 py-0.5 text-[10px] font-medium ${
+                              item.dueBucket === "overdue"
+                                ? "border-danger/40 bg-danger/10 text-danger"
+                                : "border-warning/40 bg-warning/10 text-warning"
+                            }`}
+                          >
+                            {item.dueBucket === "overdue" ? "Overdue · " : "Due "}
+                            {new Date(item.nextChaseDueAt).toLocaleDateString(
+                              "en-GB",
+                              { day: "numeric", month: "short" },
+                            )}
+                          </span>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-muted">
+                          {item.invitedAt && (
+                            <span>
+                              Invited{" "}
+                              {new Date(item.invitedAt).toLocaleDateString(
+                                "en-GB",
+                                { day: "numeric", month: "short" },
+                              )}
+                            </span>
+                          )}
+                          {item.lastChasedAt && (
+                            <span>
+                              Last chased{" "}
+                              {new Date(item.lastChasedAt).toLocaleDateString(
+                                "en-GB",
+                                { day: "numeric", month: "short" },
+                              )}
+                            </span>
+                          )}
+                          {item.email && <span>{item.email}</span>}
+                          {item.notes && <span>Note: {item.notes}</span>}
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => void markBreakfastChaseSent(item)}
+                          className="inline-flex items-center gap-1 rounded border border-success/40 bg-success/10 px-2.5 py-1 text-[11px] font-medium text-success hover:bg-success/20 disabled:opacity-40"
+                        >
+                          <Check className="h-3 w-3" />
+                          Mark {item.nextChaseLabel} sent
+                        </button>
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            );
+          })()}
+        </div>
       </section>
 
       {/* Section 2: Warm List (Due & Overdue This Week) */}

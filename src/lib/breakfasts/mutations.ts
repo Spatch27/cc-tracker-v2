@@ -35,6 +35,8 @@ export interface ApplyInvitationUpdateInput {
   attendanceOutcome?: AttendanceOutcome;
   waitlistAction?: "offer_place" | "confirm_replacement" | "remove_from_waitlist";
   chaseStatus?: string;
+  invitedAt?: Date | string | null;
+  lastChasedAt?: Date | string | null;
   dietaryNotes?: string | null;
   specialRequests?: string | null;
   earlyDepartureNote?: string | null;
@@ -509,16 +511,46 @@ export async function applyBreakfastInvitationUpdate(
     nextCarryForwardLocales = normalizeCarryForwardLocales([], event.locale);
   }
 
+  const now = new Date();
   const patch: Partial<typeof schema.breakfastInvitations.$inferInsert> = {
     responseStatus: nextResponse,
     attendanceOutcome: nextAttendance,
     waitlistStatus: nextWaitlist,
     carryForwardReason: nextCarryForwardReason,
     carryForwardLocales: nextCarryForwardLocales,
-    updatedAt: new Date(),
+    updatedAt: now,
   };
 
   if (input.chaseStatus !== undefined) patch.chaseStatus = input.chaseStatus;
+
+  if (input.invitedAt !== undefined) {
+    patch.invitedAt = input.invitedAt ? new Date(input.invitedAt) : null;
+  } else if (nextResponse === "provisional" && existing.responseStatus !== "provisional") {
+    patch.invitedAt = null;
+    if (input.lastChasedAt === undefined) {
+      patch.lastChasedAt = null;
+    }
+  } else if (
+    !(existing as { invitedAt?: Date | null }).invitedAt &&
+    (nextResponse !== "provisional" ||
+      (input.chaseStatus !== undefined &&
+        ["invited", "chased_1", "chased_2", "final_chase"].includes(
+          input.chaseStatus,
+        )))
+  ) {
+    patch.invitedAt = now;
+  }
+
+  if (input.lastChasedAt !== undefined) {
+    patch.lastChasedAt = input.lastChasedAt ? new Date(input.lastChasedAt) : null;
+  } else if (
+    input.chaseStatus !== undefined &&
+    input.chaseStatus !== existing.chaseStatus &&
+    ["chased_1", "chased_2", "final_chase"].includes(input.chaseStatus)
+  ) {
+    patch.lastChasedAt = now;
+  }
+
   if (input.dietaryNotes !== undefined) {
     patch.dietaryNotes = input.dietaryNotes?.trim() || null;
   }
@@ -855,12 +887,14 @@ export async function advanceBreakfastInvitationForSentMessage(
     return null;
   }
 
+  const now = new Date();
   await db
     .update(schema.breakfastInvitations)
     .set({
       responseStatus: invPatch.responseStatus,
       chaseStatus: invPatch.chaseStatus,
-      updatedAt: new Date(),
+      invitedAt: (inv as { invitedAt?: Date | null }).invitedAt ?? now,
+      updatedAt: now,
     })
     .where(eq(schema.breakfastInvitations.id, inv.id));
 

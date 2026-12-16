@@ -79,6 +79,8 @@ export default async function BreakfastDetailPage({
       attendanceOutcome: inv.attendanceOutcome,
       waitlistStatus: inv.waitlistStatus,
       chaseStatus: inv.chaseStatus,
+      invitedAt: inv.invitedAt ? inv.invitedAt.toISOString() : null,
+      lastChasedAt: inv.lastChasedAt ? inv.lastChasedAt.toISOString() : null,
       carriedForwardFromEventId: inv.carriedForwardFromEventId,
       dietaryNotes: inv.dietaryNotes,
       specialRequests: inv.specialRequests,
@@ -126,6 +128,7 @@ export default async function BreakfastDetailPage({
       <BreakfastWorkspaceClient
         initialWorkspace={serialized}
         currentFounderUserId={founder?.userId ?? null}
+        nowIso={new Date().toISOString()}
       />
     </AppShell>
   );

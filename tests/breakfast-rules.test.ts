@@ -6,6 +6,7 @@ import {
   computeInviteeLastActivityAt,
   deriveChaseCount,
   deriveInvitationPatchForSentMessage,
+  evaluateBreakfastChaseSchedule,
   evaluateCancellation,
   evaluateInvitationAcceptance,
   evaluateManualWaitlistConfirm,
@@ -615,6 +616,120 @@ describe("CMO Breakfast domain rules (Phase 2 exit checks)", () => {
         },
         "2026-12-15T08:30:00.000Z",
       ),
+    ).toBe(false);
+  });
+
+  it("schedules 3 weekly non-reply chases (1st, 2nd, final) 7 days apart and stops after final_chase", () => {
+    const now = new Date("2026-12-16T10:00:00.000Z"); // Wednesday
+    const eventDate = "2027-02-25T08:30:00.000Z";
+
+    // Sent 7 days ago -> 1st chase due today (due_this_week)
+    const firstDue = evaluateBreakfastChaseSchedule(
+      {
+        responseStatus: "no_response",
+        chaseStatus: "invited",
+        invitedAt: "2026-12-09T10:00:00.000Z",
+        eventDate,
+        eventStatus: "inviting",
+      },
+      now,
+    );
+    expect(firstDue.eligible).toBe(true);
+    expect(firstDue.nextChaseStatus).toBe("chased_1");
+    expect(firstDue.nextChaseLabel).toBe("1st chase");
+    expect(firstDue.chaseNumber).toBe(1);
+    expect(firstDue.dueBucket).toBe("due_this_week");
+    expect(firstDue.isDueThisWeek).toBe(true);
+
+    // Sent 2 days ago -> 1st chase upcoming (+7d = Dec 23)
+    const tooEarly = evaluateBreakfastChaseSchedule(
+      {
+        responseStatus: "no_response",
+        chaseStatus: "invited",
+        invitedAt: "2026-12-14T10:00:00.000Z",
+        eventDate,
+        eventStatus: "inviting",
+      },
+      now,
+    );
+    expect(tooEarly.dueBucket).toBe("upcoming");
+    expect(tooEarly.isDueThisWeek).toBe(false);
+
+    // 1st chase sent 8 days ago -> 2nd chase overdue
+    const secondOverdue = evaluateBreakfastChaseSchedule(
+      {
+        responseStatus: "no_response",
+        chaseStatus: "chased_1",
+        invitedAt: "2026-12-01T10:00:00.000Z",
+        lastChasedAt: "2026-12-08T10:00:00.000Z",
+        eventDate,
+        eventStatus: "inviting",
+      },
+      now,
+    );
+    expect(secondOverdue.nextChaseStatus).toBe("chased_2");
+    expect(secondOverdue.nextChaseLabel).toBe("2nd chase");
+    expect(secondOverdue.chaseNumber).toBe(2);
+    expect(secondOverdue.dueBucket).toBe("overdue");
+
+    // 2nd chase sent 7 days ago -> Final chase due this week
+    const finalDue = evaluateBreakfastChaseSchedule(
+      {
+        responseStatus: "no_response",
+        chaseStatus: "chased_2",
+        invitedAt: "2026-12-02T10:00:00.000Z",
+        lastChasedAt: "2026-12-09T10:00:00.000Z",
+        eventDate,
+        eventStatus: "inviting",
+      },
+      now,
+    );
+    expect(finalDue.nextChaseStatus).toBe("final_chase");
+    expect(finalDue.nextChaseLabel).toBe("Final chase");
+    expect(finalDue.chaseNumber).toBe(3);
+    expect(finalDue.dueBucket).toBe("due_this_week");
+
+    // Final chase already sent -> sequence complete
+    const complete = evaluateBreakfastChaseSchedule(
+      {
+        responseStatus: "no_response",
+        chaseStatus: "final_chase",
+        invitedAt: "2026-11-20T10:00:00.000Z",
+        lastChasedAt: "2026-12-15T10:00:00.000Z",
+        eventDate,
+        eventStatus: "inviting",
+      },
+      now,
+    );
+    expect(complete.eligible).toBe(false);
+    expect(complete.chaseComplete).toBe(true);
+    expect(complete.nextChaseStatus).toBeNull();
+    expect(complete.dueBucket).toBe("complete");
+
+    // Accepted / provisional / DNC are not eligible for chasing
+    expect(
+      evaluateBreakfastChaseSchedule(
+        {
+          responseStatus: "accepted",
+          chaseStatus: "invited",
+          invitedAt: "2026-12-01T10:00:00.000Z",
+          eventDate,
+        },
+        now,
+      ).eligible,
+    ).toBe(false);
+
+    expect(
+      evaluateBreakfastChaseSchedule(
+        {
+          responseStatus: "no_response",
+          chaseStatus: "invited",
+          invitedAt: "2026-12-01T10:00:00.000Z",
+          eventDate,
+          contactSuppressed: true,
+        },
+        now,
+      ).eligible,
     ).toBe(false);
   });
 });

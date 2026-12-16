@@ -36,6 +36,7 @@ export default async function HomePage() {
     conflictProposalsCount: summary.conflictProposalsCount,
     awaitingApprovalMessagesCount: summary.awaitingApprovalMessagesCount,
     breakfasts: [],
+    breakfastChasesDue: [],
     warmListDue: [],
     warmListTotalActive: 0,
     warmListUpcomingCount: 0,
