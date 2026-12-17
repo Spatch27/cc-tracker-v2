@@ -527,8 +527,8 @@ export function WeeklyPlan({
                     className={
                       "block w-full border-l-[3px] p-4 text-left " +
                       (active.id === r.id
-                        ? "border-accent bg-accent/5"
-                        : "border-transparent hover:bg-surface-elevated")
+                        ? "border-l-accent bg-accent/5"
+                        : "border-l-transparent hover:bg-surface-elevated")
                     }
                   >
                     <span className="flex flex-wrap items-center justify-between gap-2">
