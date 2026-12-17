@@ -932,6 +932,139 @@ export function normalizeFolkInteraction(
   };
 }
 
+const FREE_WEBMAIL_DOMAINS = new Set([
+  "gmail.com",
+  "googlemail.com",
+  "outlook.com",
+  "hotmail.com",
+  "hotmail.co.uk",
+  "live.com",
+  "msn.com",
+  "yahoo.com",
+  "yahoo.co.uk",
+  "icloud.com",
+  "me.com",
+  "mac.com",
+  "proton.me",
+  "protonmail.com",
+  "aol.com",
+]);
+
+function normalizeDomainHost(raw: string | null | undefined): string | null {
+  if (typeof raw !== "string") return null;
+  let cleaned = raw.trim().toLowerCase();
+  if (!cleaned) return null;
+  cleaned = cleaned.replace(/^https?:\/\//, "");
+  cleaned = cleaned.split(/[/?#]/, 1)[0] ?? "";
+  cleaned = cleaned.replace(/:\d+$/, "").replace(/^www\./, "");
+  if (!cleaned.includes(".") || cleaned.includes("@")) return null;
+  return cleaned;
+}
+
+/**
+ * Attributes a Folk interaction to a company (`company_link_id_at_time`) ONLY when
+ * corroborated by explicit Folk company entity linkage, a matching corporate email domain,
+ * or a future scheduled interaction for a currently employed contact. Prevents historical
+ * interactions from a prior employer being silently stamped onto a person's new employer.
+ */
+export function resolveCompanyLinkIdForFolkInteraction(
+  interaction: FolkInteraction,
+  ctx: {
+    company?: {
+      id: string;
+      folkCompanyId?: string | null;
+      domain?: string | null;
+    } | null;
+    founderEmails?: readonly string[];
+    occurredAt: Date;
+    now?: Date;
+  },
+): string | null {
+  const company = ctx.company;
+  if (!company?.id) return null;
+
+  const folkCompanyId = company.folkCompanyId?.trim() ?? "";
+  if (folkCompanyId) {
+    if (interaction.entity?.id === folkCompanyId) {
+      return company.id;
+    }
+    if (interaction.entities?.some((e) => e.id === folkCompanyId)) {
+      return company.id;
+    }
+  }
+
+  const normalizedCompanyDomain = normalizeDomainHost(company.domain);
+  if (
+    normalizedCompanyDomain &&
+    !FREE_WEBMAIL_DOMAINS.has(normalizedCompanyDomain)
+  ) {
+    const ignoredFounders = new Set(
+      (ctx.founderEmails ?? []).map((e) => e.trim().toLowerCase()).filter(Boolean),
+    );
+    const extra = interaction as Record<string, unknown>;
+    const parts = extractFolkInteractionParts(interaction);
+    const contentRecord = parts.contentRecord;
+    const allEmails = new Set<string>();
+    for (const field of [
+      extra.from,
+      extra.sender,
+      extra.fromEmail,
+      extra.senderEmail,
+      extra.to,
+      extra.recipients,
+      extra.participants,
+      extra.cc,
+      extra.bcc,
+      contentRecord?.from,
+      contentRecord?.sender,
+      contentRecord?.fromEmail,
+      contentRecord?.senderEmail,
+      contentRecord?.to,
+      contentRecord?.recipients,
+    ]) {
+      collectEmailsFromField(field, allEmails);
+    }
+
+    for (const email of allEmails) {
+      if (ignoredFounders.has(email)) continue;
+      const domain = email.split("@")[1]?.trim().toLowerCase();
+      if (!domain || FREE_WEBMAIL_DOMAINS.has(domain)) continue;
+      if (
+        domain === normalizedCompanyDomain ||
+        domain.endsWith(`.${normalizedCompanyDomain}`)
+      ) {
+        return company.id;
+      }
+    }
+  }
+
+  const now = ctx.now ?? new Date();
+  if (ctx.occurredAt.getTime() > now.getTime()) {
+    return company.id;
+  }
+
+  return null;
+}
+
+export const UPCOMING_CALENDAR_PAGE_LIMIT = 20;
+
+export function formatUpcomingCalendarCoverageNote(params: {
+  available: boolean;
+  recordsRead: number;
+  truncated: boolean;
+}): string {
+  if (!params.available) {
+    return "upcoming calendar coverage unavailable";
+  }
+  if (params.truncated) {
+    return `${params.recordsRead} upcoming calendar item(s) checked (truncated at ${UPCOMING_CALENDAR_PAGE_LIMIT}-item limit — more may exist in Folk)`;
+  }
+  if (params.recordsRead > 0) {
+    return `${params.recordsRead} upcoming calendar item(s) checked (${UPCOMING_CALENDAR_PAGE_LIMIT}-item window)`;
+  }
+  return `upcoming calendar checked (0 items in ${UPCOMING_CALENDAR_PAGE_LIMIT}-item window)`;
+}
+
 export interface TimelineActivityLike {
   id: string;
   folkInteractionId: string | null;

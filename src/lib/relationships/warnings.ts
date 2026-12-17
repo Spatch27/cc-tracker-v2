@@ -877,8 +877,7 @@ export async function loadContactRelationshipWarnings(
         .filter(
           (a) =>
             Boolean(a.folkPersonLinkId) &&
-            (!a.companyLinkIdAtTime ||
-              a.companyLinkIdAtTime === person.folkCompanyLinkId),
+            a.companyLinkIdAtTime === person.folkCompanyLinkId,
         )
         .map((a) => ({
           activityId: a.id,
@@ -1392,10 +1391,7 @@ export async function loadBatchContactRelationshipWarnings(
         .filter((c) => c.id !== person.id);
       for (const peer of peers) {
         for (const a of colleagueActsByPerson.get(peer.id) ?? []) {
-          if (
-            a.companyLinkIdAtTime &&
-            a.companyLinkIdAtTime !== person.folkCompanyLinkId
-          ) {
+          if (a.companyLinkIdAtTime !== person.folkCompanyLinkId) {
             continue;
           }
           colleagueActs.push({

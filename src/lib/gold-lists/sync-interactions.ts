@@ -11,8 +11,11 @@ import type { FolkClientInterface } from "@/lib/folk/types";
 import { ensureAllowlistedFounders } from "@/lib/founders";
 import {
   extractFolkInteractionFounderId,
+  formatUpcomingCalendarCoverageNote,
   isAutomatedOrBounceInteraction,
   normalizeFolkInteraction,
+  resolveCompanyLinkIdForFolkInteraction,
+  UPCOMING_CALENDAR_PAGE_LIMIT,
 } from "@/lib/gold-lists/rules";
 import { classifyBulkSyncStatus } from "@/lib/folk/sync-status";
 import { recordAuditEvent } from "@/lib/governance/audit";
@@ -94,6 +97,9 @@ export interface SyncSingleAccountResult {
   goldAccountId: string;
   contactsSynced: number;
   recordsRead: number;
+  upcomingRecordsRead?: number;
+  upcomingSyncAvailable?: boolean;
+  upcomingTruncated?: boolean;
   insertedCount: number;
   updatedCount: number;
   restrictedCount: number;
@@ -153,8 +159,11 @@ export async function syncGoldAccountInteractions(
   let conflictsAlreadyOpen = 0;
   let companyMovesCreated = 0;
   let newGoldContactsCreated = 0;
-  const companyLinkIdAtTime = account.folkCompanyLinkId ?? null;
-
+  let companyRecord: {
+    id: string;
+    folkCompanyId: string | null;
+    domain: string | null;
+  } | null = null;
   let prefetchedPeople: Array<typeof schema.folkPeopleLink.$inferSelect> | null =
     null;
 
@@ -175,6 +184,13 @@ export async function syncGoldAccountInteractions(
 
     prefetchedPeople = linkedPeopleRows;
     const company = companyRows[0];
+    if (company) {
+      companyRecord = {
+        id: company.id,
+        folkCompanyId: company.folkCompanyId,
+        domain: company.domain,
+      };
+    }
     const linkedCompany =
       company && company.syncStatus !== "unlinked" ? company : null;
     const linkedPeople = linkedPeopleRows.filter(
@@ -355,7 +371,7 @@ export async function syncGoldAccountInteractions(
     };
   }
 
-  const [founderCtx, people] = await Promise.all([
+  const [founderCtx, people, fetchedCompanyRows] = await Promise.all([
     params.preloaded
       ? Promise.resolve(params.preloaded)
       : loadFounderInteractionContext(db, folkClient),
@@ -365,7 +381,22 @@ export async function syncGoldAccountInteractions(
           .select()
           .from(schema.folkPeopleLink)
           .where(inArray(schema.folkPeopleLink.id, personLinkIds)),
+    !companyRecord && account.folkCompanyLinkId
+      ? db
+          .select({
+            id: schema.folkCompaniesLink.id,
+            folkCompanyId: schema.folkCompaniesLink.folkCompanyId,
+            domain: schema.folkCompaniesLink.domain,
+          })
+          .from(schema.folkCompaniesLink)
+          .where(eq(schema.folkCompaniesLink.id, account.folkCompanyLinkId))
+          .limit(1)
+          .catch(() => [])
+      : Promise.resolve([]),
   ]);
+  if (!companyRecord && fetchedCompanyRows[0]) {
+    companyRecord = fetchedCompanyRows[0];
+  }
 
   const { founderByEmail, founderEmails, folkUserIdToFounderId } = founderCtx;
   const folkFounderUserIds = Array.from(folkUserIdToFounderId.keys());
@@ -373,6 +404,10 @@ export async function syncGoldAccountInteractions(
   const startedAt = new Date();
 
   let recordsRead = 0;
+  let upcomingRecordsRead = 0;
+  let upcomingChecksAttempted = 0;
+  let upcomingChecksSucceeded = 0;
+  let upcomingTruncated = false;
   let insertedCount = 0;
   let updatedCount = 0;
   let restrictedCount = 0;
@@ -401,13 +436,22 @@ export async function syncGoldAccountInteractions(
 
       const normalized = normalizeFolkInteraction(item, {
         goldAccountId: params.goldAccountId,
-        companyLinkIdAtTime,
+        companyLinkIdAtTime: null,
         folkPersonLinkId: person.id,
         ownerUserId: matchedOwnerId,
         founderEmails,
         folkFounderUserIds,
         now: syncNow,
       });
+      normalized.companyLinkIdAtTime = resolveCompanyLinkIdForFolkInteraction(
+        item,
+        {
+          company: companyRecord,
+          founderEmails,
+          occurredAt: normalized.occurredAt,
+          now: syncNow,
+        },
+      );
 
       if (isUpcomingPass) {
         const isFutureCalendarEvent =
@@ -428,6 +472,7 @@ export async function syncGoldAccountInteractions(
           }
         }
         recordsRead += 1;
+        upcomingRecordsRead += 1;
       }
 
       if (normalized.visibilityRestricted) restrictedCount += 1;
@@ -560,13 +605,21 @@ export async function syncGoldAccountInteractions(
     }
 
     if (!personHadError) {
+      upcomingChecksAttempted += 1;
       try {
         const upRes = await folkClient.listInteractions({
           entityId: person.folkPersonId,
           timeframe: "upcoming",
-          limit: 20,
+          limit: UPCOMING_CALENDAR_PAGE_LIMIT,
         });
         if (upRes && Array.isArray(upRes.items)) {
+          upcomingChecksSucceeded += 1;
+          if (
+            Boolean(upRes.pagination?.nextCursor || upRes.pagination?.nextLink) ||
+            upRes.items.length >= UPCOMING_CALENDAR_PAGE_LIMIT
+          ) {
+            upcomingTruncated = true;
+          }
           for (const item of upRes.items) {
             if (seenInteractionIds.has(item.id)) continue;
             seenInteractionIds.add(item.id);
@@ -651,9 +704,19 @@ export async function syncGoldAccountInteractions(
 
   const finishedAt = new Date();
   const hasErrors = errors.length > 0;
+  const upcomingSyncAvailable =
+    upcomingChecksAttempted > 0 &&
+    upcomingChecksSucceeded === upcomingChecksAttempted;
+  const upcomingNote = !hasErrors
+    ? `; ${formatUpcomingCalendarCoverageNote({
+        available: upcomingSyncAvailable,
+        recordsRead: upcomingRecordsRead,
+        truncated: upcomingTruncated,
+      })}`
+    : "";
   const syncNote = hasErrors
     ? `${recordPrefix}Partial sync across ${people.length} contact(s) (${insertedCount} new, ${updatedCount} refreshed): ${errors.join("; ")}`
-    : `${recordPrefix}Synced ${people.length} mapped contact(s) (${recordsRead} interaction(s) read, ${insertedCount} new${updatedCount > 0 ? `, ${updatedCount} refreshed` : ""}, ${restrictedCount} privacy-restricted${actionsFlaggedForReview > 0 ? `, ${actionsFlaggedForReview} action(s) flagged for review` : ""}).`;
+    : `${recordPrefix}Synced ${people.length} mapped contact(s) (${recordsRead} interaction(s) read, ${insertedCount} new${updatedCount > 0 ? `, ${updatedCount} refreshed` : ""}, ${restrictedCount} privacy-restricted${actionsFlaggedForReview > 0 ? `, ${actionsFlaggedForReview} action(s) flagged for review` : ""}${upcomingNote}).`;
 
   if (params.recordPerAccountSyncRun !== false) {
     await db.insert(schema.syncRuns).values({
@@ -696,6 +759,9 @@ export async function syncGoldAccountInteractions(
       entityId: params.goldAccountId,
       newValue: {
         recordsRead,
+        upcomingRecordsRead,
+        upcomingSyncAvailable,
+        upcomingTruncated,
         insertedCount,
         updatedCount,
         restrictedCount,
@@ -722,6 +788,9 @@ export async function syncGoldAccountInteractions(
     goldAccountId: params.goldAccountId,
     contactsSynced: people.length,
     recordsRead,
+    upcomingRecordsRead,
+    upcomingSyncAvailable,
+    upcomingTruncated,
     insertedCount,
     updatedCount,
     restrictedCount,

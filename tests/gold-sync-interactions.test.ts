@@ -1023,4 +1023,85 @@ describe("Single Gold account Refresh from Folk", () => {
     expect(syncRunPayloads.at(-1)?.status).toBe("failed");
     expect(syncRunPayloads.at(-1)?.accountsRemaining).toBe(2);
   });
+
+  it("reports upcoming calendar unavailability and 20-item truncation consistently on Gold account sync", async () => {
+    const baseDb = {
+      select: () => ({
+        from: (table: unknown) => ({
+          where: () => {
+            const rows =
+              table === schema.goldAccounts
+                ? [{ id: "acc_up", folkCompanyLinkId: "cmp_up", status: "active" }]
+                : table === schema.goldAccountContacts
+                  ? [{ goldAccountId: "acc_up", folkPersonLinkId: "link_up" }]
+                  : table === schema.folkPeopleLink
+                    ? [{ id: "link_up", folkPersonId: "per_up", fullName: "Alex Exec" }]
+                    : [];
+            return Object.assign(Promise.resolve(rows), {
+              limit: async (n: number) => rows.slice(0, n),
+            });
+          },
+        }),
+      }),
+      insert: () => ({
+        values: () => ({
+          onConflictDoNothing: () => ({ returning: async () => [] }),
+        }),
+      }),
+      update: () => ({
+        set: () => ({ where: async () => [] }),
+      }),
+    } as unknown as AppDatabase;
+
+    const unavailRes = await syncGoldAccountInteractions(
+      baseDb,
+      {
+        listUsers: vi.fn(async () => ({ items: [], rawEnvelopeKeys: [] })),
+        listInteractions: vi.fn(async ({ timeframe }) => {
+          if (timeframe === "upcoming") {
+            throw new Error("Upcoming disabled");
+          }
+          return { items: [], pagination: {}, rawEnvelopeKeys: [] };
+        }),
+      } as unknown as FolkClientInterface,
+      {
+        goldAccountId: "acc_up",
+        actorType: "human",
+        actorUserId: "user_tim",
+        recordPerAccountSyncRun: false,
+        recordPerAccountAudit: false,
+      },
+    );
+    expect(unavailRes.ok).toBe(true);
+    expect(unavailRes.upcomingSyncAvailable).toBe(false);
+    expect(unavailRes.syncNote).toContain("upcoming calendar coverage unavailable");
+
+    const truncRes = await syncGoldAccountInteractions(
+      baseDb,
+      {
+        listUsers: vi.fn(async () => ({ items: [], rawEnvelopeKeys: [] })),
+        listInteractions: vi.fn(async ({ timeframe }) => {
+          if (timeframe === "upcoming") {
+            return {
+              items: [],
+              pagination: { nextCursor: "next_up" },
+              rawEnvelopeKeys: [],
+            };
+          }
+          return { items: [], pagination: {}, rawEnvelopeKeys: [] };
+        }),
+      } as unknown as FolkClientInterface,
+      {
+        goldAccountId: "acc_up",
+        actorType: "human",
+        actorUserId: "user_tim",
+        recordPerAccountSyncRun: false,
+        recordPerAccountAudit: false,
+      },
+    );
+    expect(truncRes.ok).toBe(true);
+    expect(truncRes.upcomingSyncAvailable).toBe(true);
+    expect(truncRes.upcomingTruncated).toBe(true);
+    expect(truncRes.syncNote).toContain("truncated at 20-item limit");
+  });
 });

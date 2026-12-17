@@ -17,6 +17,7 @@ import {
   type CompanyRelationshipContext,
 } from "@/lib/relationships/company-profile";
 import {
+  classifyBreakfastInvitationOutbound,
   classifyOutreachActivityMeaning,
   summarizeMeaningfulInteractions,
   type ActivityMeaningClass,
@@ -1007,27 +1008,29 @@ export async function loadContactFullHistory(
   for (const inv of invitationRows) {
     const ev = eventById.get(inv.eventId);
     if (!ev) continue;
+    const outboundClass = classifyBreakfastInvitationOutbound({
+      eventTitle: ev.title,
+      inviteChannel: inv.inviteChannel,
+      emailBounced: inv.emailBounced,
+      responseStatus: inv.responseStatus,
+    });
     if (inv.invitedAt) {
       unifiedTimeline.push({
         id: `inv-sent:${inv.id}`,
         occurredAt: inv.invitedAt.toISOString(),
         category: "breakfast",
-        meaningClass: inv.emailBounced
-          ? "outbound_attempted"
-          : "breakfast_invite",
+        meaningClass: outboundClass.meaningClass,
         section: "breakfast",
-        channel: inv.inviteChannel ?? "email",
+        channel: outboundClass.channel,
         direction: "outbound",
         founderUserId: null,
         founderName: null,
         sourceLabel: "CMO Breakfasts",
-        title: `Breakfast invite (${inv.inviteChannel ?? "email"}): ${ev.title}`,
-        summary: inv.emailBounced
-          ? "Email invite bounced"
-          : `Status: ${inv.responseStatus}`,
+        title: `Breakfast invite (${outboundClass.channel}): ${ev.title}`,
+        summary: outboundClass.timelineSummary,
         bodyPreview: null,
         visibilityRestricted: false,
-        isUncertain: inv.emailBounced,
+        isUncertain: outboundClass.isUncertain,
         evidenceHref: `/breakfasts/${ev.id}`,
       });
     }
@@ -1036,8 +1039,12 @@ export async function loadContactFullHistory(
         h.previousResponseStatus !== h.newResponseStatus ||
         h.previousAttendanceOutcome !== h.newAttendanceOutcome ||
         h.previousWaitlistStatus !== h.newWaitlistStatus;
-      const isAcceptance = h.newResponseStatus === "accepted";
-      const isAttended = h.newAttendanceOutcome === "attended";
+      const isAcceptance =
+        h.newResponseStatus === "accepted" &&
+        h.previousResponseStatus !== "accepted";
+      const isAttended =
+        h.newAttendanceOutcome === "attended" &&
+        h.previousAttendanceOutcome !== "attended";
       unifiedTimeline.push({
         id: `inv-hist:${h.id}`,
         occurredAt: h.createdAt.toISOString(),
@@ -1074,26 +1081,27 @@ export async function loadContactFullHistory(
           5 * 60_000,
     );
     if (hasMatchingWarmAct) continue;
+    const ownerLabel = w.sharedWithBothFounders
+      ? "Tim & Ben"
+      : w.ownerUserId
+        ? userNameById.get(w.ownerUserId) ?? "Unassigned"
+        : "Unassigned";
     unifiedTimeline.push({
       id: `warm:${w.id}`,
       occurredAt: w.lastContactedAt.toISOString(),
       category: "warm",
-      meaningClass: "outbound_sent",
+      meaningClass: "uncertain_communication",
       section: "warm",
       channel: "other",
-      direction: "outbound",
-      founderUserId: w.ownerUserId ?? null,
-      founderName: w.sharedWithBothFounders
-        ? "Tim & Ben"
-        : w.ownerUserId
-          ? userNameById.get(w.ownerUserId) ?? null
-          : null,
+      direction: "note",
+      founderUserId: null,
+      founderName: null,
       sourceLabel: "Warm List",
-      title: `Warm touchpoint (${w.relationshipType} · ${w.temperature})`,
-      summary: w.lastTouchpointSummary ?? "Warm List touchpoint logged",
+      title: `Warm List touchpoint logged (${w.relationshipType} · ${w.temperature})`,
+      summary: `${w.lastTouchpointSummary ? `${w.lastTouchpointSummary} · ` : ""}Direction & founder unverified (Warm List owner: ${ownerLabel})`,
       bodyPreview: w.notes ?? null,
       visibilityRestricted: false,
-      isUncertain: false,
+      isUncertain: true,
       evidenceHref: "/warm-list",
     });
   }

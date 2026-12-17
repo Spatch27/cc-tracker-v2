@@ -8,8 +8,11 @@ import { recordAuditEvent } from "@/lib/governance/audit";
 import {
   extractBouncedEmailFromActivity,
   extractFolkInteractionFounderId,
+  formatUpcomingCalendarCoverageNote,
   isAutomatedOrBounceInteraction,
   normalizeFolkInteraction,
+  resolveCompanyLinkIdForFolkInteraction,
+  UPCOMING_CALENDAR_PAGE_LIMIT,
 } from "@/lib/gold-lists/rules";
 import {
   ensureActivityParticipant,
@@ -45,6 +48,7 @@ export interface SyncSinglePersonResult {
   recordsRead: number;
   upcomingRecordsRead: number;
   upcomingSyncAvailable: boolean;
+  upcomingTruncated: boolean;
   insertedCount: number;
   updatedCount: number;
   restrictedCount: number;
@@ -143,13 +147,35 @@ export async function syncSinglePersonInteractions(
     }
   }
 
-  const companyLinkIdAtTime =
+  const targetCompanyId =
     params.companyLinkIdAtTime ?? person.folkCompanyLinkId ?? null;
+  let companyRecord: {
+    id: string;
+    folkCompanyId: string | null;
+    domain: string | null;
+  } | null = null;
+  if (targetCompanyId) {
+    try {
+      const [co] = await db
+        .select({
+          id: schema.folkCompaniesLink.id,
+          folkCompanyId: schema.folkCompaniesLink.folkCompanyId,
+          domain: schema.folkCompaniesLink.domain,
+        })
+        .from(schema.folkCompaniesLink)
+        .where(eq(schema.folkCompaniesLink.id, targetCompanyId))
+        .limit(1);
+      if (co) companyRecord = co;
+    } catch {
+      companyRecord = null;
+    }
+  }
   const maxPages = Math.max(1, Math.min(10, params.maxPages ?? 3));
 
   let recordsRead = 0;
   let upcomingRecordsRead = 0;
   let upcomingSyncAvailable = false;
+  let upcomingTruncated = false;
   let insertedCount = 0;
   let updatedCount = 0;
   let restrictedCount = 0;
@@ -181,13 +207,22 @@ export async function syncSinglePersonInteractions(
     const normalized = normalizeFolkInteraction(item, {
       goldAccountId: resolvedGoldId,
       warmListItemId: resolvedWarmId,
-      companyLinkIdAtTime,
+      companyLinkIdAtTime: null,
       folkPersonLinkId: person.id,
       ownerUserId: matchedOwnerId,
       founderEmails: founderCtx.founderEmails,
       folkFounderUserIds,
       now: syncNow,
     });
+    normalized.companyLinkIdAtTime = resolveCompanyLinkIdForFolkInteraction(
+      item,
+      {
+        company: companyRecord,
+        founderEmails: founderCtx.founderEmails,
+        occurredAt: normalized.occurredAt,
+        now: syncNow,
+      },
+    );
 
     if (isUpcomingPass) {
       const isFutureCalendarEvent =
@@ -363,10 +398,16 @@ export async function syncSinglePersonInteractions(
       const upRes = await folkClient.listInteractions({
         entityId: person.folkPersonId,
         timeframe: "upcoming",
-        limit: 20,
+        limit: UPCOMING_CALENDAR_PAGE_LIMIT,
       });
       if (upRes && Array.isArray(upRes.items)) {
         upcomingSyncAvailable = true;
+        if (
+          Boolean(upRes.pagination?.nextCursor || upRes.pagination?.nextLink) ||
+          upRes.items.length >= UPCOMING_CALENDAR_PAGE_LIMIT
+        ) {
+          upcomingTruncated = true;
+        }
         for (const item of upRes.items) {
           if (seenInteractionIds.has(item.id)) continue;
           seenInteractionIds.add(item.id);
@@ -443,11 +484,13 @@ export async function syncSinglePersonInteractions(
 
   const finishedAt = new Date();
   const hasErrors = errors.length > 0;
-  const upcomingNote = upcomingRecordsRead > 0
-    ? `; ${upcomingRecordsRead} upcoming calendar item(s)`
-    : !upcomingSyncAvailable && !hasErrors
-      ? "; upcoming calendar check unavailable"
-      : "";
+  const upcomingNote = !hasErrors
+    ? `; ${formatUpcomingCalendarCoverageNote({
+        available: upcomingSyncAvailable,
+        recordsRead: upcomingRecordsRead,
+        truncated: upcomingTruncated,
+      })}`
+    : "";
   const syncNote = hasErrors
     ? `Failed Folk interaction sync: ${errors.join("; ")}`
     : `Synced ${recordsRead} interaction(s) (${insertedCount} new${updatedCount > 0 ? `, ${updatedCount} refreshed` : ""}${restrictedCount > 0 ? `, ${restrictedCount} privacy-restricted` : ""}${upcomingNote}).`;
@@ -489,6 +532,7 @@ export async function syncSinglePersonInteractions(
         recordsRead,
         upcomingRecordsRead,
         upcomingSyncAvailable,
+        upcomingTruncated,
         insertedCount,
         updatedCount,
         restrictedCount,
@@ -507,6 +551,7 @@ export async function syncSinglePersonInteractions(
     recordsRead,
     upcomingRecordsRead,
     upcomingSyncAvailable,
+    upcomingTruncated,
     insertedCount,
     updatedCount,
     restrictedCount,

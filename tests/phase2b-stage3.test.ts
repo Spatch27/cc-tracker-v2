@@ -620,4 +620,209 @@ describe("Phase 2B Stage 3 — Unified company context, batch warnings & unified
       "2026-12-16T11:00:00.000Z",
     );
   });
+
+  it("keeps unattributed historical activities (null companyLinkIdAtTime and null goldAccountId) on the person's profile while excluding them from current employer history and colleague warnings", async () => {
+    const fixedNow = new Date("2026-12-17T12:00:00Z");
+    const moverId = "00000000-0000-4000-8000-000000000201";
+    const colleagueId = "00000000-0000-4000-8000-000000000202";
+    const db = createFakeStage3Db({
+      folkCompaniesLink: [
+        { id: "cmp_new", folkCompanyId: "fcmp_new", name: "New Co", domain: "new.co" },
+      ],
+      folkPeopleLink: [
+        {
+          id: moverId,
+          folkPersonId: "per_mover",
+          folkCompanyLinkId: "cmp_new",
+          fullName: "Taylor Mover",
+          email: "taylor@new.co",
+          contactSuppressed: false,
+          lastInteractionsSyncAt: new Date("2026-12-17T08:00:00Z"),
+        },
+        {
+          id: colleagueId,
+          folkPersonId: "per_colleague",
+          folkCompanyLinkId: "cmp_new",
+          fullName: "Pat Colleague",
+          email: "pat@new.co",
+          contactSuppressed: false,
+          lastInteractionsSyncAt: new Date("2026-12-17T08:00:00Z"),
+        },
+      ],
+      outreachActivities: [
+        {
+          id: "act_historical_null_company",
+          goldAccountId: null,
+          breakfastEventId: null,
+          warmListItemId: null,
+          companyLinkIdAtTime: null,
+          folkPersonLinkId: moverId,
+          channel: "email",
+          direction: "outbound",
+          ownerUserId: "user_ben",
+          subject: "Old Co pitch",
+          bodyPreview: "Reaching out while at Old Co",
+          sourceSystem: "folk_gmail",
+          folkInteractionId: "int_old_null_company",
+          visibilityRestricted: false,
+          occurredAt: new Date("2026-12-15T10:00:00Z"),
+        },
+      ],
+    });
+
+    const personHistory = await loadContactFullHistory(db, moverId, {
+      viewingFounderId: "user_tim",
+      now: fixedNow,
+    });
+    expect(personHistory).not.toBeNull();
+    expect(personHistory!.unifiedTimeline.map((t) => t.id)).toContain(
+      "act:act_historical_null_company",
+    );
+
+    const companyCtx = await loadCompanyRelationshipContext(db, "cmp_new", {
+      now: fixedNow,
+    });
+    expect(companyCtx).not.toBeNull();
+    expect(companyCtx!.recentCompanyActivities).toHaveLength(0);
+
+    const colleagueWarnings = await loadContactRelationshipWarnings(db, {
+      folkPersonLinkId: colleagueId,
+      viewingFounderId: "user_tim",
+      now: fixedNow,
+    });
+    expect(
+      colleagueWarnings.warnings.some((w) => w.code === "COMPANY_RECENT_ACTIVITY"),
+    ).toBe(false);
+  });
+
+  it("aligns LinkedIn resend timeline entries with summary, ignores administrative breakfast edits on accepted rows, and marks Warm List lastContactedAt as unverified direction/founder", async () => {
+    const fixedNow = new Date("2026-12-17T12:00:00Z");
+    const personId = "00000000-0000-4000-8000-000000000301";
+    const db = createFakeStage3Db({
+      folkPeopleLink: [
+        {
+          id: personId,
+          folkPersonId: "per_li",
+          folkCompanyLinkId: null,
+          fullName: "Mark Singleton",
+          email: "mark@brand.co",
+          contactSuppressed: false,
+          lastInteractionsSyncAt: new Date("2026-12-17T08:00:00Z"),
+        },
+      ],
+      breakfastEvents: [
+        {
+          id: "ev_feb",
+          title: "London Feb 2027",
+          locale: "London",
+          eventDate: new Date("2027-02-04T08:30:00Z"),
+          status: "inviting",
+          venueName: "The Ivy",
+        },
+      ],
+      breakfastInvitations: [
+        {
+          id: "inv_li_after_bounce",
+          eventId: "ev_feb",
+          folkPersonLinkId: personId,
+          responseStatus: "accepted",
+          attendanceOutcome: "pending",
+          waitlistStatus: "none",
+          chaseStatus: "none",
+          inviteChannel: "linkedin",
+          emailBounced: true,
+          invitedAt: new Date("2026-12-16T09:00:00Z"),
+          lastChasedAt: null,
+          createdAt: new Date("2026-12-11T09:00:00Z"),
+          updatedAt: new Date("2026-12-17T11:00:00Z"),
+        },
+      ],
+      breakfastInvitationHistory: [
+        {
+          id: "hist_real_accept",
+          invitationId: "inv_li_after_bounce",
+          changedByUserId: "user_ben",
+          previousResponseStatus: "no_response",
+          newResponseStatus: "accepted",
+          previousAttendanceOutcome: "pending",
+          newAttendanceOutcome: "pending",
+          previousWaitlistStatus: "none",
+          newWaitlistStatus: "none",
+          note: "Accepted via LinkedIn",
+          createdAt: new Date("2026-12-16T15:00:00Z"),
+        },
+        {
+          id: "hist_admin_note_edit",
+          invitationId: "inv_li_after_bounce",
+          changedByUserId: "user_tim",
+          previousResponseStatus: "accepted",
+          newResponseStatus: "accepted",
+          previousAttendanceOutcome: "pending",
+          newAttendanceOutcome: "pending",
+          previousWaitlistStatus: "none",
+          newWaitlistStatus: "none",
+          note: "Updated dietary preference",
+          createdAt: new Date("2026-12-17T11:00:00Z"),
+        },
+      ],
+      warmListItems: [
+        {
+          id: "warm_uncertain",
+          folkPersonLinkId: personId,
+          fullName: "Mark Singleton",
+          ownerUserId: "user_tim",
+          sharedWithBothFounders: false,
+          relationshipType: "lead",
+          temperature: "warm",
+          status: "active",
+          lastContactedAt: new Date("2026-12-10T12:00:00Z"),
+          lastTouchpointSummary: "Catch-up logged in Warm List",
+          notes: null,
+          agentBriefingNote: null,
+          nextFollowUpDate: null,
+          nextAction: null,
+        },
+      ],
+    });
+
+    const history = await loadContactFullHistory(db, personId, {
+      viewingFounderId: "user_tim",
+      now: fixedNow,
+    });
+    expect(history).not.toBeNull();
+
+    // 1. LinkedIn invite after earlier email bounce agrees across summary and timeline
+    expect(history!.meaningfulSummary.lastSuccessfulOutbound?.channel).toBe("linkedin");
+    const inviteEntry = history!.unifiedTimeline.find(
+      (t) => t.id === "inv-sent:inv_li_after_bounce",
+    );
+    expect(inviteEntry?.meaningClass).toBe("breakfast_invite");
+    expect(inviteEntry?.channel).toBe("linkedin");
+    expect(inviteEntry?.isUncertain).toBe(false);
+    expect(inviteEntry?.summary).toContain("Invited via linkedin after earlier email bounce");
+    expect(inviteEntry?.summary).not.toBe("Email invite bounced");
+
+    // 2. Administrative edit on an already-accepted invite is NOT classified as breakfast_accepted
+    const realAccept = history!.unifiedTimeline.find(
+      (t) => t.id === "inv-hist:hist_real_accept",
+    );
+    const adminEdit = history!.unifiedTimeline.find(
+      (t) => t.id === "inv-hist:hist_admin_note_edit",
+    );
+    expect(realAccept?.meaningClass).toBe("breakfast_accepted");
+    expect(realAccept?.category).toBe("breakfast");
+    expect(adminEdit?.meaningClass).toBe("admin_update");
+    expect(adminEdit?.category).toBe("admin");
+    expect(adminEdit?.direction).toBe("system");
+
+    // 3. Warm List lastContactedAt is NOT misrepresented as outbound_sent by Tim
+    const warmEntry = history!.unifiedTimeline.find(
+      (t) => t.id === "warm:warm_uncertain",
+    );
+    expect(warmEntry?.meaningClass).toBe("uncertain_communication");
+    expect(warmEntry?.direction).toBe("note");
+    expect(warmEntry?.founderUserId).toBeNull();
+    expect(warmEntry?.founderName).toBeNull();
+    expect(warmEntry?.isUncertain).toBe(true);
+  });
 });

@@ -210,18 +210,14 @@ export async function loadCompanyRelationshipContext(
 
   const allPersonIds = allPeople.map((p) => p.id);
 
-  // Scoped company activities: match companyLinkIdAtTime directly OR legacy null rows belonging
-  // to this Gold account / current colleagues. Never pull activities stamped for another company.
+  // Scoped company activities: ONLY query activities explicitly attributed to this company
+  // (`companyLinkIdAtTime`) or its Gold Account. Never attribute uncorroborated historical
+  // interactions to a current employer merely because the contact works here today.
   const activityConditions = [
     eq(schema.outreachActivities.companyLinkIdAtTime, company.id),
   ];
   if (goldAccount) {
     activityConditions.push(eq(schema.outreachActivities.goldAccountId, goldAccount.id));
-  }
-  if (currentPersonIds.length > 0) {
-    activityConditions.push(
-      inArray(schema.outreachActivities.folkPersonLinkId, currentPersonIds),
-    );
   }
 
   const [
@@ -309,22 +305,17 @@ export async function loadCompanyRelationshipContext(
     historyByInvId.set(h.invitationId, arr);
   }
 
-  // Isolate company activities strictly against job moves (`companyLinkIdAtTime`).
+  // Isolate company activities strictly against job moves and uncorroborated historical imports.
   const seenActivityKeys = new Set<string>();
   const scopedActivities: Array<(typeof rawCompanyActivities)[number]> = [];
   for (const act of rawCompanyActivities) {
-    if (
-      act.companyLinkIdAtTime &&
-      act.companyLinkIdAtTime !== company.id
-    ) {
-      continue;
-    }
-    if (
-      !act.companyLinkIdAtTime &&
-      act.folkPersonLinkId &&
-      formerPersonIds.has(act.folkPersonLinkId) &&
-      (!goldAccount || act.goldAccountId !== goldAccount.id)
-    ) {
+    const hasReliableCompanyEvidence =
+      act.companyLinkIdAtTime === company.id ||
+      (!act.companyLinkIdAtTime &&
+        Boolean(goldAccount) &&
+        act.goldAccountId === goldAccount!.id &&
+        (act.sourceSystem === "tracker_manual" || act.sourceSystem === "agent"));
+    if (!hasReliableCompanyEvidence) {
       continue;
     }
     const dedupeKey = act.folkInteractionId

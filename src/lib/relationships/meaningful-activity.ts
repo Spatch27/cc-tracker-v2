@@ -144,6 +144,53 @@ const EXPLICIT_MEETING_SUBTYPES = new Set<ActivityMeaningClass>([
   "meeting_attendance_unknown",
 ]);
 
+export function classifyBreakfastInvitationOutbound(inv: {
+  eventTitle: string;
+  inviteChannel?: string | null;
+  emailBounced?: boolean | null;
+  responseStatus?: string | null;
+}): {
+  channel: string;
+  isActiveEmailBounceOnly: boolean;
+  hasHistoricalEmailBounce: boolean;
+  meaningClass: "outbound_attempted" | "breakfast_invite";
+  summaryRefText: string;
+  timelineSummary: string;
+  isUncertain: boolean;
+} {
+  const channel = (inv.inviteChannel ?? "email").trim().toLowerCase() || "email";
+  const isActiveEmailBounceOnly =
+    Boolean(inv.emailBounced) && channel === "email";
+  const hasHistoricalEmailBounce =
+    Boolean(inv.emailBounced) && channel !== "email";
+  const meaningClass: "outbound_attempted" | "breakfast_invite" =
+    isActiveEmailBounceOnly ? "outbound_attempted" : "breakfast_invite";
+
+  const summaryRefText = isActiveEmailBounceOnly
+    ? `${inv.eventTitle} (email bounced)`
+    : hasHistoricalEmailBounce
+      ? `${inv.eventTitle} (${channel} after email bounce)`
+      : inv.eventTitle;
+
+  const timelineSummary = isActiveEmailBounceOnly
+    ? "Email invite bounced"
+    : hasHistoricalEmailBounce
+      ? `Invited via ${channel} after earlier email bounce${inv.responseStatus ? ` · Status: ${inv.responseStatus}` : ""}`
+      : inv.responseStatus
+        ? `Status: ${inv.responseStatus}`
+        : inv.eventTitle;
+
+  return {
+    channel,
+    isActiveEmailBounceOnly,
+    hasHistoricalEmailBounce,
+    meaningClass,
+    summaryRefText,
+    timelineSummary,
+    isUncertain: isActiveEmailBounceOnly,
+  };
+}
+
 export function classifyOutreachActivityMeaning(
   act: OutreachActivityLike,
   now: Date = new Date(),
@@ -346,26 +393,19 @@ export function summarizeMeaningfulInteractions(params: {
   // Factor breakfast invitation outbound dates & accepted/attended outcomes cleanly
   for (const inv of params.invitations ?? []) {
     const outboundDate = inv.lastChasedAt ?? inv.invitedAt ?? null;
-    const effectiveChannel = (inv.inviteChannel ?? "email").trim().toLowerCase();
-    // Only treat an invite attempt as bounced/unsuccessful when the email
-    // channel itself bounced without a subsequent valid non-email invitation.
-    const isActiveEmailBounceOnly =
-      Boolean(inv.emailBounced) && effectiveChannel === "email";
+    const outboundClass = classifyBreakfastInvitationOutbound(inv);
+    const effectiveChannel = outboundClass.channel;
 
     if (outboundDate) {
       const ref: MeaningfulEventRef = {
-        kind: isActiveEmailBounceOnly ? "outbound_attempted" : "breakfast_invite",
+        kind: outboundClass.meaningClass,
         occurredAt: outboundDate.toISOString(),
         channel: effectiveChannel,
         ownerUserId: null,
         ownerName: null,
-        summary: isActiveEmailBounceOnly
-          ? `${inv.eventTitle} (email bounced)`
-          : inv.emailBounced
-            ? `${inv.eventTitle} (${effectiveChannel} after email bounce)`
-            : inv.eventTitle,
+        summary: outboundClass.summaryRefText,
         source: "breakfast_invitation",
-        isUncertain: isActiveEmailBounceOnly,
+        isUncertain: outboundClass.isUncertain,
       };
       if (
         !lastAttemptedOutbound ||
@@ -374,14 +414,14 @@ export function summarizeMeaningfulInteractions(params: {
         lastAttemptedOutbound = ref;
       }
       if (
-        !isActiveEmailBounceOnly &&
+        !outboundClass.isActiveEmailBounceOnly &&
         (!lastSuccessfulOutbound ||
           outboundDate.getTime() > getRefMs(lastSuccessfulOutbound))
       ) {
         lastSuccessfulOutbound = ref;
       }
       if (
-        !isActiveEmailBounceOnly &&
+        !outboundClass.isActiveEmailBounceOnly &&
         (!lastMeaningfulInteraction ||
           outboundDate.getTime() > getRefMs(lastMeaningfulInteraction))
       ) {

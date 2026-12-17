@@ -62,6 +62,13 @@ import {
 import { listWarmListItems } from "@/lib/warm-list/queries";
 import { runFullWarmFolkReconciliation } from "@/lib/warm-list/reconcile-folk";
 import { normalizeWarmName } from "@/lib/warm-list/rules";
+import { loadContactFullHistory } from "@/lib/contacts/queries";
+import { loadCompanyRelationshipContext } from "@/lib/relationships/company-profile";
+import {
+  loadBatchContactRelationshipWarnings,
+  loadContactRelationshipWarnings,
+  type RelationshipWarning,
+} from "@/lib/relationships/warnings";
 import { getWeeklyBriefingData } from "@/lib/weekly-briefing";
 
 export interface McpToolDefinition {
@@ -825,6 +832,61 @@ export const MCP_TOOLS: readonly McpToolDefinition[] = [
       },
     },
   },
+  {
+    name: "get_contact_relationship_context",
+    description:
+      "Retrieve unified cross-list relationship context for a confirmed Folk contact: summary across Gold Lists, Warm List, and CMO Breakfasts, meaningful interaction dates, cross-founder & cross-list warnings, open actions, chronological timeline, embedded company context, and explicit data freshness/visibility limitations.",
+    requiredScope: "read:context",
+    inputSchema: {
+      type: "object",
+      properties: {
+        folkPersonLinkId: { type: "string", description: "UUID of the tracker folk_people_link record." },
+        folkPersonId: { type: "string", description: "Folk CRM person ID (e.g. per_...), used if folkPersonLinkId is omitted." },
+        viewingFounderId: { type: "string", description: "Optional founder user UUID so cross-founder warnings and acknowledgements are scoped correctly." },
+        viewingFounderEmail: { type: "string", description: "Optional founder email address (resolved to viewingFounderId if omitted)." },
+        includeTimeline: { type: "boolean", description: "Include unified chronological timeline entries (default true)." },
+        timelineLimit: { type: "integer", description: "Max timeline entries to return (1-100, default 40)." },
+      },
+    },
+  },
+  {
+    name: "get_company_relationship_context",
+    description:
+      "Retrieve organisation-wide relationship intelligence for any Folk company or Gold account: current colleagues vs former contacts separated, confirmed active warm introduction routes, company-scoped communications, open actions, breakfast history, and per-contact warnings.",
+    requiredScope: "read:context",
+    inputSchema: {
+      type: "object",
+      properties: {
+        folkCompanyLinkId: { type: "string", description: "UUID of folk_companies_link." },
+        goldAccountId: { type: "string", description: "UUID of a Gold account (resolved to its folkCompanyLinkId)." },
+        folkCompanyId: { type: "string", description: "Folk CRM company ID (e.g. cmp_...)." },
+        viewingFounderId: { type: "string", description: "Optional founder user UUID." },
+        viewingFounderEmail: { type: "string", description: "Optional founder email address." },
+      },
+    },
+  },
+  {
+    name: "get_contact_warnings",
+    description:
+      "Evaluate deterministic Level 1 Block / Level 2 Review / Level 3 Information cross-founder and cross-list warnings for a contact before proposing outreach or creating follow-ups.",
+    requiredScope: "read:context",
+    inputSchema: {
+      type: "object",
+      properties: {
+        folkPersonLinkId: { type: "string", description: "UUID of folk_people_link." },
+        viewingFounderId: { type: "string", description: "Optional founder user UUID." },
+        viewingFounderEmail: { type: "string", description: "Optional founder email address." },
+        intendedChannel: {
+          type: "string",
+          enum: ["email", "linkedin", "postcard", "call", "meeting", "other"],
+        },
+        intendedRecipientAddress: { type: "string" },
+        intendedBreakfastEventId: { type: "string" },
+        includeDismissed: { type: "boolean", description: "Include warnings previously acknowledged by viewingFounder (default false)." },
+      },
+      required: ["folkPersonLinkId"],
+    },
+  },
 ];
 
 export type McpToolName = (typeof MCP_TOOLS)[number]["name"];
@@ -1234,6 +1296,77 @@ const getWarmReconciliationArgsSchema = z.object({
   forceRefresh: z.boolean().optional(),
   limit: z.number().int().min(1).max(200).optional(),
 });
+
+const getContactRelationshipContextArgsSchema = z
+  .object({
+    folkPersonLinkId: z.string().uuid().optional(),
+    folkPersonId: z.string().min(1).optional(),
+    viewingFounderId: z.string().uuid().optional(),
+    viewingFounderEmail: z.string().email().optional(),
+    includeTimeline: z.boolean().default(true),
+    timelineLimit: z.number().int().min(1).max(100).default(40),
+  })
+  .refine((v) => Boolean(v.folkPersonLinkId || v.folkPersonId), {
+    message: "Provide folkPersonLinkId or folkPersonId.",
+  });
+
+const getCompanyRelationshipContextArgsSchema = z
+  .object({
+    folkCompanyLinkId: z.string().uuid().optional(),
+    goldAccountId: z.string().uuid().optional(),
+    folkCompanyId: z.string().min(1).optional(),
+    viewingFounderId: z.string().uuid().optional(),
+    viewingFounderEmail: z.string().email().optional(),
+  })
+  .refine(
+    (v) => Boolean(v.folkCompanyLinkId || v.goldAccountId || v.folkCompanyId),
+    {
+      message: "Provide folkCompanyLinkId, goldAccountId, or folkCompanyId.",
+    },
+  );
+
+const getContactWarningsArgsSchema = z.object({
+  folkPersonLinkId: z.string().uuid(),
+  viewingFounderId: z.string().uuid().optional(),
+  viewingFounderEmail: z.string().email().optional(),
+  intendedChannel: z
+    .enum(["email", "linkedin", "postcard", "call", "meeting", "other"])
+    .optional(),
+  intendedRecipientAddress: z.string().optional(),
+  intendedBreakfastEventId: z.string().uuid().optional(),
+  includeDismissed: z.boolean().default(false),
+});
+
+async function resolveOptionalFounderId(
+  db: ReturnType<typeof getDb>,
+  input: { viewingFounderId?: string; viewingFounderEmail?: string },
+): Promise<string | null> {
+  if (input.viewingFounderId?.trim()) return input.viewingFounderId.trim();
+  if (!input.viewingFounderEmail?.trim()) return null;
+  const founders = await ensureAllowlistedFounders(db);
+  const wanted = input.viewingFounderEmail.trim().toLowerCase();
+  return (
+    founders.find(
+      (f) =>
+        f.email.toLowerCase() === wanted ||
+        f.id === input.viewingFounderEmail?.trim(),
+    )?.id ?? null
+  );
+}
+
+function summarizeCalendarCoverageStatus(syncNote: string | null | undefined) {
+  if (!syncNote) return "unknown";
+  if (syncNote.includes("upcoming calendar coverage unavailable")) {
+    return "unavailable";
+  }
+  if (syncNote.includes("truncated at 20-item limit")) {
+    return "truncated_at_20";
+  }
+  if (syncNote.includes("upcoming calendar")) {
+    return "checked";
+  }
+  return "not_checked";
+}
 
 export function createDefaultMcpHandlers(agent: AgentIdentityRecord): McpToolHandlers {
   return {
@@ -1896,7 +2029,23 @@ export function createDefaultMcpHandlers(agent: AgentIdentityRecord): McpToolHan
       });
       const { approvalTokenHash: _omitted, ...safe } = message;
       void _omitted;
-      return { message: safe };
+
+      let advisoryWarnings: RelationshipWarning[] = [];
+      if (input.folkPersonLinkId) {
+        try {
+          const warnRes = await loadContactRelationshipWarnings(getDb(), {
+            folkPersonLinkId: input.folkPersonLinkId,
+            viewingFounderId: input.senderUserId,
+            intendedChannel: input.channel,
+            intendedRecipientAddress: input.recipientAddress,
+            intendedBreakfastEventId: input.breakfastEventId ?? null,
+          });
+          advisoryWarnings = warnRes.warnings;
+        } catch {
+          advisoryWarnings = [];
+        }
+      }
+      return { message: safe, advisoryWarnings };
     },
 
     async get_message_approval_status(args) {
@@ -2093,7 +2242,20 @@ export function createDefaultMcpHandlers(agent: AgentIdentityRecord): McpToolHan
             snoozeHistoryJson: [],
           })
           .returning();
-        return { action: created };
+        let advisoryWarnings: RelationshipWarning[] = [];
+        if (input.folkPersonLinkId) {
+          try {
+            const warnRes = await loadContactRelationshipWarnings(db, {
+              folkPersonLinkId: input.folkPersonLinkId,
+              viewingFounderId: input.ownerUserId,
+              intendedBreakfastEventId: input.breakfastEventId ?? null,
+            });
+            advisoryWarnings = warnRes.warnings;
+          } catch {
+            advisoryWarnings = [];
+          }
+        }
+        return { action: created, advisoryWarnings };
       }
 
       if (!input.actionId) {
@@ -2328,6 +2490,180 @@ export function createDefaultMcpHandlers(agent: AgentIdentityRecord): McpToolHan
         actorAgentId: agent.id,
       });
       return { item: updated };
+    },
+
+    async get_contact_relationship_context(args) {
+      if (!isDatabaseConfigured()) throw new Error("Database is not configured");
+      const input = getContactRelationshipContextArgsSchema.parse(args);
+      const db = getDb();
+
+      let folkPersonLinkId = input.folkPersonLinkId?.trim() ?? null;
+      if (!folkPersonLinkId && input.folkPersonId?.trim()) {
+        const [personRow] = await db
+          .select({ id: schema.folkPeopleLink.id })
+          .from(schema.folkPeopleLink)
+          .where(eq(schema.folkPeopleLink.folkPersonId, input.folkPersonId.trim()))
+          .limit(1);
+        folkPersonLinkId = personRow?.id ?? null;
+      }
+      if (!folkPersonLinkId) {
+        throw new Error("Confirmed Folk contact not found in tracker");
+      }
+
+      const viewingFounderId = await resolveOptionalFounderId(db, input);
+      const history = await loadContactFullHistory(db, folkPersonLinkId, {
+        viewingFounderId,
+      });
+      if (!history) {
+        throw new Error(`Contact ${folkPersonLinkId} not found`);
+      }
+
+      const privacyRestrictedCount = history.unifiedTimeline.filter(
+        (e) => e.visibilityRestricted,
+      ).length;
+
+      return {
+        person: history.person,
+        memberships: {
+          goldMemberships: history.goldMemberships,
+          warmListEntries: history.warmListEntries ?? [],
+          breakfastSummary: history.summary,
+          activeQueues: history.activeQueues,
+        },
+        meaningfulSummary: history.meaningfulSummary,
+        warnings: history.warnings,
+        dismissedWarningCount: history.dismissedWarningCount,
+        openFollowUpActions: history.followUpActions.filter(
+          (a) => a.status === "open" || a.status === "needs_review",
+        ),
+        companyContext: history.companyContext,
+        timeline: input.includeTimeline
+          ? history.unifiedTimeline.slice(0, input.timelineLimit)
+          : [],
+        timelineTotalCount: history.unifiedTimeline.length,
+        limitations: {
+          lastInteractionsSyncAt: history.person.lastInteractionsSyncAt,
+          lastInteractionsSyncNote: history.person.lastInteractionsSyncNote,
+          lastSyncedAt: history.person.lastSyncedAt,
+          upcomingCalendarCoverage: summarizeCalendarCoverageStatus(
+            history.person.lastInteractionsSyncNote,
+          ),
+          privacyRestrictedCount,
+          hasUnverifiedMeetings: history.meaningfulSummary.hasUnverifiedMeetings,
+          hasUncertainDirection: history.meaningfulSummary.hasUncertainDirection,
+        },
+      };
+    },
+
+    async get_company_relationship_context(args) {
+      if (!isDatabaseConfigured()) throw new Error("Database is not configured");
+      const input = getCompanyRelationshipContextArgsSchema.parse(args);
+      const db = getDb();
+
+      let companyLinkId = input.folkCompanyLinkId?.trim() ?? null;
+      if (!companyLinkId && input.goldAccountId?.trim()) {
+        const [ga] = await db
+          .select({ folkCompanyLinkId: schema.goldAccounts.folkCompanyLinkId })
+          .from(schema.goldAccounts)
+          .where(eq(schema.goldAccounts.id, input.goldAccountId.trim()))
+          .limit(1);
+        companyLinkId = ga?.folkCompanyLinkId ?? null;
+      }
+      if (!companyLinkId && input.folkCompanyId?.trim()) {
+        const [co] = await db
+          .select({ id: schema.folkCompaniesLink.id })
+          .from(schema.folkCompaniesLink)
+          .where(
+            eq(schema.folkCompaniesLink.folkCompanyId, input.folkCompanyId.trim()),
+          )
+          .limit(1);
+        companyLinkId = co?.id ?? null;
+      }
+      if (!companyLinkId) {
+        throw new Error("Confirmed Folk company or Gold account not found");
+      }
+
+      const [viewingFounderId, companyContext] = await Promise.all([
+        resolveOptionalFounderId(db, input),
+        loadCompanyRelationshipContext(db, companyLinkId),
+      ]);
+      if (!companyContext) {
+        throw new Error(`Company ${companyLinkId} not found`);
+      }
+
+      const currentIds = companyContext.currentContacts.map(
+        (c) => c.personLinkId,
+      );
+      const batchWarnings =
+        currentIds.length > 0
+          ? await loadBatchContactRelationshipWarnings(db, {
+              folkPersonLinkIds: currentIds,
+              viewingFounderId,
+            })
+          : new Map<
+              string,
+              { warnings: RelationshipWarning[]; dismissedCount: number }
+            >();
+
+      const warningsByPersonId: Record<string, RelationshipWarning[]> = {};
+      const dedupedWarnings = new Map<string, RelationshipWarning>();
+      for (const pid of currentIds) {
+        const entry = batchWarnings.get(pid);
+        if (!entry) continue;
+        warningsByPersonId[pid] = entry.warnings;
+        for (const w of entry.warnings) {
+          const k = `${w.code}:${w.fingerprint}`;
+          if (!dedupedWarnings.has(k)) dedupedWarnings.set(k, w);
+        }
+      }
+
+      const privacyRestrictedCount =
+        companyContext.recentCompanyActivities.filter(
+          (a) => a.visibilityRestricted,
+        ).length;
+
+      return {
+        ...companyContext,
+        warnings: Array.from(dedupedWarnings.values()),
+        warningsByPersonId,
+        limitations: {
+          privacyRestrictedCount,
+          historicalAttributionRule:
+            "Company timeline includes only communications corroborated for this company via companyLinkIdAtTime or direct Gold Account manual/agent records; uncorroborated prior-employer history remains on individual contact profiles.",
+        },
+      };
+    },
+
+    async get_contact_warnings(args) {
+      if (!isDatabaseConfigured()) throw new Error("Database is not configured");
+      const input = getContactWarningsArgsSchema.parse(args);
+      const db = getDb();
+      const viewingFounderId = await resolveOptionalFounderId(db, input);
+
+      const res = await loadContactRelationshipWarnings(db, {
+        folkPersonLinkId: input.folkPersonLinkId,
+        viewingFounderId,
+        intendedChannel: input.intendedChannel ?? null,
+        intendedRecipientAddress: input.intendedRecipientAddress ?? null,
+        intendedBreakfastEventId: input.intendedBreakfastEventId ?? null,
+        includeDismissed: input.includeDismissed,
+      });
+
+      const blockCount = res.warnings.filter((w) => w.level === "block").length;
+      const reviewCount = res.warnings.filter(
+        (w) => w.level === "review",
+      ).length;
+      const infoCount = res.warnings.filter((w) => w.level === "info").length;
+
+      return {
+        folkPersonLinkId: input.folkPersonLinkId,
+        hasBlockingWarnings: blockCount > 0,
+        blockCount,
+        reviewCount,
+        infoCount,
+        warnings: res.warnings,
+        dismissedCount: res.dismissedCount,
+      };
     },
   };
 }

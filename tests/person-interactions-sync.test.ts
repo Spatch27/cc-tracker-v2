@@ -42,6 +42,7 @@ import type { FolkClientInterface, FolkInteraction, FolkPerson } from "@/lib/fol
 type MutableRow = Record<string, unknown>;
 
 interface FakePersonSyncState {
+  folkCompaniesLink: MutableRow[];
   folkPeopleLink: MutableRow[];
   goldAccounts: MutableRow[];
   goldAccountContacts: MutableRow[];
@@ -111,6 +112,7 @@ function createFakePersonSyncDb(seed: Partial<FakePersonSyncState>): {
   state: FakePersonSyncState;
 } {
   const state: FakePersonSyncState = {
+    folkCompaniesLink: seed.folkCompaniesLink ?? [],
     folkPeopleLink: seed.folkPeopleLink ?? [],
     goldAccounts: seed.goldAccounts ?? [],
     goldAccountContacts: seed.goldAccountContacts ?? [],
@@ -124,6 +126,8 @@ function createFakePersonSyncDb(seed: Partial<FakePersonSyncState>): {
 
   function rowsFor(table: unknown): MutableRow[] {
     switch (table) {
+      case schema.folkCompaniesLink:
+        return state.folkCompaniesLink;
       case schema.folkPeopleLink:
         return state.folkPeopleLink;
       case schema.goldAccounts:
@@ -762,6 +766,103 @@ describe("Phase 2B Stage 1 — Person-level sync, multi-contact dedup & job move
     });
     expect(fallbackRes.ok).toBe(true);
     expect(fallbackRes.upcomingSyncAvailable).toBe(false);
-    expect(fallbackRes.syncNote).toContain("upcoming calendar check unavailable");
+    expect(fallbackRes.upcomingTruncated).toBe(false);
+    expect(fallbackRes.syncNote).toContain("upcoming calendar coverage unavailable");
+  });
+
+  it("corroborates companyLinkIdAtTime on historical Folk imports and reports 20-item upcoming calendar truncation", async () => {
+    const { db, state } = createFakePersonSyncDb({
+      folkCompaniesLink: [
+        {
+          id: "cmp_new",
+          folkCompanyId: "fcmp_new",
+          name: "New Co",
+          domain: "new.co",
+        },
+      ],
+      folkPeopleLink: [
+        {
+          id: "link_job_mover",
+          folkPersonId: "per_job_mover",
+          folkCompanyLinkId: "cmp_new",
+          fullName: "Jordan Mover",
+          email: "jordan@new.co",
+          bouncedEmailAddress: null,
+          emailBouncedAt: null,
+          lastInteractionsSyncAt: null,
+          lastInteractionsSyncNote: null,
+        },
+      ],
+    });
+
+    const folkClient = {
+      listUsers: vi.fn(async () => ({
+        items: [
+          { id: "fu_tim", email: "tim@committedcitizens.co.uk", fullName: "Tim Burley" },
+        ],
+        pagination: { nextCursor: null },
+      })),
+      listInteractions: vi.fn(async ({ timeframe }) => {
+        if (timeframe === "upcoming") {
+          return {
+            items: [
+              {
+                id: "int_up_1",
+                type: "meeting",
+                dateTime: new Date(Date.now() + 86_400_000).toISOString(),
+                from: { id: "fu_tim" },
+                content: { subject: "Upcoming review", location: "London" },
+              } as FolkInteraction,
+            ],
+            pagination: { nextCursor: "more_upcoming_cursor" },
+            rawEnvelopeKeys: [],
+          };
+        }
+        return {
+          items: [
+            {
+              id: "int_hist_old_co",
+              type: "email",
+              dateTime: "2026-09-01T10:00:00Z",
+              from: "jordan@old.co",
+              to: ["tim@committedcitizens.co.uk"],
+              content: { subject: "Old Co thread", snippet: "Prior role" },
+            } as FolkInteraction,
+            {
+              id: "int_hist_new_co",
+              type: "email",
+              dateTime: "2026-12-01T10:00:00Z",
+              from: "jordan@new.co",
+              to: ["tim@committedcitizens.co.uk"],
+              content: { subject: "New Co thread", snippet: "Current role" },
+            } as FolkInteraction,
+          ],
+          pagination: { nextCursor: null },
+          rawEnvelopeKeys: [],
+        };
+      }),
+    } as unknown as FolkClientInterface;
+
+    const res = await syncSinglePersonInteractions(db, folkClient, {
+      folkPersonLinkId: "link_job_mover",
+      actorType: "human",
+      actorUserId: "user_tim",
+    });
+
+    expect(res.ok).toBe(true);
+    expect(res.upcomingSyncAvailable).toBe(true);
+    expect(res.upcomingTruncated).toBe(true);
+    expect(res.syncNote).toContain("truncated at 20-item limit");
+
+    const oldAct = state.outreachActivities.find(
+      (a) => a.folkInteractionId === "int_hist_old_co",
+    );
+    const newAct = state.outreachActivities.find(
+      (a) => a.folkInteractionId === "int_hist_new_co",
+    );
+    // Old employer email is NOT stamped onto New Co
+    expect(oldAct?.companyLinkIdAtTime).toBeNull();
+    // Corroborated new.co email domain IS attributed to New Co
+    expect(newAct?.companyLinkIdAtTime).toBe("cmp_new");
   });
 });

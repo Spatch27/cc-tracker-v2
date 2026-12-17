@@ -516,6 +516,15 @@ export function ContactHistoryClient({
               {meaningfulSummary.upcomingScheduledMeeting?.occurredAt
                 ? ` · Upcoming ${formatMetricDate(meaningfulSummary.upcomingScheduledMeeting.occurredAt)}`
                 : ""}
+              {person.lastInteractionsSyncNote?.includes(
+                "upcoming calendar coverage unavailable",
+              )
+                ? " (upcoming calendar check unavailable)"
+                : person.lastInteractionsSyncNote?.includes(
+                      "truncated at 20-item limit",
+                    )
+                  ? " (upcoming calendar truncated at 20 items)"
+                  : ""}
             </p>
           </div>
 
