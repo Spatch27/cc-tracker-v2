@@ -49,15 +49,15 @@ function candidates(d: WeeklyBriefingPayload, ownerId: string): Candidate[] {
             ? "Overdue follow-up"
             : "Follow-up due",
     })),
-    ...d.warmListDue.map((w) => ({
+    ...(d.warmPlanOptions ?? []).map((w) => ({
       source: "warm",
       sourceId: w.id,
       subject: w.fullName,
       action: w.nextAction || "",
       ownerId: w.ownerUserId || ownerId,
-      hint: w.folkPerson?.contactSuppressed
+      hint: w.suppressed
         ? "Do not contact"
-        : w.companyOrRole || "Follow-up due",
+        : [w.companyOrRole, w.dueBucket.replaceAll("_", " ")].filter(Boolean).join(" · "),
     })),
     ...d.breakfasts.map((b) => ({
       source: "breakfast",
@@ -460,7 +460,7 @@ export function WeeklyPlan({
                 <input
                   className={input + " min-w-0 flex-1"}
                   aria-label="Find a source"
-                  placeholder="Search due tasks, events and Gold priorities"
+                  placeholder="Search Warm contacts, Gold accounts and breakfasts"
                   value={filter}
                   onChange={(e) => setFilter(e.target.value)}
                 />

@@ -16,7 +16,7 @@ export async function GET(request: Request) {
     const ownerUserId = url.searchParams.get("owner") ?? "all";
     const data = await getWeeklyBriefingData(getDb(), {
       ownerUserId,
-      goldLimit: 100,
+      includePlanOptions: true,
     });
     return Response.json(data);
   } catch (err) {

@@ -122,6 +122,9 @@ export interface WeeklyBriefingPayload {
   breakfasts: WeeklyBreakfastSummary[];
   breakfastChasesDue: WeeklyBreakfastChaseItem[];
   warmListDue: SerializedWarmListItem[];
+  warmPlanOptions?: Array<Pick<SerializedWarmListItem,
+    "id" | "fullName" | "companyOrRole" | "nextAction" | "ownerUserId" | "dueBucket"
+  > & { suppressed: boolean }>;
   warmListTotalActive: number;
   warmListUpcomingCount: number;
   goldFollowUpActions: WeeklyGoldActionItem[];
@@ -133,7 +136,7 @@ export async function getWeeklyBriefingData(
   params?: {
     ownerUserId?: string;
     now?: Date;
-    goldLimit?: number;
+    includePlanOptions?: boolean;
   },
 ): Promise<WeeklyBriefingPayload> {
   const now = params?.now ?? new Date();
@@ -206,7 +209,7 @@ export async function getWeeklyBriefingData(
     getGoldAccountsNextActions(db, {
       ownerUserId: ownerFilter === "all" ? undefined : ownerFilter,
       includeOnHold: false,
-      limit: params?.goldLimit ?? 6,
+      limit: params?.includePlanOptions ? 100 : 6,
       now,
     }),
   ]);
@@ -457,6 +460,13 @@ export async function getWeeklyBriefingData(
     breakfasts,
     breakfastChasesDue,
     warmListDue,
+    ...(params?.includePlanOptions ? {
+      warmPlanOptions: warmActiveItems.map(w => ({
+        id: w.id, fullName: w.fullName, companyOrRole: w.companyOrRole,
+        nextAction: w.nextAction, ownerUserId: w.ownerUserId, dueBucket: w.dueBucket,
+        suppressed: Boolean(w.folkPerson?.contactSuppressed),
+      })),
+    } : {}),
     warmListTotalActive: warmActiveItems.length,
     warmListUpcomingCount,
     goldFollowUpActions,

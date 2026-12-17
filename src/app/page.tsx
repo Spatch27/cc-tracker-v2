@@ -50,7 +50,7 @@ export default async function HomePage() {
     try {
       briefingData = await getWeeklyBriefingData(getDb(), {
         ownerUserId: founder?.userId ?? "all",
-        goldLimit: 100,
+        includePlanOptions: true,
       });
       loaded = true;
     } catch {
