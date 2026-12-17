@@ -75,6 +75,8 @@ export type ActivityChannel =
 
 export type ActivityDirection = "outbound" | "inbound" | "note";
 
+export type ActivitySubtype = "genuine" | "auto_reply" | "bounce" | "uncertain";
+
 export const REAL_OUTREACH_CHANNELS = new Set<string>([
   "email",
   "linkedin",
@@ -86,13 +88,21 @@ export const REAL_OUTREACH_CHANNELS = new Set<string>([
 /**
  * Counts only genuine outreach & reply touchpoints (outbound/inbound across real
  * channels, plus synced Folk email/meeting entries even when sender is masked).
- * Notes, research updates, and channel="other" entries never reset outreach recency.
+ * Notes, research updates, bounces, OOO auto-replies, and channel="other" entries
+ * never reset outreach recency or count as meaningful conversations.
  */
 export function isRealOutreachActivity(activity: {
   channel?: string | null;
   direction?: string | null;
   sourceSystem?: string | null;
+  activitySubtype?: string | null;
 }): boolean {
+  if (
+    activity.activitySubtype === "bounce" ||
+    activity.activitySubtype === "auto_reply"
+  ) {
+    return false;
+  }
   const dir = (activity.direction ?? "").toLowerCase();
   // Backward compatibility for callers that only provide direction without channel
   if (activity.channel === undefined) {
@@ -271,6 +281,18 @@ export function extractFolkInteractionParts(interaction: FolkInteraction): {
   };
 }
 
+function isStructuredEmailRecord(contentRecord: Record<string, unknown> | null): boolean {
+  if (!contentRecord) return false;
+  return (
+    typeof contentRecord.subject === "string" ||
+    typeof contentRecord.snippet === "string" ||
+    contentRecord.from !== undefined ||
+    contentRecord.to !== undefined ||
+    contentRecord.sender !== undefined ||
+    contentRecord.recipients !== undefined
+  );
+}
+
 export function inferFolkInteractionChannel(
   interaction: FolkInteraction,
 ): ActivityChannel {
@@ -296,6 +318,18 @@ export function inferFolkInteractionChannel(
     .toLowerCase();
 
   if (textHints.includes("postcard")) return "postcard";
+
+  // Synced Gmail emails in Folk often arrive as `type: "message"` with
+  // `content: { subject, snippet }`. Recognise those as email BEFORE checking
+  // free-text keywords like "breakfast" so breakfast invite emails are not
+  // misclassified as meetings.
+  if (
+    isStructuredEmailRecord(parts.contentRecord) ||
+    /^(re|fw|fwd):\s/i.test(parts.subject ?? "")
+  ) {
+    return "email";
+  }
+
   if (textHints.includes("linkedin")) return "linkedin";
   if (/\b(phone call|called|call with|voicemail)\b/.test(textHints)) {
     return "call";
@@ -309,6 +343,107 @@ export function inferFolkInteractionChannel(
   }
 
   return "other";
+}
+
+function collectEmailsFromField(val: unknown, out: Set<string>): void {
+  if (!val) return;
+  if (typeof val === "string") {
+    const trimmed = val.trim().toLowerCase();
+    if (trimmed.includes("@")) {
+      const match = trimmed.match(/<([^>\s]+@[^>\s]+)>/);
+      out.add(match ? match[1] : trimmed);
+    }
+    return;
+  }
+  if (Array.isArray(val)) {
+    for (const item of val) {
+      collectEmailsFromField(item, out);
+    }
+    return;
+  }
+  if (typeof val === "object") {
+    const rec = val as Record<string, unknown>;
+    for (const key of ["email", "address", "value"]) {
+      if (typeof rec[key] === "string") {
+        collectEmailsFromField(rec[key], out);
+      }
+    }
+    if (rec.emails) collectEmailsFromField(rec.emails, out);
+  }
+}
+
+function extractFirstEmailFromField(val: unknown): string | null {
+  const set = new Set<string>();
+  collectEmailsFromField(val, set);
+  return set.values().next().value ?? null;
+}
+
+/**
+ * Resolves a single committed founder UUID from a Folk interaction when exposed
+ * unambiguously via Folk's user/author/sender/recipient/participant metadata.
+ * Returns null honestly when Folk omits attribution or matches both founders.
+ */
+export function extractFolkInteractionFounderId(
+  interaction: FolkInteraction,
+  ctx: {
+    founderByEmail: ReadonlyMap<string, string>;
+    folkUserIdToFounderId: ReadonlyMap<string, string>;
+  },
+): string | null {
+  const extra = interaction as Record<string, unknown>;
+  const parts = extractFolkInteractionParts(interaction);
+  const contentRecord = parts.contentRecord;
+
+  const userCandidates: Array<{ id?: string | null; email?: string | null } | null | undefined> = [
+    interaction.user,
+    interaction.createdBy,
+    interaction.author,
+    interaction.owner,
+  ];
+  for (const candidate of userCandidates) {
+    if (!candidate) continue;
+    const email = candidate.email?.trim().toLowerCase();
+    if (email && ctx.founderByEmail.has(email)) {
+      return ctx.founderByEmail.get(email)!;
+    }
+    if (candidate.id && ctx.folkUserIdToFounderId.has(candidate.id)) {
+      return ctx.folkUserIdToFounderId.get(candidate.id)!;
+    }
+  }
+
+  if (interaction.userId && ctx.folkUserIdToFounderId.has(interaction.userId)) {
+    return ctx.folkUserIdToFounderId.get(interaction.userId)!;
+  }
+
+  const fromEmail =
+    extractFirstEmailFromField(extra.from) ??
+    extractFirstEmailFromField(extra.sender) ??
+    extractFirstEmailFromField(extra.fromEmail) ??
+    extractFirstEmailFromField(extra.senderEmail) ??
+    extractFirstEmailFromField(contentRecord?.from) ??
+    extractFirstEmailFromField(contentRecord?.sender) ??
+    extractFirstEmailFromField(contentRecord?.fromEmail) ??
+    extractFirstEmailFromField(contentRecord?.senderEmail);
+  if (fromEmail && ctx.founderByEmail.has(fromEmail)) {
+    return ctx.founderByEmail.get(fromEmail)!;
+  }
+
+  const matchedFounders = new Set<string>();
+  const otherEmails = new Set<string>();
+  collectEmailsFromField(extra.to, otherEmails);
+  collectEmailsFromField(extra.recipients, otherEmails);
+  collectEmailsFromField(extra.participants, otherEmails);
+  collectEmailsFromField(contentRecord?.to, otherEmails);
+  collectEmailsFromField(contentRecord?.recipients, otherEmails);
+  for (const em of otherEmails) {
+    const fId = ctx.founderByEmail.get(em);
+    if (fId) matchedFounders.add(fId);
+  }
+  if (matchedFounders.size === 1) {
+    return matchedFounders.values().next().value ?? null;
+  }
+
+  return null;
 }
 
 export function inferFolkInteractionDirection(
@@ -337,31 +472,15 @@ export function inferFolkInteractionDirection(
     founderEmails.map((e) => e.trim().toLowerCase()).filter(Boolean),
   );
 
-  const extractEmail = (val: unknown): string | null => {
-    if (typeof val === "string" && val.includes("@")) {
-      return val.trim().toLowerCase();
-    }
-    if (val && typeof val === "object") {
-      const rec = val as Record<string, unknown>;
-      if (typeof rec.email === "string" && rec.email.includes("@")) {
-        return rec.email.trim().toLowerCase();
-      }
-      if (typeof rec.address === "string" && rec.address.includes("@")) {
-        return rec.address.trim().toLowerCase();
-      }
-    }
-    return null;
-  };
-
   const fromEmail =
-    extractEmail(extra.from) ??
-    extractEmail(extra.sender) ??
-    extractEmail(extra.fromEmail) ??
-    extractEmail(extra.senderEmail) ??
-    extractEmail(contentRecord?.from) ??
-    extractEmail(contentRecord?.sender) ??
-    extractEmail(contentRecord?.fromEmail) ??
-    extractEmail(contentRecord?.senderEmail);
+    extractFirstEmailFromField(extra.from) ??
+    extractFirstEmailFromField(extra.sender) ??
+    extractFirstEmailFromField(extra.fromEmail) ??
+    extractFirstEmailFromField(extra.senderEmail) ??
+    extractFirstEmailFromField(contentRecord?.from) ??
+    extractFirstEmailFromField(contentRecord?.sender) ??
+    extractFirstEmailFromField(contentRecord?.fromEmail) ??
+    extractFirstEmailFromField(contentRecord?.senderEmail);
 
   const channel = inferFolkInteractionChannel(interaction);
   const isEmail =
@@ -382,10 +501,14 @@ export function inferFolkInteractionDirection(
     return "outbound";
   }
 
-  const userEmail = interaction.user?.email?.trim().toLowerCase() ?? null;
+  const actorEmail =
+    interaction.user?.email?.trim().toLowerCase() ??
+    interaction.createdBy?.email?.trim().toLowerCase() ??
+    interaction.author?.email?.trim().toLowerCase() ??
+    null;
   if (
-    userEmail &&
-    normalizedFounderEmails.has(userEmail) &&
+    actorEmail &&
+    normalizedFounderEmails.has(actorEmail) &&
     (isEmail ||
       channel === "linkedin" ||
       channel === "call" ||
@@ -427,6 +550,26 @@ const AUTOMATED_REPLY_SUBJECT_OR_BODY_RE =
 const BOUNCE_OR_NDR_RE =
   /\b(undeliverable|delivery status notification|mail delivery subsystem|mailer-daemon|returned mail|delivery has failed|address not found|mailbox unavailable|permanent error)\b/i;
 
+export function isBounceInteraction(activity: {
+  subject?: string | null;
+  bodyPreview?: string | null;
+}): boolean {
+  const text = [activity.subject, activity.bodyPreview]
+    .filter((v): v is string => typeof v === "string" && v.trim().length > 0)
+    .join(" ");
+  return Boolean(text && BOUNCE_OR_NDR_RE.test(text));
+}
+
+export function isAutomatedReplyInteraction(activity: {
+  subject?: string | null;
+  bodyPreview?: string | null;
+}): boolean {
+  const text = [activity.subject, activity.bodyPreview]
+    .filter((v): v is string => typeof v === "string" && v.trim().length > 0)
+    .join(" ");
+  return Boolean(text && AUTOMATED_REPLY_SUBJECT_OR_BODY_RE.test(text));
+}
+
 /**
  * Returns true when an inbound email appears to be an out-of-office auto-reply
  * or delivery bounce/NDR rather than a genuine personal reply.
@@ -435,17 +578,15 @@ export function isAutomatedOrBounceInteraction(activity: {
   subject?: string | null;
   bodyPreview?: string | null;
 }): boolean {
-  const text = [activity.subject, activity.bodyPreview]
-    .filter((v): v is string => typeof v === "string" && v.trim().length > 0)
-    .join(" ");
-  if (!text) return false;
-  return AUTOMATED_REPLY_SUBJECT_OR_BODY_RE.test(text) || BOUNCE_OR_NDR_RE.test(text);
+  return isBounceInteraction(activity) || isAutomatedReplyInteraction(activity);
 }
 
 export function normalizeFolkInteraction(
   interaction: FolkInteraction,
   ctx: {
-    goldAccountId: string;
+    goldAccountId?: string | null;
+    warmListItemId?: string | null;
+    companyLinkIdAtTime?: string | null;
     folkPersonLinkId: string;
     ownerUserId?: string | null;
     founderEmails?: readonly string[];
@@ -457,24 +598,44 @@ export function normalizeFolkInteraction(
   const parsedDate = occurredAtRaw ? new Date(occurredAtRaw) : new Date();
   const occurredAt = Number.isNaN(parsedDate.getTime()) ? new Date() : parsedDate;
 
-  const isEmail =
-    (interaction.importedType ?? "").toLowerCase() === "email" ||
-    (interaction.type ?? "").toLowerCase() === "email";
+  const parts = extractFolkInteractionParts(interaction);
   const channel = inferFolkInteractionChannel(interaction);
+  const isEmail =
+    channel === "email" &&
+    ((interaction.importedType ?? "").toLowerCase().includes("email") ||
+      (interaction.importedType ?? "").toLowerCase().includes("gmail") ||
+      (interaction.type ?? "").toLowerCase().includes("email") ||
+      isStructuredEmailRecord(parts.contentRecord) ||
+      /^(re|fw|fwd):\s/i.test(parts.subject ?? ""));
   const direction =
     ctx.direction ??
     inferFolkInteractionDirection(interaction, ctx.founderEmails ?? []);
   const visibilityRestricted = Boolean(interaction.privacyRestricted);
 
-  const parts = extractFolkInteractionParts(interaction);
   const previewSource = visibilityRestricted
     ? "[Visibility restricted by Folk privacy settings]"
     : parts.bodyText;
   const bodyPreview = previewSource ? previewSource.slice(0, 400) : null;
 
+  let activitySubtype: ActivitySubtype = "genuine";
+  if (isBounceInteraction({ subject: parts.subject, bodyPreview })) {
+    activitySubtype = "bounce";
+  } else if (
+    isAutomatedReplyInteraction({ subject: parts.subject, bodyPreview })
+  ) {
+    activitySubtype = "auto_reply";
+  } else if (
+    direction === "note" &&
+    (channel === "email" || channel === "linkedin")
+  ) {
+    activitySubtype = "uncertain";
+  }
+
   return {
-    goldAccountId: ctx.goldAccountId,
+    goldAccountId: ctx.goldAccountId ?? null,
     breakfastEventId: null,
+    warmListItemId: ctx.warmListItemId ?? null,
+    companyLinkIdAtTime: ctx.companyLinkIdAtTime ?? null,
     folkPersonLinkId: ctx.folkPersonLinkId,
     channel,
     direction,
@@ -492,6 +653,7 @@ export function normalizeFolkInteraction(
     idempotencyKey: `folk_int_${interaction.id}`,
     executionStatus: "logged" as const,
     visibilityRestricted,
+    activitySubtype,
     occurredAt,
     syncedAt: new Date(),
   };

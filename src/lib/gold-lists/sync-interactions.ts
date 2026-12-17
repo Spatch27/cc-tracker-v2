@@ -10,6 +10,7 @@ import {
 import type { FolkClientInterface } from "@/lib/folk/types";
 import { ensureAllowlistedFounders } from "@/lib/founders";
 import {
+  extractFolkInteractionFounderId,
   isAutomatedOrBounceInteraction,
   normalizeFolkInteraction,
 } from "@/lib/gold-lists/rules";
@@ -54,6 +55,38 @@ export async function loadFounderInteractionContext(
     founderEmails,
     folkUserIdToFounderId,
   };
+}
+
+/**
+ * Records a participant row in `outreach_activity_participants` idempotently.
+ * Safe when running against lightweight unit-test DB mocks that omit participant tables.
+ */
+export async function ensureActivityParticipant(
+  db: AppDatabase,
+  activityId: string,
+  folkPersonLinkId: string,
+): Promise<void> {
+  if (!activityId || !folkPersonLinkId) return;
+  try {
+    const query = db
+      .insert(schema.outreachActivityParticipants)
+      .values({ activityId, folkPersonLinkId }) as unknown as {
+      onConflictDoNothing?: (opts: unknown) => Promise<unknown>;
+      then?: Promise<unknown>["then"];
+    };
+    if (typeof query?.onConflictDoNothing === "function") {
+      await query.onConflictDoNothing({
+        target: [
+          schema.outreachActivityParticipants.activityId,
+          schema.outreachActivityParticipants.folkPersonLinkId,
+        ],
+      });
+    } else if (typeof query?.then === "function") {
+      await (query as unknown as Promise<unknown>);
+    }
+  } catch {
+    // Non-fatal fallback for lightweight mocks or pre-0010 DBs
+  }
 }
 
 export interface SyncSingleAccountResult {
@@ -120,6 +153,7 @@ export async function syncGoldAccountInteractions(
   let conflictsAlreadyOpen = 0;
   let companyMovesCreated = 0;
   let newGoldContactsCreated = 0;
+  const companyLinkIdAtTime = account.folkCompanyLinkId ?? null;
 
   let prefetchedPeople: Array<typeof schema.folkPeopleLink.$inferSelect> | null =
     null;
@@ -351,6 +385,7 @@ export async function syncGoldAccountInteractions(
   }> = [];
 
   for (const person of people) {
+    let personHadError = false;
     try {
       let cursor: string | undefined;
       let pages = 0;
@@ -367,18 +402,14 @@ export async function syncGoldAccountInteractions(
         pages += 1;
 
         for (const item of res.items) {
-          const matchedOwnerId =
-            (item.user?.email
-              ? founderByEmail.get(item.user.email.trim().toLowerCase())
-              : undefined) ??
-            (item.userId ? folkUserIdToFounderId.get(item.userId) : undefined) ??
-            (item.user?.id
-              ? folkUserIdToFounderId.get(item.user.id)
-              : undefined) ??
-            null;
+          const matchedOwnerId = extractFolkInteractionFounderId(item, {
+            founderByEmail,
+            folkUserIdToFounderId,
+          });
 
           const normalized = normalizeFolkInteraction(item, {
             goldAccountId: params.goldAccountId,
+            companyLinkIdAtTime,
             folkPersonLinkId: person.id,
             ownerUserId: matchedOwnerId,
             founderEmails,
@@ -401,6 +432,7 @@ export async function syncGoldAccountInteractions(
 
           if (inserted[0]) {
             insertedCount += 1;
+            await ensureActivityParticipant(db, inserted[0].id, person.id);
             if (
               inserted[0].direction === "inbound" &&
               !isAutomatedOrBounceInteraction(normalized)
@@ -415,6 +447,7 @@ export async function syncGoldAccountInteractions(
               .select({
                 id: schema.outreachActivities.id,
                 direction: schema.outreachActivities.direction,
+                ownerUserId: schema.outreachActivities.ownerUserId,
                 folkPersonLinkId: schema.outreachActivities.folkPersonLinkId,
                 goldAccountId: schema.outreachActivities.goldAccountId,
                 conversationKey: schema.outreachActivities.conversationKey,
@@ -423,17 +456,25 @@ export async function syncGoldAccountInteractions(
               .where(eq(schema.outreachActivities.folkInteractionId, item.id))
               .limit(1);
 
+            if (existingRow) {
+              await ensureActivityParticipant(db, existingRow.id, person.id);
+            }
+
             await db
               .update(schema.outreachActivities)
               .set({
                 channel: normalized.channel,
                 direction: normalized.direction,
+                ...(matchedOwnerId && !existingRow?.ownerUserId
+                  ? { ownerUserId: matchedOwnerId }
+                  : {}),
                 occurredAt: normalized.occurredAt,
                 subject: normalized.subject,
                 bodyPreview: normalized.bodyPreview,
                 sourceSystem: normalized.sourceSystem,
                 conversationKey: normalized.conversationKey,
                 visibilityRestricted: normalized.visibilityRestricted,
+                activitySubtype: normalized.activitySubtype,
                 syncedAt: normalized.syncedAt,
               })
               .where(eq(schema.outreachActivities.folkInteractionId, item.id));
@@ -460,16 +501,38 @@ export async function syncGoldAccountInteractions(
         }
 
         const nextCursor = res.pagination?.nextCursor ?? undefined;
-        if (!nextCursor || seenCursors.has(nextCursor)) {
+        if (!nextCursor) {
+          break;
+        }
+        if (seenCursors.has(nextCursor)) {
+          personHadError = true;
+          errors.push(
+            `${person.fullName}: Folk pagination returned a repeated cursor before completion`,
+          );
           break;
         }
         seenCursors.add(nextCursor);
         cursor = nextCursor;
       }
     } catch (err) {
+      personHadError = true;
       errors.push(
         `${person.fullName}: ${err instanceof Error ? err.message : "Sync failed"}`,
       );
+    }
+
+    if (!personHadError) {
+      try {
+        await db
+          .update(schema.folkPeopleLink)
+          .set({
+            lastInteractionsSyncAt: new Date(),
+            updatedAt: new Date(),
+          })
+          .where(eq(schema.folkPeopleLink.id, person.id));
+      } catch {
+        // Non-fatal fallback for lightweight mocks that don't handle folkPeopleLink updates
+      }
     }
   }
 

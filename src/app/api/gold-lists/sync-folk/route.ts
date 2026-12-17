@@ -6,6 +6,7 @@ import { createFolkClientFromEnv } from "@/lib/folk/client";
 import { isAuthorizedCronRequest } from "@/lib/folk/reconcile";
 import { acquireSyncLock, markSyncRunFailed } from "@/lib/folk/sync-status";
 import { syncAllActiveGoldAccountInteractions } from "@/lib/gold-lists/sync-interactions";
+import { syncTrackerContactsInteractions } from "@/lib/relationships/sync-person-interactions";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -86,6 +87,7 @@ export async function POST(request: Request) {
     // Automatic runs skip accounts already succeeded within 2 hours so the 08:00 sweep
     // resumes only incomplete or failed accounts without duplicating completed work.
     const defaultStaleAfterMinutes = isCron ? 120 : 0;
+    const handlerStartMs = Date.now();
 
     const result = await syncAllActiveGoldAccountInteractions(db, folkClient, {
       actorType,
@@ -98,7 +100,36 @@ export async function POST(request: Request) {
         parsedBody?.staleAfterMinutes ?? defaultStaleAfterMinutes,
     });
 
-    return Response.json(result);
+    // When active Gold sync finishes within budget, use the remaining morning/sync
+    // budget to also keep Breakfast-only & Warm-only linked contacts up to date.
+    let trackerContactsSync: Awaited<
+      ReturnType<typeof syncTrackerContactsInteractions>
+    > | null = null;
+    const remainingBudgetMs = 45_000 - (Date.now() - handlerStartMs);
+    if (result.remainingCount === 0 && remainingBudgetMs >= 6_000) {
+      try {
+        trackerContactsSync = await syncTrackerContactsInteractions(
+          db,
+          folkClient,
+          {
+            actorType,
+            actorUserId,
+            triggerMode,
+            excludeGoldActiveContacts: true,
+            maxPagesPerContact: parsedBody?.maxPagesPerContact ?? 2,
+            staleAfterMinutes: parsedBody?.staleAfterMinutes ?? (isCron ? 120 : 60),
+            timeBudgetMs: Math.min(20_000, remainingBudgetMs - 1_500),
+          },
+        );
+      } catch {
+        // Non-fatal: Gold sync already succeeded; next sweep picks up remaining contacts
+      }
+    }
+
+    return Response.json({
+      ...result,
+      ...(trackerContactsSync ? { trackerContactsSync } : {}),
+    });
   } catch (err) {
     if (db && lockRunId) {
       try {

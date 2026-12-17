@@ -1,3 +1,4 @@
+import { desc, eq, isNotNull } from "drizzle-orm";
 import { getDb, isDatabaseConfigured, schema } from "@/db";
 import { errorResponse } from "@/lib/api-auth";
 import { requireFounderSession } from "@/lib/auth";
@@ -23,8 +24,37 @@ export async function POST() {
 
     const baseUrl =
       process.env.FOLK_API_BASE_URL?.trim() || "https://api.folk.app/v1";
+    const db = isDatabaseConfigured() ? getDb() : null;
+
+    let preferredPersonIds: string[] = [];
+    if (db) {
+      try {
+        const recentPeopleWithInteractions = await db
+          .select({ folkPersonId: schema.folkPeopleLink.folkPersonId })
+          .from(schema.outreachActivities)
+          .innerJoin(
+            schema.folkPeopleLink,
+            eq(schema.outreachActivities.folkPersonLinkId, schema.folkPeopleLink.id),
+          )
+          .where(isNotNull(schema.outreachActivities.folkInteractionId))
+          .orderBy(desc(schema.outreachActivities.occurredAt))
+          .limit(12);
+        preferredPersonIds = Array.from(
+          new Set(
+            recentPeopleWithInteractions
+              .map((r) => r.folkPersonId)
+              .filter(Boolean),
+          ),
+        ).slice(0, 3);
+      } catch {
+        // Non-fatal fallback to default GET /people sample
+      }
+    }
+
     const startedAt = new Date();
-    const report = await runFolkReadOnlyProbe(client, baseUrl);
+    const report = await runFolkReadOnlyProbe(client, baseUrl, {
+      preferredPersonIds,
+    });
     const finishedAt = new Date();
 
     const failures = report.results.filter((r) => r.status !== "OK");
@@ -35,9 +65,8 @@ export async function POST() {
           ? "partial"
           : "failed";
 
-    if (isDatabaseConfigured()) {
+    if (db) {
       try {
-        const db = getDb();
         await db.insert(schema.syncRuns).values({
           source: "folk_rest",
           scope: "phase0_probe",

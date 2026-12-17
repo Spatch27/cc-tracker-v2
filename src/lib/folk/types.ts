@@ -42,6 +42,14 @@ export const folkCompanyRefSchema = z
   })
   .passthrough();
 
+export const folkStrongestConnectionSchema = z
+  .object({
+    id: z.string().optional(),
+    userId: z.string().nullable().optional(),
+    user: folkUserSchema.nullable().optional(),
+  })
+  .passthrough();
+
 export const folkPersonSchema = z
   .object({
     id: z.string(),
@@ -55,6 +63,8 @@ export const folkPersonSchema = z
     description: z.string().nullable().optional(),
     companies: z.array(folkCompanyRefSchema).optional().default([]),
     groups: z.array(folkGroupSchema).optional().default([]),
+    strongestConnection: folkStrongestConnectionSchema.nullable().optional(),
+    interactionMetadata: z.record(z.unknown()).nullable().optional(),
     customFieldValues: z.record(z.unknown()).optional(),
     createdAt: z.string().nullable().optional(),
     updatedAt: z.string().nullable().optional(),
@@ -122,6 +132,14 @@ export const folkInteractionSchema = z
     importedType: z.string().nullable().optional(),
     user: folkUserSchema.nullable().optional(),
     userId: z.string().nullable().optional(),
+    createdBy: folkUserSchema.nullable().optional(),
+    author: folkUserSchema.nullable().optional(),
+    owner: folkUserSchema.nullable().optional(),
+    from: z.unknown().optional(),
+    to: z.unknown().optional(),
+    sender: z.unknown().optional(),
+    recipients: z.unknown().optional(),
+    participants: z.array(z.unknown()).optional(),
     threadId: z.string().nullable().optional(),
     conversationId: z.string().nullable().optional(),
     privacyRestricted: z.boolean().optional(),

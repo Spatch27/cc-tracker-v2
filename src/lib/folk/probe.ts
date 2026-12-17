@@ -26,18 +26,52 @@ function collectKeys(items: Record<string, unknown>[]): string[] {
   for (const item of items) {
     for (const k of Object.keys(item)) {
       keys.add(k);
+      if (
+        k === "content" &&
+        item.content &&
+        typeof item.content === "object" &&
+        !Array.isArray(item.content)
+      ) {
+        for (const subKey of Object.keys(
+          item.content as Record<string, unknown>,
+        )) {
+          keys.add(`content.${subKey}`);
+        }
+      }
     }
   }
   return Array.from(keys).sort();
 }
 
-function selectPeopleForInteractionProbe(people: FolkPerson[]): FolkPerson[] {
+function selectPeopleForInteractionProbe(
+  people: FolkPerson[],
+  preferredPersonIds?: readonly string[],
+): FolkPerson[] {
+  const seen = new Set<string>();
+  const preferred: FolkPerson[] = [];
+  for (const id of preferredPersonIds ?? []) {
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    preferred.push(
+      people.find((p) => p.id === id) ?? ({ id } as FolkPerson),
+    );
+    if (preferred.length >= 3) return preferred;
+  }
+
   const withMetadata = people.filter((p) => {
     const meta = (p as Record<string, unknown>).interactionMetadata;
-    return meta !== undefined && meta !== null;
+    return meta !== undefined && meta !== null && !seen.has(p.id);
   });
-  const candidates = withMetadata.length > 0 ? withMetadata : people;
-  return candidates.slice(0, 3);
+  const candidates = [...preferred, ...withMetadata, ...people.filter((p) => !seen.has(p.id))];
+  const unique: FolkPerson[] = [];
+  const added = new Set<string>();
+  for (const p of candidates) {
+    if (added.has(p.id)) continue;
+    added.add(p.id);
+    unique.push(p);
+    if (unique.length >= 3) break;
+  }
+  return unique;
 }
 
 /**
@@ -47,6 +81,7 @@ function selectPeopleForInteractionProbe(people: FolkPerson[]): FolkPerson[] {
 export async function runFolkReadOnlyProbe(
   client: FolkClientInterface,
   baseUrl = "https://api.folk.app/v1",
+  options?: { preferredPersonIds?: readonly string[] },
 ): Promise<FolkProbeReport> {
   const generatedAt = new Date().toISOString();
   const results: ProbeEndpointResult[] = [];
@@ -220,7 +255,10 @@ export async function runFolkReadOnlyProbe(
   }
 
   // 6. Entity-scoped Interactions across up to 3 sampled people
-  const interactionCandidates = selectPeopleForInteractionProbe(sampledPeople);
+  const interactionCandidates = selectPeopleForInteractionProbe(
+    sampledPeople,
+    options?.preferredPersonIds,
+  );
   let interactionQueryParamStyle: "entity.id" | "filter[entity.id]" =
     "entity.id";
   const interactionItemsAll: Record<string, unknown>[] = [];

@@ -1,5 +1,6 @@
 import { sql } from "drizzle-orm";
 import {
+  type AnyPgColumn,
   boolean,
   index,
   integer,
@@ -90,9 +91,19 @@ export const folkPeopleLink = pgTable("folk_people_link", {
   jobTitle: text("job_title"),
   linkedinUrl: text("linkedin_url"),
   folkOwnerId: text("folk_owner_id"),
+  strongestConnectionUserId: uuid("strongest_connection_user_id").references(
+    () => users.id,
+    { onDelete: "set null" },
+  ),
   contactSuppressed: boolean("contact_suppressed").notNull().default(false),
   suppressionReason: text("suppression_reason"),
   suppressedAt: timestamp("suppressed_at", { withTimezone: true }),
+  bouncedEmailAddress: text("bounced_email_address"),
+  emailBouncedAt: timestamp("email_bounced_at", { withTimezone: true }),
+  lastInteractionsSyncAt: timestamp("last_interactions_sync_at", {
+    withTimezone: true,
+  }),
+  lastInteractionsSyncNote: text("last_interactions_sync_note"),
   lastSyncedAt: timestamp("last_synced_at", { withTimezone: true }),
   syncStatus: text("sync_status").notNull().default("linked"),
   syncError: text("sync_error"),
@@ -424,6 +435,14 @@ export const outreachActivities = pgTable(
     id: uuid("id").defaultRandom().primaryKey(),
     goldAccountId: uuid("gold_account_id").references(() => goldAccounts.id),
     breakfastEventId: uuid("breakfast_event_id").references(() => breakfastEvents.id),
+    warmListItemId: uuid("warm_list_item_id").references(
+      (): AnyPgColumn => warmListItems.id,
+      { onDelete: "set null" },
+    ),
+    companyLinkIdAtTime: uuid("company_link_id_at_time").references(
+      () => folkCompaniesLink.id,
+      { onDelete: "set null" },
+    ),
     folkPersonLinkId: uuid("folk_person_link_id").references(() => folkPeopleLink.id),
     channel: text("channel")
       .$type<"email" | "linkedin" | "postcard" | "call" | "meeting" | "other">()
@@ -444,12 +463,42 @@ export const outreachActivities = pgTable(
       .$type<"logged" | "sent" | "failed" | "outcome_unknown">()
       .notNull()
       .default("logged"),
+    activitySubtype: text("activity_subtype").$type<
+      "genuine" | "auto_reply" | "bounce" | "uncertain"
+    >(),
     visibilityRestricted: boolean("visibility_restricted").notNull().default(false),
     occurredAt: timestamp("occurred_at", { withTimezone: true }).notNull(),
     syncedAt: timestamp("synced_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   },
-  (table) => [index("outreach_activities_occurred_at_idx").on(table.occurredAt)],
+  (table) => [
+    index("outreach_activities_occurred_at_idx").on(table.occurredAt),
+    index("outreach_activities_person_occurred_idx").on(
+      table.folkPersonLinkId,
+      table.occurredAt,
+    ),
+  ],
+);
+
+export const outreachActivityParticipants = pgTable(
+  "outreach_activity_participants",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    activityId: uuid("activity_id")
+      .notNull()
+      .references(() => outreachActivities.id, { onDelete: "cascade" }),
+    folkPersonLinkId: uuid("folk_person_link_id")
+      .notNull()
+      .references(() => folkPeopleLink.id, { onDelete: "cascade" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex("outreach_activity_participants_uidx").on(
+      table.activityId,
+      table.folkPersonLinkId,
+    ),
+    index("outreach_activity_participants_person_idx").on(table.folkPersonLinkId),
+  ],
 );
 
 export const followUpActions = pgTable(
@@ -617,5 +666,29 @@ export const warmListItems = pgTable(
     index("warm_list_status_idx").on(table.status),
     index("warm_list_due_idx").on(table.nextFollowUpDate),
     index("warm_list_folk_person_idx").on(table.folkPersonLinkId),
+  ],
+);
+
+export const warningAcknowledgements = pgTable(
+  "warning_acknowledgements",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    scopeKey: text("scope_key").notNull(),
+    warningCode: text("warning_code").notNull(),
+    fingerprint: text("fingerprint").notNull(),
+    acknowledgedAt: timestamp("acknowledged_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    uniqueIndex("warning_acknowledgements_uidx").on(
+      table.userId,
+      table.scopeKey,
+      table.warningCode,
+      table.fingerprint,
+    ),
   ],
 );
