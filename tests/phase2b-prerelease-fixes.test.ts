@@ -531,6 +531,43 @@ describe("Phase 2B pre-release fixes — false follow-up flags & historical comp
     ).toBe("inbound_bounce");
   });
 
+  it("shows only the latest eligible Folk touch for a currently mapped contact", async () => {
+    const db = getDb() as unknown as AppDatabase;
+    const touch = {
+      id: "eligible", goldAccountId: null, folkPersonLinkId: PERSON_A_ID,
+      companyLinkIdAtTime: null, channel: "email", direction: "outbound",
+      activitySubtype: "genuine", sourceSystem: "folk_gmail",
+      occurredAt: new Date("2025-01-02T00:00:00Z"),
+    };
+    const summary = async () => (await listGoldAccountsSummary(db)).accounts[0];
+    expect((await summary()).unverifiedContactActivity).toBeNull();
+    mockState.outreachActivities.push(
+      touch,
+      { ...touch, id: "older", occurredAt: new Date("2025-01-01") },
+      ...[
+        { activitySubtype: "auto_reply" }, { activitySubtype: "bounce" },
+        { channel: "meeting", activitySubtype: "meeting_attendance_unknown" },
+        { visibilityRestricted: true }, { executionStatus: "failed" },
+        { folkPersonLinkId: PERSON_B_ID }, { goldAccountId: "different" },
+        { companyLinkIdAtTime: OLD_CO_ID }, { sourceSystem: "tracker_manual" },
+        { occurredAt: new Date("2099-01-01") },
+      ].map((patch, index) => ({
+        ...touch, id: String(index), occurredAt: new Date("2025-01-03"), ...patch,
+      })),
+    );
+    expect(await summary()).toMatchObject({
+      lastActivityAt: null,
+      unverifiedContactActivity: {
+        personId: PERSON_A_ID, fullName: "Alice Mover", occurredAt: touch.occurredAt,
+      },
+    });
+    mockState.goldAccountContacts[0].coverageStatus = "former";
+    expect((await summary()).unverifiedContactActivity).toBeNull();
+    mockState.goldAccountContacts[0].coverageStatus = "mapped";
+    mockState.folkPeopleLink[0].folkCompanyLinkId = OLD_CO_ID;
+    expect((await summary()).unverifiedContactActivity).toBeNull();
+  });
+
   it("excludes unverified/job-move historical Folk emails from Gold List summaries & workspaces while preserving corroborated and manual/agent account activity", async () => {
     const db = getDb() as unknown as AppDatabase;
 
@@ -584,6 +621,7 @@ describe("Phase 2B pre-release fixes — false follow-up flags & historical comp
     const summaryBefore = await listGoldAccountsSummary(db);
     const accBefore = summaryBefore.accounts.find((a) => a.id === GOLD_ACC_ID)!;
     expect(accBefore.lastActivityAt).toBeNull();
+    expect(accBefore.unverifiedContactActivity?.personId).toBe(PERSON_A_ID);
 
     const nextBefore = await getGoldAccountsNextActions(db);
     const nextAccBefore = nextBefore.items.find((a) => a.accountId === GOLD_ACC_ID)!;
@@ -643,6 +681,8 @@ describe("Phase 2B pre-release fixes — false follow-up flags & historical comp
       summaryManual.accounts.find((a) => a.id === GOLD_ACC_ID)?.lastActivityAt?.toISOString(),
     ).toBe(manualDate.toISOString());
 
+    expect(summaryManual.accounts[0].unverifiedContactActivity?.occurredAt)
+      .toEqual(unverifiedHistoricalAct.occurredAt);
     const wsManual = await loadGoldAccountWorkspace(db, GOLD_ACC_ID);
     expect(wsManual.activities.map((a) => a.id)).toEqual([
       manualAct.id,

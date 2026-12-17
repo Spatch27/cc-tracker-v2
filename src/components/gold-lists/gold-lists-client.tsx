@@ -71,6 +71,11 @@ export interface GoldListItem {
   upcomingBreakfastCount?: number;
   upcomingBreakfastLabel?: string | null;
   lastActivityAt: string | null;
+  unverifiedContactActivity: {
+    personId: string;
+    fullName: string;
+    occurredAt: string;
+  } | null;
   lastVerifiedAt?: string | null;
 }
 
@@ -88,6 +93,7 @@ type SignalContactFilter =
   | "has_gaps"
   | "no_contacts"
   | "has_signals"
+  | "contact_activity"
   | "no_outreach"
   | "open_actions";
 
@@ -114,6 +120,39 @@ function getCueBadgeClass(
     default:
       return "border-border bg-surface-elevated text-muted";
   }
+}
+
+function LastTouch({ account }: { account: GoldListItem }) {
+  const activity = account.unverifiedContactActivity;
+  const date = (iso: string) => new Date(iso).toLocaleDateString("en-GB", {
+    day: "numeric", month: "short", year: "numeric", timeZone: "Europe/London",
+  });
+  return (
+    <div className="space-y-1 text-xs">
+      {account.lastActivityAt && (
+        <div className="font-medium text-foreground">
+          Verified · {date(account.lastActivityAt)}
+        </div>
+      )}
+      {activity ? (
+        <div className="text-[11px] leading-4">
+          <div className="font-medium text-amber-700 dark:text-amber-400">
+            Contact activity · {date(activity.occurredAt)}
+          </div>
+          <div className="text-muted">Company unverified</div>
+          <Link
+            href={`/contacts/${activity.personId}`}
+            onClick={(event) => event.stopPropagation()}
+            className="relative z-10 block text-accent hover:underline focus-visible:underline"
+          >
+            View history · {activity.fullName} →
+          </Link>
+        </div>
+      ) : !account.lastActivityAt ? (
+        <span className="text-muted">No recorded activity</span>
+      ) : null}
+    </div>
+  );
 }
 
 export function GoldListsClient({
@@ -371,6 +410,7 @@ export function GoldListsClient({
       if (quickFilter === "has_gaps" && a.coverageGapsCount === 0) return false;
       if (quickFilter === "no_contacts" && a.mappedContactsCount > 0) return false;
       if (quickFilter === "has_signals" && !a.latestSignal) return false;
+      if (quickFilter === "contact_activity" && !a.unverifiedContactActivity) return false;
       if (quickFilter === "no_outreach" && a.lastActivityAt !== null) return false;
       if (quickFilter === "open_actions" && a.openActionsCount === 0) return false;
 
@@ -637,7 +677,7 @@ export function GoldListsClient({
             </strong>{" "}
             active accounts have verified outreach
           </span>
-          <span>Check individual histories before outreach. Only activity linked to this company counts here.</span>
+          <span>Contact activity without a verified company link is shown separately.</span>
           <span className="text-border">·</span>
           <span>
             Auto sync (07:30 / 08:00 UK):{" "}
@@ -746,7 +786,7 @@ export function GoldListsClient({
               <option value="recent">Recently Updated</option>
               <option value="actions_desc">Most Open Actions</option>
               <option value="activity_desc">Most Recent Outreach</option>
-              <option value="activity_asc">Least Recent / Untouched First</option>
+              <option value="activity_asc">Least Recent Verified First</option>
             </select>
 
             <div className="inline-flex rounded-lg border border-border bg-surface-elevated p-0.5 text-xs">
@@ -789,6 +829,7 @@ export function GoldListsClient({
                 ["has_gaps", "Has Coverage Gaps"],
                 ["has_signals", "Has Signals"],
                 ["no_outreach", "No Verified Outreach"],
+                ["contact_activity", "Company Unverified"],
                 ["open_actions", "Has Open Actions"],
               ] as const
             ).map(([key, label]) => (
@@ -944,7 +985,7 @@ export function GoldListsClient({
                             cue.tone,
                           )}`}
                         >
-                          {cue.label}
+                          {cue.label === "No outreach" && acc.unverifiedContactActivity ? "Check contact history" : cue.label}
                         </span>
                         {acc.upcomingBreakfastLabel &&
                           !cue.label.startsWith("Breakfast:") && (
@@ -966,13 +1007,7 @@ export function GoldListsClient({
                       )}
                     </td>
                     <td className="py-3 px-4 text-right whitespace-nowrap">
-                      <span className="text-foreground block">
-                        {acc.lastActivityAt
-                          ? new Date(acc.lastActivityAt).toLocaleDateString(
-                              "en-GB",
-                            )
-                          : "None verified"}
-                      </span>
+                      <LastTouch account={acc} />
                       {acc.openActionsCount > 0 && (
                         <span className="text-[10px] text-accent font-medium">
                           {acc.openActionsCount} open action
@@ -991,17 +1026,21 @@ export function GoldListsClient({
           {filtered.map(({ acc, cue }) => {
             const coveredSet = new Set(acc.dimensionsCovered ?? []);
             return (
-              <Link
+              <article
                 key={acc.id}
-                href={`/gold-lists/${acc.id}`}
-                className="rounded-xl border border-border bg-surface p-5 hover:border-accent/60 transition-colors space-y-3 block"
+                className="relative rounded-xl border border-border bg-surface p-5 hover:border-accent/60 transition-colors space-y-3 block"
               >
                 <div className="flex items-start justify-between gap-3">
                   <div>
                     <div className="flex items-center gap-2">
                       <Building2 className="h-4 w-4 text-accent" />
                       <h2 className="text-base font-semibold text-foreground">
-                        {acc.companyName}
+                        <Link
+                          href={`/gold-lists/${acc.id}`}
+                          className="after:absolute after:inset-0 after:rounded-xl"
+                        >
+                          {acc.companyName}
+                        </Link>
                       </h2>
                     </div>
                     <p className="text-xs text-muted mt-0.5">
@@ -1016,7 +1055,7 @@ export function GoldListsClient({
                       cue.tone,
                     )}`}
                   >
-                    {cue.label}
+                    {cue.label === "No outreach" && acc.unverifiedContactActivity ? "Check contact history" : cue.label}
                   </span>
                 </div>
 
@@ -1066,13 +1105,11 @@ export function GoldListsClient({
 
                 <div className="flex items-center justify-between text-xs text-muted">
                   <span>{acc.openActionsCount} open next action(s)</span>
-                  <span>
-                    {acc.lastActivityAt
-                      ? `Last activity ${new Date(acc.lastActivityAt).toLocaleDateString("en-GB")}`
-                      : "No verified outreach"}
-                  </span>
+                  <div className="text-right">
+                    <LastTouch account={acc} />
+                  </div>
                 </div>
-              </Link>
+              </article>
             );
           })}
         </div>

@@ -67,6 +67,7 @@ export async function listGoldAccountsSummary(db: AppDatabase) {
       .select({
         id: schema.folkPeopleLink.id,
         fullName: schema.folkPeopleLink.fullName,
+        folkCompanyLinkId: schema.folkPeopleLink.folkCompanyLinkId,
         email: schema.folkPeopleLink.email,
         contactSuppressed: schema.folkPeopleLink.contactSuppressed,
       })
@@ -199,9 +200,50 @@ export async function listGoldAccountsSummary(db: AppDatabase) {
     accountIdsByCompanyId.set(a.folkCompanyLinkId, arr);
   }
 
+  // Contact context only. Never feed this into company recency, scoring or warnings.
+  const mappedAccounts = new Map<string, Set<string>>();
+  for (const contact of contacts) {
+    const id = contact.folkPersonLinkId;
+    if (!id || contact.coverageStatus !== "mapped") continue;
+    const company = personMap.get(id)?.folkCompanyLinkId;
+    if (company && company !== accountCompanyIdMap.get(contact.goldAccountId)) continue;
+    const ids = mappedAccounts.get(id) ?? new Set<string>();
+    ids.add(contact.goldAccountId);
+    mappedAccounts.set(id, ids);
+  }
+  const contactActivity = new Map<string, {
+    personId: string;
+    fullName: string;
+    occurredAt: Date;
+  }>();
+  const now = new Date();
   const lastActivityByAcc = new Map<string, Date>();
   for (const act of activities) {
     if (!isRealOutreachActivity(act)) continue;
+    if (
+      !act.companyLinkIdAtTime &&
+      (act.sourceSystem === "folk_gmail" || act.sourceSystem === "folk_logged")
+    ) {
+      const person = act.folkPersonLinkId && personMap.get(act.folkPersonLinkId);
+      if (
+        !person || act.visibilityRestricted || act.occurredAt > now ||
+        (act.executionStatus && !["logged", "sent"].includes(act.executionStatus)) ||
+        (act.channel === "meeting" && act.activitySubtype !== "meeting_held")
+      ) continue;
+      // Activities arrive newest first. A verified link to another employer
+      // never qualifies, even when this person is also mapped here.
+      for (const accountId of mappedAccounts.get(person.id) ?? []) {
+        if (act.goldAccountId && act.goldAccountId !== accountId) continue;
+        if (!contactActivity.has(accountId)) {
+          contactActivity.set(accountId, {
+            personId: person.id,
+            fullName: person.fullName,
+            occurredAt: act.occurredAt,
+          });
+        }
+      }
+      continue;
+    }
     const candidateAccountIds = act.companyLinkIdAtTime
       ? accountIdsByCompanyId.get(act.companyLinkIdAtTime) ?? []
       : act.goldAccountId
@@ -307,6 +349,7 @@ export async function listGoldAccountsSummary(db: AppDatabase) {
       upcomingBreakfastCount: upcomingStatuses.length,
       upcomingBreakfastLabel,
       lastActivityAt: lastActivityByAcc.get(acc.id) ?? null,
+      unverifiedContactActivity: contactActivity.get(acc.id) ?? null,
     };
   });
 

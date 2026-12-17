@@ -100,6 +100,12 @@ export default async function GoldListsPage({
         overdueActionsCount: a.overdueActionsCount,
         upcomingBreakfastCount: a.upcomingBreakfastCount,
         upcomingBreakfastLabel: a.upcomingBreakfastLabel,
+        unverifiedContactActivity: a.unverifiedContactActivity
+          ? {
+              ...a.unverifiedContactActivity,
+              occurredAt: a.unverifiedContactActivity.occurredAt.toISOString(),
+            }
+          : null,
         lastActivityAt: a.lastActivityAt ? a.lastActivityAt.toISOString() : null,
         lastVerifiedAt: a.lastVerifiedAt ? a.lastVerifiedAt.toISOString() : null,
       }));
