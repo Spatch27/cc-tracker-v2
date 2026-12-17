@@ -10,6 +10,7 @@ import {
   Edit3,
   ExternalLink,
   Flame,
+  History,
   PauseCircle,
   Plus,
   Search,
@@ -19,7 +20,12 @@ import {
   Upload,
   X,
 } from "lucide-react";
+import {
+  RelationshipWarningsBanner,
+  WarningCountPills,
+} from "@/components/relationships/warnings-banner";
 import type { FounderOption } from "@/lib/founders";
+import type { RelationshipWarning } from "@/lib/relationships/warnings";
 import { normalizeLinkedinUrl } from "@/lib/urls";
 import type {
   WarmLinkAuditReport,
@@ -163,12 +169,14 @@ export function WarmListClient({
   currentFounderUserId,
   dbReady,
   nowIso,
+  warningsByPersonId = {},
 }: {
   initialItems: SerializedWarmListItem[];
   founders: FounderOption[];
   currentFounderUserId: string | null;
   dbReady: boolean;
   nowIso: string;
+  warningsByPersonId?: Record<string, RelationshipWarning[]>;
 }) {
   const router = useRouter();
   const [items, setItems] = useState<SerializedWarmListItem[]>(initialItems);
@@ -196,6 +204,9 @@ export function WarmListClient({
 
   // Inline "Edit" state
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [expandedWarningItemIds, setExpandedWarningItemIds] = useState<string[]>([]);
+  const [standaloneHistoryItem, setStandaloneHistoryItem] =
+    useState<SerializedWarmListItem | null>(null);
   const [editFullName, setEditFullName] = useState("");
   const [editCompanyOrRole, setEditCompanyOrRole] = useState("");
   const [editOwnerValue, setEditOwnerValue] = useState<string>("both");
@@ -949,7 +960,62 @@ export function WarmListClient({
                           </span>
                         ) : null;
                       })()}
+                      {item.folkPersonLinkId &&
+                        (warningsByPersonId[item.folkPersonLinkId]?.length ??
+                          0) > 0 && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExpandedWarningItemIds((prev) =>
+                                prev.includes(item.id)
+                                  ? prev.filter((x) => x !== item.id)
+                                  : [...prev, item.id],
+                              )
+                            }
+                            title="Toggle cross-list & cross-founder warnings"
+                            className="inline-flex items-center gap-1 hover:opacity-80"
+                          >
+                            <WarningCountPills
+                              warnings={
+                                warningsByPersonId[item.folkPersonLinkId]!
+                              }
+                            />
+                          </button>
+                        )}
+                      {item.folkPersonLinkId ? (
+                        <Link
+                          href={`/contacts/${item.folkPersonLinkId}`}
+                          className="text-[11px] text-accent hover:underline"
+                        >
+                          View relationship history →
+                        </Link>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setStandaloneHistoryItem(item)}
+                          className="inline-flex items-center gap-1 rounded-full border border-border bg-surface-elevated px-2 py-0.5 text-[10px] text-muted hover:text-foreground"
+                        >
+                          <History className="h-2.5 w-2.5" />
+                          History (unlinked)
+                        </button>
+                      )}
                     </div>
+
+                    {item.folkPersonLinkId &&
+                      (warningsByPersonId[item.folkPersonLinkId]?.length ?? 0) >
+                        0 &&
+                      (expandedWarningItemIds.includes(item.id) ||
+                        warningsByPersonId[item.folkPersonLinkId]!.some(
+                          (w) => w.level === "block" || w.level === "review",
+                        )) && (
+                        <RelationshipWarningsBanner
+                          warnings={warningsByPersonId[item.folkPersonLinkId]!}
+                          folkPersonLinkId={item.folkPersonLinkId}
+                          compact={true}
+                          showHistoryLink={true}
+                          historyHref={`/contacts/${item.folkPersonLinkId}`}
+                        />
+                      )}
 
                     <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-muted">
                       {item.nextAction && (
@@ -1923,6 +1989,157 @@ export function WarmListClient({
               >
                 {importBusy ? "Importing..." : "Import Warm List"}
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Standalone History Modal for Unlinked Warm List Contacts */}
+      {standaloneHistoryItem && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+          <div className="w-full max-w-xl rounded-xl border border-border bg-surface p-5 space-y-4 text-xs shadow-xl max-h-[90vh] overflow-y-auto">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 className="text-base font-semibold text-foreground">
+                  {standaloneHistoryItem.fullName}
+                </h2>
+                {standaloneHistoryItem.companyOrRole && (
+                  <p className="text-muted">
+                    {standaloneHistoryItem.companyOrRole}
+                  </p>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => setStandaloneHistoryItem(null)}
+                className="text-muted hover:text-foreground p-1"
+                aria-label="Close standalone history"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="rounded-lg border border-warning/40 bg-warning/10 p-3 space-y-1.5 text-foreground">
+              <div className="flex items-center gap-1.5 font-medium text-warning">
+                <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
+                Not linked to Folk CRM
+              </div>
+              <p className="text-muted leading-relaxed">
+                Folk emails, calendar meetings, and cross-list warnings are
+                unavailable until this contact is matched in Folk Reconciliation.
+                Only tracker-recorded Warm List history is shown below.
+              </p>
+              <Link
+                href="/warm-list/reconcile"
+                className="inline-block text-accent hover:underline font-medium"
+              >
+                Open Folk Reconciliation →
+              </Link>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3 rounded-lg border border-border bg-surface-elevated p-3">
+              <div>
+                <span className="text-[11px] text-muted block">Owner</span>
+                <span className="font-medium text-foreground">
+                  {standaloneHistoryItem.ownerName}
+                </span>
+              </div>
+              <div>
+                <span className="text-[11px] text-muted block">
+                  Relationship &amp; Temperature
+                </span>
+                <span className="font-medium text-foreground">
+                  {WARM_RELATIONSHIP_LABELS[standaloneHistoryItem.relationshipType]}{" "}
+                  · {WARM_TEMPERATURE_LABELS[standaloneHistoryItem.temperature]} (
+                  {WARM_STATUS_LABELS[standaloneHistoryItem.status]})
+                </span>
+              </div>
+              <div>
+                <span className="text-[11px] text-muted block">
+                  Last contacted
+                </span>
+                <span className="font-medium text-foreground">
+                  {standaloneHistoryItem.lastContactedAt
+                    ? new Date(
+                        standaloneHistoryItem.lastContactedAt,
+                      ).toLocaleDateString("en-GB", {
+                        day: "numeric",
+                        month: "short",
+                        year: "numeric",
+                      })
+                    : "Not recorded"}
+                </span>
+              </div>
+              <div>
+                <span className="text-[11px] text-muted block">
+                  Next follow-up
+                </span>
+                <span className="font-medium text-foreground">
+                  {standaloneHistoryItem.nextFollowUpDate
+                    ? new Date(
+                        standaloneHistoryItem.nextFollowUpDate,
+                      ).toLocaleDateString("en-GB", {
+                        day: "numeric",
+                        month: "short",
+                        year: "numeric",
+                      })
+                    : "None scheduled"}
+                </span>
+              </div>
+            </div>
+
+            <div className="space-y-2.5">
+              <div>
+                <span className="text-[11px] font-medium text-muted block">
+                  Next Planned Action
+                </span>
+                <p className="text-foreground">
+                  {standaloneHistoryItem.nextAction || "No next action set."}
+                </p>
+              </div>
+              <div>
+                <span className="text-[11px] font-medium text-muted block">
+                  Last Touchpoint Summary
+                </span>
+                <p className="text-foreground whitespace-pre-wrap">
+                  {standaloneHistoryItem.lastTouchpointSummary ||
+                    "No touchpoint summary recorded."}
+                </p>
+              </div>
+              {standaloneHistoryItem.notes && (
+                <div>
+                  <span className="text-[11px] font-medium text-muted block">
+                    Notes
+                  </span>
+                  <p className="text-foreground whitespace-pre-wrap">
+                    {standaloneHistoryItem.notes}
+                  </p>
+                </div>
+              )}
+              {standaloneHistoryItem.agentBriefingNote && (
+                <div>
+                  <span className="text-[11px] font-medium text-muted block">
+                    Agent Briefing / Talking Point
+                  </span>
+                  <p className="text-foreground whitespace-pre-wrap">
+                    {standaloneHistoryItem.agentBriefingNote}
+                  </p>
+                </div>
+              )}
+              <div className="text-[11px] text-muted border-t border-border pt-2 flex flex-wrap gap-x-4 gap-y-1">
+                <span>
+                  Added:{" "}
+                  {new Date(standaloneHistoryItem.createdAt).toLocaleDateString(
+                    "en-GB",
+                  )}
+                </span>
+                <span>
+                  Updated:{" "}
+                  {new Date(standaloneHistoryItem.updatedAt).toLocaleDateString(
+                    "en-GB",
+                  )}
+                </span>
+              </div>
             </div>
           </div>
         </div>

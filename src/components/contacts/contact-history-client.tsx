@@ -4,10 +4,13 @@ import { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
+  AlertTriangle,
   ArrowLeft,
   Ban,
   Building2,
   CalendarDays,
+  ChevronDown,
+  ChevronRight,
   Clock3,
   Crown,
   Edit3,
@@ -15,9 +18,14 @@ import {
   FileText,
   Flame,
   History,
+  Lock,
   Mail,
   MapPin,
+  MessageSquare,
+  RefreshCw,
 } from "lucide-react";
+import { CompanyContextPanel } from "@/components/relationships/company-context-panel";
+import { RelationshipWarningsBanner } from "@/components/relationships/warnings-banner";
 import {
   formatAttendanceLabel,
   formatChaseStatusLabel,
@@ -58,12 +66,16 @@ export function ContactHistoryClient({
   const router = useRouter();
   const {
     person,
+    founders,
     summary,
+    meaningfulSummary,
+    warnings,
+    dismissedWarningCount,
+    companyContext,
+    unifiedTimeline,
     followUpActions,
     activeQueues,
     invitations,
-    outreachActivities,
-    messages,
     warmListEntries = [],
   } = contact;
   const [memberships, setMemberships] = useState(contact.goldMemberships);
@@ -83,6 +95,49 @@ export function ContactHistoryClient({
     kind: "info" | "error";
     text: string;
   } | null>(null);
+  const [syncingFolk, setSyncingFolk] = useState(false);
+  const [syncNotice, setSyncNotice] = useState<{
+    kind: "info" | "error";
+    text: string;
+  } | null>(null);
+  const [founderFilter, setFounderFilter] = useState<string>("all");
+  const [channelFilter, setChannelFilter] = useState<string>("all");
+  const [sectionFilter, setSectionFilter] = useState<string>("all");
+  const [includeAdminAndDrafts, setIncludeAdminAndDrafts] = useState(false);
+  const [expandedTimelineIds, setExpandedTimelineIds] = useState<string[]>([]);
+
+  async function handleRefreshFolk() {
+    setSyncingFolk(true);
+    setSyncNotice(null);
+    try {
+      const res = await fetch(`/api/contacts/${person.id}/sync-folk`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ refreshPersonRecord: true }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setSyncNotice({
+          kind: "error",
+          text: data.error ?? "Failed to refresh Folk activity",
+        });
+        return;
+      }
+      setSyncNotice({
+        kind: "info",
+        text: data.syncNote ?? "Synced Folk activity.",
+      });
+      router.refresh();
+    } finally {
+      setSyncingFolk(false);
+    }
+  }
+
+  function toggleTimelineExpand(id: string) {
+    setExpandedTimelineIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id],
+    );
+  }
 
   type GoldMembership = ContactFullHistory["goldMemberships"][number];
 
@@ -164,6 +219,69 @@ export function ContactHistoryClient({
     (a) => a.status !== "open" && a.status !== "needs_review",
   );
 
+  const currentEmailBounced =
+    Boolean(person.bouncedEmailAddress && person.email) &&
+    person.bouncedEmailAddress!.trim().toLowerCase() ===
+      person.email!.trim().toLowerCase();
+  const historicalBounceOnly =
+    Boolean(person.bouncedEmailAddress) && !currentEmailBounced;
+
+  const interactedFounderNames = Array.from(
+    new Set(
+      meaningfulSummary.foundersInvolved
+        .map((f) => f.name)
+        .filter((v): v is string => Boolean(v)),
+    ),
+  );
+  const commercialOwners = Array.from(
+    new Set([
+      ...memberships.map((m) => m.ownerName).filter((v): v is string => Boolean(v)),
+      ...warmListEntries.map((w) => w.ownerName).filter((v) => v && v !== "Unassigned"),
+    ]),
+  );
+  const taskOwners = Array.from(
+    new Set(
+      openActions.map((a) => a.ownerName).filter((v): v is string => Boolean(v)),
+    ),
+  );
+
+  const filteredTimeline = unifiedTimeline.filter((item) => {
+    if (
+      !includeAdminAndDrafts &&
+      (item.category === "admin" || item.category === "draft")
+    ) {
+      return false;
+    }
+    if (founderFilter === "unattributed" && item.founderUserId !== null) {
+      return false;
+    }
+    if (
+      founderFilter !== "all" &&
+      founderFilter !== "unattributed" &&
+      item.founderUserId !== founderFilter
+    ) {
+      return false;
+    }
+    if (channelFilter !== "all" && item.channel !== channelFilter) {
+      return false;
+    }
+    if (sectionFilter !== "all" && item.section !== sectionFilter) {
+      return false;
+    }
+    return true;
+  });
+
+  const formatMetricDate = (iso: string | null) => {
+    if (!iso) return null;
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return null;
+    return d.toLocaleDateString("en-GB", {
+      day: "numeric",
+      month: "short",
+      year: "numeric",
+    });
+  };
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center gap-3 text-xs text-muted">
@@ -182,11 +300,15 @@ export function ContactHistoryClient({
         <Link href="/gold-lists" className="hover:text-foreground">
           Gold Lists
         </Link>
+        <span>·</span>
+        <Link href="/warm-list" className="hover:text-foreground">
+          Warm List
+        </Link>
       </div>
 
       {/* Contact Header */}
       <div className="rounded-xl border border-border bg-surface p-5 space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
+        <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4">
           <div className="space-y-1.5">
             <div className="flex flex-wrap items-center gap-2">
               <h1 className="text-2xl font-semibold tracking-tight text-foreground">
@@ -197,6 +319,29 @@ export function ContactHistoryClient({
                   <Ban className="h-3.5 w-3.5" />
                   Do Not Contact
                 </span>
+              )}
+              {currentEmailBounced && (
+                <span className="inline-flex items-center gap-1 rounded-full border border-danger/40 bg-danger/10 px-2.5 py-0.5 text-xs font-medium text-danger">
+                  <AlertTriangle className="h-3.5 w-3.5" />
+                  Email Bounced ({person.bouncedEmailAddress})
+                </span>
+              )}
+              {historicalBounceOnly && (
+                <span
+                  title={`Earlier bounce recorded on ${person.bouncedEmailAddress}`}
+                  className="inline-flex items-center gap-1 rounded-full border border-warning/40 bg-warning/10 px-2.5 py-0.5 text-xs font-medium text-warning"
+                >
+                  Historical bounce ({person.bouncedEmailAddress})
+                </span>
+              )}
+              {person.openConflictCount > 0 && (
+                <Link
+                  href="/reviews"
+                  className="inline-flex items-center gap-1 rounded-full border border-warning/40 bg-warning/10 px-2.5 py-0.5 text-xs font-medium text-warning hover:underline"
+                >
+                  <AlertTriangle className="h-3.5 w-3.5" />
+                  Identity review needed ({person.openConflictCount})
+                </Link>
               )}
             </div>
 
@@ -212,7 +357,9 @@ export function ContactHistoryClient({
               {person.email && (
                 <a
                   href={`mailto:${person.email}`}
-                  className="inline-flex items-center gap-1 text-accent hover:underline"
+                  className={`inline-flex items-center gap-1 hover:underline ${
+                    currentEmailBounced ? "text-danger line-through" : "text-accent"
+                  }`}
                 >
                   <Mail className="h-3.5 w-3.5" />
                   {person.email}
@@ -239,20 +386,81 @@ export function ContactHistoryClient({
                   </span>
                 ) : null;
               })()}
+              <a
+                href={person.folkProfileUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1 text-accent hover:underline"
+              >
+                Open in Folk
+                <ExternalLink className="h-3 w-3" />
+              </a>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-muted pt-0.5">
+              <span>
+                Interactions synced:{" "}
+                <strong className="font-medium text-foreground">
+                  {person.lastInteractionsSyncAt
+                    ? formatMetricDate(person.lastInteractionsSyncAt)
+                    : "Not yet synced"}
+                </strong>
+              </span>
+              {person.lastSyncedAt && (
+                <span>
+                  Folk record checked:{" "}
+                  <strong className="font-medium text-foreground">
+                    {formatMetricDate(person.lastSyncedAt)}
+                  </strong>
+                </span>
+              )}
+              {person.strongestConnectionName && (
+                <span>
+                  Folk strongest connection:{" "}
+                  <strong className="font-medium text-foreground">
+                    {person.strongestConnectionName}
+                  </strong>
+                </span>
+              )}
             </div>
           </div>
 
-          {person.goldAccountId && (
-            <Link
-              href={`/gold-lists/${person.goldAccountId}`}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface-elevated px-3 py-1.5 text-xs font-medium text-accent hover:border-accent shrink-0"
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              disabled={syncingFolk}
+              onClick={handleRefreshFolk}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface-elevated px-3 py-1.5 text-xs font-medium text-foreground hover:border-accent disabled:opacity-60"
             >
-              <Crown className="h-3.5 w-3.5" />
-              Gold List: {person.goldCompanyName ?? person.companyName ?? "Account"}
-              <span aria-hidden="true">→</span>
-            </Link>
-          )}
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${syncingFolk ? "animate-spin" : ""}`}
+              />
+              {syncingFolk ? "Refreshing Folk..." : "Refresh Folk Activity"}
+            </button>
+            {person.goldAccountId && (
+              <Link
+                href={`/gold-lists/${person.goldAccountId}`}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface-elevated px-3 py-1.5 text-xs font-medium text-accent hover:border-accent"
+              >
+                <Crown className="h-3.5 w-3.5" />
+                Gold List: {person.goldCompanyName ?? person.companyName ?? "Account"}
+                <span aria-hidden="true">→</span>
+              </Link>
+            )}
+          </div>
         </div>
+
+        {syncNotice && (
+          <div
+            className={`rounded-lg border px-3 py-2 text-xs ${
+              syncNotice.kind === "error"
+                ? "border-danger/40 bg-danger/10 text-danger"
+                : "border-accent/40 bg-accent/10 text-foreground"
+            }`}
+          >
+            {syncNotice.text}
+          </div>
+        )}
 
         {person.contactSuppressed && (
           <div className="rounded-lg border border-danger/40 bg-danger/10 p-3 text-xs text-danger">
@@ -261,6 +469,80 @@ export function ContactHistoryClient({
               "This person is suppressed from invite drafts and automatic carry-forward."}
           </div>
         )}
+
+        {/* Relationship Summary Strip */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 pt-1">
+          <div className="rounded-lg border border-border bg-surface-elevated p-3 space-y-1 text-xs">
+            <span className="text-[11px] text-muted block">
+              Last Outbound &amp; Reply
+            </span>
+            <p className="text-foreground">
+              <strong className="font-medium">Outbound:</strong>{" "}
+              {meaningfulSummary.lastSuccessfulOutbound
+                ? `${formatMetricDate(meaningfulSummary.lastSuccessfulOutbound.occurredAt)} (${meaningfulSummary.lastSuccessfulOutbound.channel}${meaningfulSummary.lastSuccessfulOutbound.ownerName ? ` · ${meaningfulSummary.lastSuccessfulOutbound.ownerName}` : ""})`
+                : meaningfulSummary.lastAttemptedOutbound
+                  ? `Attempt only on ${formatMetricDate(meaningfulSummary.lastAttemptedOutbound.occurredAt)} (bounced/unconfirmed)`
+                  : "None recorded"}
+            </p>
+            <p className="text-foreground">
+              <strong className="font-medium">Inbound reply:</strong>{" "}
+              {meaningfulSummary.lastSubstantiveInbound
+                ? meaningfulSummary.lastSubstantiveInbound.occurredAt
+                  ? `${formatMetricDate(meaningfulSummary.lastSubstantiveInbound.occurredAt)} (${meaningfulSummary.lastSubstantiveInbound.summary})`
+                  : `${meaningfulSummary.lastSubstantiveInbound.summary} (date unknown)`
+                : "None recorded"}
+            </p>
+          </div>
+
+          <div className="rounded-lg border border-border bg-surface-elevated p-3 space-y-1 text-xs">
+            <span className="text-[11px] text-muted block">
+              Meaningful Interaction &amp; Meetings
+            </span>
+            <p className="text-foreground">
+              <strong className="font-medium">Last meaningful:</strong>{" "}
+              {meaningfulSummary.lastMeaningfulInteraction?.occurredAt
+                ? `${formatMetricDate(meaningfulSummary.lastMeaningfulInteraction.occurredAt)} (${meaningfulSummary.lastMeaningfulInteraction.channel})`
+                : meaningfulSummary.lastMeaningfulInteraction
+                  ? meaningfulSummary.lastMeaningfulInteraction.summary
+                  : "None recorded yet"}
+            </p>
+            <p className="text-foreground">
+              <strong className="font-medium">Meetings:</strong>{" "}
+              {meaningfulSummary.lastMeeting?.occurredAt
+                ? `Held ${formatMetricDate(meaningfulSummary.lastMeeting.occurredAt)}`
+                : meaningfulSummary.hasUnverifiedMeetings
+                  ? "Past calendar item only (attendance unverified)"
+                  : "No confirmed meetings"}
+              {meaningfulSummary.upcomingScheduledMeeting?.occurredAt
+                ? ` · Upcoming ${formatMetricDate(meaningfulSummary.upcomingScheduledMeeting.occurredAt)}`
+                : ""}
+            </p>
+          </div>
+
+          <div className="rounded-lg border border-border bg-surface-elevated p-3 space-y-1 text-xs">
+            <span className="text-[11px] text-muted block">
+              Founders, Ownership &amp; Next Action
+            </span>
+            <p className="text-foreground">
+              <strong className="font-medium">Founders active:</strong>{" "}
+              {interactedFounderNames.length > 0
+                ? interactedFounderNames.join(" & ")
+                : "None attributed"}
+              {commercialOwners.length > 0
+                ? ` · List owner: ${commercialOwners.join(", ")}`
+                : ""}
+              {taskOwners.length > 0
+                ? ` · Task owner: ${taskOwners.join(", ")}`
+                : ""}
+            </p>
+            <p className="text-foreground">
+              <strong className="font-medium">Next planned:</strong>{" "}
+              {meaningfulSummary.nextPlannedAction
+                ? `${meaningfulSummary.nextPlannedAction.title}${meaningfulSummary.nextPlannedAction.dueDate ? ` (${formatMetricDate(meaningfulSummary.nextPlannedAction.dueDate)})` : ""}`
+                : "No open action scheduled"}
+            </p>
+          </div>
+        </div>
 
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-1">
           <div className="rounded-lg border border-border bg-surface-elevated p-3">
@@ -289,6 +571,28 @@ export function ContactHistoryClient({
           </div>
         </div>
       </div>
+
+      {/* Point-of-Action Relationship Warnings */}
+      {(warnings.length > 0 || dismissedWarningCount > 0) && (
+        <section className="space-y-2">
+          <div className="flex items-center justify-between text-xs text-muted">
+            <span className="font-medium text-foreground">
+              Cross-List &amp; Cross-Founder Intelligence
+            </span>
+            {dismissedWarningCount > 0 && (
+              <span>
+                {dismissedWarningCount} advisory warning
+                {dismissedWarningCount === 1 ? "" : "s"} dismissed for you
+              </span>
+            )}
+          </div>
+          <RelationshipWarningsBanner
+            warnings={warnings}
+            folkPersonLinkId={person.id}
+            defaultShowInfo={true}
+          />
+        </section>
+      )}
 
       {/* Active Carry-Forward Queue */}
       {activeQueues.length > 0 && (
@@ -919,90 +1223,198 @@ export function ContactHistoryClient({
         )}
       </section>
 
-      {/* Outreach & Messages (collapsed by default) */}
-      {(outreachActivities.length > 0 || messages.length > 0) && (
-        <details className="rounded-xl border border-border bg-surface p-5 text-xs">
-          <summary className="cursor-pointer select-none font-semibold text-foreground">
-            Outreach &amp; Messages ({outreachActivities.length} activit
-            {outreachActivities.length === 1 ? "y" : "ies"},{" "}
-            {messages.length} draft/sent message
-            {messages.length === 1 ? "" : "s"})
-          </summary>
+      {/* Unified Chronological Activity Timeline */}
+      <section className="space-y-3">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <MessageSquare className="h-4 w-4 text-accent" />
+            <h2 className="text-base font-semibold text-foreground">
+              Unified Activity Timeline ({filteredTimeline.length})
+            </h2>
+          </div>
 
-          <div className="mt-4 space-y-4">
-            {messages.length > 0 && (
-              <div className="space-y-2">
-                <p className="font-semibold text-muted">Messages</p>
-                <div className="divide-y divide-border rounded-lg border border-border bg-surface-elevated">
-                  {messages.map((m) => (
-                    <div key={m.id} className="p-3 space-y-1">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="font-medium text-foreground">
-                          {m.subject ?? `(${m.channel})`}
-                        </span>
-                        <div className="flex items-center gap-2 text-[11px] text-muted">
-                          <span className="rounded border border-border px-1.5 py-0.5 font-mono">
-                            {m.status}
-                          </span>
-                          <span>
-                            {new Date(
-                              m.executedAt ?? m.createdAt,
-                            ).toLocaleDateString("en-GB")}
-                          </span>
-                        </div>
-                      </div>
-                      {m.breakfastTitle && m.breakfastEventId && (
-                        <Link
-                          href={`/breakfasts/${m.breakfastEventId}`}
-                          className="text-[11px] text-accent hover:underline inline-block"
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <select
+              aria-label="Filter timeline by founder"
+              value={founderFilter}
+              onChange={(e) => setFounderFilter(e.target.value)}
+              className="rounded-lg border border-border bg-surface-elevated px-2.5 py-1 text-foreground"
+            >
+              <option value="all">All founders</option>
+              {founders.map((f) => (
+                <option key={f.id} value={f.id}>
+                  {f.name}
+                </option>
+              ))}
+              <option value="unattributed">Unattributed</option>
+            </select>
+
+            <select
+              aria-label="Filter timeline by channel"
+              value={channelFilter}
+              onChange={(e) => setChannelFilter(e.target.value)}
+              className="rounded-lg border border-border bg-surface-elevated px-2.5 py-1 text-foreground"
+            >
+              <option value="all">All channels</option>
+              <option value="email">Email</option>
+              <option value="linkedin">LinkedIn</option>
+              <option value="meeting">Meeting</option>
+              <option value="call">Call</option>
+              <option value="postcard">Postcard</option>
+              <option value="other">Other</option>
+            </select>
+
+            <select
+              aria-label="Filter timeline by section"
+              value={sectionFilter}
+              onChange={(e) => setSectionFilter(e.target.value)}
+              className="rounded-lg border border-border bg-surface-elevated px-2.5 py-1 text-foreground"
+            >
+              <option value="all">All lists &amp; Folk</option>
+              <option value="gold">Gold Lists</option>
+              <option value="breakfast">CMO Breakfasts</option>
+              <option value="warm">Warm List</option>
+              <option value="folk">Folk CRM</option>
+            </select>
+
+            <label className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface-elevated px-2.5 py-1 text-muted hover:text-foreground cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={includeAdminAndDrafts}
+                onChange={(e) => setIncludeAdminAndDrafts(e.target.checked)}
+              />
+              Include drafts &amp; admin
+            </label>
+          </div>
+        </div>
+
+        {filteredTimeline.length === 0 ? (
+          <div className="rounded-xl border border-border bg-surface p-6 text-xs text-muted">
+            No timeline activity matches the current filters.
+          </div>
+        ) : (
+          <div className="rounded-xl border border-border bg-surface divide-y divide-border">
+            {filteredTimeline.map((item) => {
+              const isExpanded = expandedTimelineIds.includes(item.id);
+              const hasDetail = Boolean(
+                item.bodyPreview || item.summary || item.evidenceHref,
+              );
+              const dateDisplay = new Date(item.occurredAt).toLocaleString(
+                "en-GB",
+                {
+                  day: "numeric",
+                  month: "short",
+                  year: "numeric",
+                  hour: "2-digit",
+                  minute: "2-digit",
+                },
+              );
+
+              return (
+                <div key={item.id} className="p-4 text-xs space-y-1.5">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2 min-w-0">
+                      {hasDetail && (
+                        <button
+                          type="button"
+                          onClick={() => toggleTimelineExpand(item.id)}
+                          className="text-muted hover:text-foreground shrink-0"
+                          aria-label={
+                            isExpanded ? "Collapse detail" : "Expand detail"
+                          }
                         >
-                          {m.breakfastTitle}
-                        </Link>
+                          {isExpanded ? (
+                            <ChevronDown className="h-3.5 w-3.5" />
+                          ) : (
+                            <ChevronRight className="h-3.5 w-3.5" />
+                          )}
+                        </button>
                       )}
-                      <p className="text-muted line-clamp-2 whitespace-pre-wrap">
-                        {m.body}
-                      </p>
+                      <span className="font-semibold text-foreground truncate">
+                        {item.title}
+                      </span>
+                      {item.category === "draft" && (
+                        <span className="rounded-full border border-border bg-surface-elevated px-2 py-0.5 text-[10px] text-muted">
+                          Draft / Not sent
+                        </span>
+                      )}
+                      {item.category === "admin" && (
+                        <span className="rounded-full border border-border bg-surface-elevated px-2 py-0.5 text-[10px] text-muted">
+                          Admin
+                        </span>
+                      )}
+                      {item.visibilityRestricted && (
+                        <span className="inline-flex items-center gap-1 rounded-full border border-warning/40 bg-warning/10 px-2 py-0.5 text-[10px] text-warning">
+                          <Lock className="h-2.5 w-2.5" />
+                          Privacy restricted
+                        </span>
+                      )}
+                      {item.isUncertain && !item.visibilityRestricted && (
+                        <span className="rounded-full border border-warning/40 bg-warning/10 px-2 py-0.5 text-[10px] text-warning">
+                          Unverified
+                        </span>
+                      )}
                     </div>
-                  ))}
-                </div>
-              </div>
-            )}
 
-            {outreachActivities.length > 0 && (
-              <div className="space-y-2">
-                <p className="font-semibold text-muted">Outreach Log</p>
-                <div className="divide-y divide-border rounded-lg border border-border bg-surface-elevated">
-                  {outreachActivities.map((a) => (
-                    <div key={a.id} className="p-3 space-y-1">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="font-medium text-foreground">
-                          {a.subject ?? `${a.channel} (${a.direction})`}
-                        </span>
-                        <span className="text-[11px] text-muted">
-                          {a.channel} ·{" "}
-                          {new Date(a.occurredAt).toLocaleDateString("en-GB")}
-                        </span>
-                      </div>
-                      {a.breakfastTitle && a.breakfastEventId && (
+                    <span className="text-[11px] text-muted shrink-0">
+                      {dateDisplay}
+                    </span>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted pl-0.5">
+                    <span className="text-foreground/80">
+                      {item.founderName ?? "Unattributed"}
+                    </span>
+                    <span>·</span>
+                    <span>
+                      {item.channel} ({item.direction})
+                    </span>
+                    <span>·</span>
+                    <span>{item.sourceLabel}</span>
+                    {item.evidenceHref && (
+                      <>
+                        <span>·</span>
                         <Link
-                          href={`/breakfasts/${a.breakfastEventId}`}
-                          className="text-[11px] text-accent hover:underline inline-block"
+                          href={item.evidenceHref}
+                          className="text-accent hover:underline"
                         >
-                          {a.breakfastTitle}
+                          Open source →
                         </Link>
+                      </>
+                    )}
+                  </div>
+
+                  {item.summary && !isExpanded && (
+                    <p className="text-muted pl-0.5">{item.summary}</p>
+                  )}
+
+                  {isExpanded && (
+                    <div className="mt-2 rounded-lg border border-border bg-surface-elevated p-3 space-y-1.5">
+                      {item.summary && (
+                        <p className="text-foreground/90 font-medium">
+                          {item.summary}
+                        </p>
                       )}
-                      {a.bodyPreview && (
-                        <p className="text-muted line-clamp-2">
-                          {a.bodyPreview}
+                      {item.bodyPreview && (
+                        <p className="text-muted whitespace-pre-wrap">
+                          {item.bodyPreview}
                         </p>
                       )}
                     </div>
-                  ))}
+                  )}
                 </div>
-              </div>
-            )}
+              );
+            })}
           </div>
-        </details>
+        )}
+      </section>
+
+      {/* Organisation & Colleague Context (works for both Gold & non-Gold companies) */}
+      {companyContext && (
+        <CompanyContextPanel
+          context={companyContext}
+          excludePersonLinkId={person.id}
+        />
       )}
     </div>
   );

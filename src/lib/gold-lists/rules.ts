@@ -650,7 +650,7 @@ const AUTOMATED_REPLY_SUBJECT_OR_BODY_RE =
   /\b(out of office|automatic reply|auto[- ]?reply|auto[- ]?response|ooo\b|on annual leave|away from the office|vacation reply)\b/i;
 
 const BOUNCE_OR_NDR_RE =
-  /\b(undeliverable|delivery status notification|mail delivery subsystem|mailer-daemon|returned mail|delivery has failed|address not found|mailbox unavailable|permanent error)\b/i;
+  /\b(undeliverable|delivery status notification|mail delivery subsystem|mailer-daemon|returned mail|delivery(?: has)? failed|failed to deliver|address not found|mailbox unavailable|permanent error|recipient address rejected)\b/i;
 
 export function isBounceInteraction(activity: {
   subject?: string | null;
@@ -683,10 +683,22 @@ export function isAutomatedOrBounceInteraction(activity: {
   return isBounceInteraction(activity) || isAutomatedReplyInteraction(activity);
 }
 
+const SYSTEM_BOUNCE_LOCAL_PARTS =
+  /^(mailer-daemon|postmaster|noreply|no-reply|donotreply|do-not-reply|bounce|bounces|daemon|automailer)$/i;
+
+const EXPLICIT_FAILED_RECIPIENT_PATTERNS: RegExp[] = [
+  /(?:final-recipient|original-recipient)\s*:\s*(?:rfc822\s*;\s*)?<?([a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,})>?/gi,
+  /(?:delivery(?:\s+has)?\s+failed(?:\s+permanently)?|failed\s+to\s+deliver|undeliverable|cannot\s+be\s+delivered|could\s+not\s+be\s+delivered|couldn't\s+be\s+delivered|wasn't\s+delivered|message\s+not\s+delivered|returned\s+mail|rejected|bounced)\s+(?:to|for)\s+(?:recipient\s+)?<?([a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,})>?/gi,
+  /(?:address\s+not\s+found|mailbox\s+(?:unavailable|not\s+found)|user\s+unknown|no\s+such\s+user|recipient\s+address\s+rejected)\s*[:\-(]?\s*<?([a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,})>?/gi,
+  /(?:your\s+message\s+(?:wasn't|could\s+not\s+be)\s+delivered\s+to)\s+<?([a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,})>?/gi,
+  /<?([a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,})>?\s*(?:could\s+not\s+be\s+found|was\s+not\s+found|does\s+not\s+exist|is\s+undeliverable|bounced|rejected|mailbox\s+unavailable|address\s+not\s+found)/gi,
+];
+
 /**
  * Extracts the specific recipient email address that bounced from bounce/NDR text,
- * ignoring system daemon senders (mailer-daemon, postmaster, noreply) and founders.
- * Returns null if no failed recipient address can be identified from the bounce text.
+ * prioritizing explicit failed-recipient evidence and ignoring system daemon senders
+ * and founders. When multiple addresses appear and the failed recipient cannot be
+ * reliably isolated, returns null rather than guessing or blocking a replacement address.
  */
 export function extractBouncedEmailFromActivity(
   activity: {
@@ -703,37 +715,62 @@ export function extractBouncedEmailFromActivity(
     .join(" ");
   if (!text) return null;
 
-  const matches = text.match(/[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/gi) ?? [];
   const ignoredFounders = new Set(
     (options?.founderEmails ?? []).map((e) => e.trim().toLowerCase()).filter(Boolean),
   );
-  const SYSTEM_LOCAL_PARTS = /^(mailer-daemon|postmaster|noreply|no-reply|bounce|bounces|daemon|automailer)$/i;
+  const isEligibleCandidate = (rawEmail: string): string | null => {
+    const email = rawEmail.trim().toLowerCase();
+    if (!email) return null;
+    const local = email.split("@", 1)[0] ?? "";
+    if (ignoredFounders.has(email) || SYSTEM_BOUNCE_LOCAL_PARTS.test(local)) {
+      return null;
+    }
+    return email;
+  };
 
+  // 1. Prioritize explicit failed-recipient phrasing so forwarding/replacement hints
+  // ("Please use new@example.org instead") never hijack old@example.org.
+  const explicitFailed: string[] = [];
+  for (const pattern of EXPLICIT_FAILED_RECIPIENT_PATTERNS) {
+    const re = new RegExp(pattern.source, pattern.flags);
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(text)) !== null) {
+      const candidate = m[1] ? isEligibleCandidate(m[1]) : null;
+      if (candidate && !explicitFailed.includes(candidate)) {
+        explicitFailed.push(candidate);
+      }
+    }
+  }
+  if (explicitFailed.length === 1) {
+    return explicitFailed[0];
+  }
+  if (explicitFailed.length > 1) {
+    return null;
+  }
+
+  // 2. Fallback only when the bounce text mentions a single non-system, non-founder address.
+  const matches = text.match(/[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/gi) ?? [];
   const candidates: string[] = [];
   for (const raw of matches) {
-    const email = raw.trim().toLowerCase();
-    const local = email.split("@", 1)[0] ?? "";
-    if (ignoredFounders.has(email) || SYSTEM_LOCAL_PARTS.test(local)) {
-      continue;
-    }
-    if (!candidates.includes(email)) {
-      candidates.push(email);
+    const candidate = isEligibleCandidate(raw);
+    if (candidate && !candidates.includes(candidate)) {
+      candidates.push(candidate);
     }
   }
 
-  if (candidates.length === 0) return null;
-  const current = options?.currentPersonEmail?.trim().toLowerCase();
-  if (current && candidates.includes(current)) {
-    return current;
+  if (candidates.length === 1) {
+    return candidates[0];
   }
-  return candidates[0];
+  return null;
 }
 
 const MEETING_CANCELLED_RE = /\b(cancelled|canceled|declined)\b/i;
 const MEETING_INVITE_RE = /^(invitation|invite):|\b(calendar invite|meeting invitation)\b/i;
 const MEETING_ACCEPTED_RE = /^accepted:\s|\b(accepted invitation|calendar acceptance)\b/i;
+const MEETING_PRE_AGENDA_RE =
+  /\b(agenda|topics to discuss|proposed agenda|pre-read|prep notes)\b\s*[:\-]/i;
 const MEETING_HELD_EVIDENCE_RE =
-  /\b(met with|meeting notes|notes from|recap|follow[- ]?up from|action items|attended|great (to )?(meet|chat|catching up)|good (to )?(meet|chat|speaking)|thanks for (meeting|your time)|had (a|our) (call|meeting|coffee|breakfast))\b/i;
+  /\b(met with|we met|had (?:a|our|the) (?:call|meeting|coffee|breakfast|catch[- ]?up)|great (?:to )?(?:meet|meeting|chat|catching up)|good (?:to )?(?:meet|meeting|chat|speaking)|thanks for (?:meeting|joining|your time|catching up)|thank you for (?:meeting|joining|your time)|meeting notes|notes from (?:our|the) (?:meeting|call)|follow[- ]?up (?:from|after) (?:our|the) (?:meeting|call)|attended (?:the|our) (?:meeting|call|breakfast|session)|spoke with|caught up with)\b/i;
 
 export function classifyMeetingActivitySubtype(params: {
   subject?: string | null;
@@ -774,9 +811,11 @@ export function classifyMeetingActivitySubtype(params: {
     status === "completed" ||
     status === "attended" ||
     params.sourceSystem === "tracker_manual" ||
-    MEETING_HELD_EVIDENCE_RE.test(text) ||
     rawType.includes("completed")
   ) {
+    return "meeting_held";
+  }
+  if (!MEETING_PRE_AGENDA_RE.test(text) && MEETING_HELD_EVIDENCE_RE.test(text)) {
     return "meeting_held";
   }
   return "meeting_attendance_unknown";

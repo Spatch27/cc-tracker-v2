@@ -12,6 +12,10 @@ import {
   getSuppressedPersonSet,
   matchesSuppressedSet,
 } from "@/lib/governance/do-not-contact";
+import {
+  loadBatchContactRelationshipWarnings,
+  type RelationshipWarning,
+} from "@/lib/relationships/warnings";
 
 export const dynamic = "force-dynamic";
 
@@ -39,6 +43,32 @@ export default async function ApprovalsPage() {
       ]);
       dbReady = true;
       founders = founderRows;
+
+      const warningItems = rows
+        .filter(
+          (m) =>
+            Boolean(m.folkPersonLinkId) &&
+            ["draft", "awaiting_approval", "approved"].includes(m.status),
+        )
+        .map((m) => ({
+          key: m.id,
+          folkPersonLinkId: m.folkPersonLinkId!,
+          intendedChannel: m.channel,
+          intendedRecipientAddress: m.recipientAddress,
+          intendedBreakfastEventId: m.breakfastEventId,
+        }));
+
+      const warningMap =
+        warningItems.length > 0
+          ? await loadBatchContactRelationshipWarnings(db, {
+              items: warningItems,
+              viewingFounderId: founder?.userId ?? null,
+            })
+          : new Map<
+              string,
+              { warnings: RelationshipWarning[]; dismissedCount: number }
+            >();
+
       messages = rows.map(({ approvalTokenHash: _omitted, ...m }) => {
         void _omitted;
         return {
@@ -47,6 +77,7 @@ export default async function ApprovalsPage() {
             folkPersonLinkId: m.folkPersonLinkId,
             recipientAddress: m.recipientAddress,
           }),
+          warnings: warningMap.get(m.id)?.warnings ?? [],
           approvedAt: m.approvedAt ? m.approvedAt.toISOString() : null,
           executedAt: m.executedAt ? m.executedAt.toISOString() : null,
           createdAt: m.createdAt.toISOString(),

@@ -43,6 +43,8 @@ export interface SyncSinglePersonResult {
   folkPersonLinkId: string;
   folkPersonId: string;
   recordsRead: number;
+  upcomingRecordsRead: number;
+  upcomingSyncAvailable: boolean;
   insertedCount: number;
   updatedCount: number;
   restrictedCount: number;
@@ -146,6 +148,8 @@ export async function syncSinglePersonInteractions(
   const maxPages = Math.max(1, Math.min(10, params.maxPages ?? 3));
 
   let recordsRead = 0;
+  let upcomingRecordsRead = 0;
+  let upcomingSyncAvailable = false;
   let insertedCount = 0;
   let updatedCount = 0;
   let restrictedCount = 0;
@@ -153,6 +157,7 @@ export async function syncSinglePersonInteractions(
   let bouncedEmailFound: string | null = null;
   let bouncedAt: Date | null = null;
   let actionsFlaggedForReview = 0;
+  let pastAborted = false;
 
   const newInboundActivities: Array<{
     id: string;
@@ -161,6 +166,155 @@ export async function syncSinglePersonInteractions(
     conversationKey: string | null;
     occurredAt: Date;
   }> = [];
+
+  const seenInteractionIds = new Set<string>();
+  const syncNow = new Date();
+  const folkFounderUserIds = Array.from(
+    founderCtx.folkUserIdToFounderId.keys(),
+  );
+
+  async function persistInteractionItem(
+    item: Parameters<typeof normalizeFolkInteraction>[0],
+    isUpcomingPass: boolean,
+  ) {
+    const matchedOwnerId = extractFolkInteractionFounderId(item, founderCtx);
+    const normalized = normalizeFolkInteraction(item, {
+      goldAccountId: resolvedGoldId,
+      warmListItemId: resolvedWarmId,
+      companyLinkIdAtTime,
+      folkPersonLinkId: person.id,
+      ownerUserId: matchedOwnerId,
+      founderEmails: founderCtx.founderEmails,
+      folkFounderUserIds,
+      now: syncNow,
+    });
+
+    if (isUpcomingPass) {
+      const isFutureCalendarEvent =
+        normalized.occurredAt.getTime() > syncNow.getTime() ||
+        normalized.activitySubtype === "meeting_scheduled" ||
+        normalized.activitySubtype === "meeting_invitation" ||
+        normalized.activitySubtype === "meeting_accepted";
+      if (!isFutureCalendarEvent) {
+        return;
+      }
+      if (normalized.channel === "meeting" && normalized.occurredAt.getTime() > syncNow.getTime()) {
+        if (
+          normalized.activitySubtype !== "meeting_cancelled" &&
+          normalized.activitySubtype !== "meeting_invitation" &&
+          normalized.activitySubtype !== "meeting_accepted"
+        ) {
+          normalized.activitySubtype = "meeting_scheduled";
+        }
+      }
+      upcomingRecordsRead += 1;
+    }
+
+    if (normalized.visibilityRestricted) restrictedCount += 1;
+    if (!isUpcomingPass && normalized.activitySubtype === "bounce") {
+      bounceDetected = true;
+      const specificFailedEmail = extractBouncedEmailFromActivity(
+        {
+          subject: normalized.subject,
+          bodyPreview: normalized.bodyPreview,
+        },
+        {
+          founderEmails: founderCtx.founderEmails,
+          currentPersonEmail: personEmail,
+        },
+      );
+      if (
+        specificFailedEmail &&
+        (!bouncedAt || normalized.occurredAt > bouncedAt)
+      ) {
+        bouncedEmailFound = specificFailedEmail;
+        bouncedAt = normalized.occurredAt;
+      }
+    }
+
+    const inserted = await db
+      .insert(schema.outreachActivities)
+      .values(normalized)
+      .onConflictDoNothing({
+        target: schema.outreachActivities.folkInteractionId,
+      })
+      .returning({
+        id: schema.outreachActivities.id,
+        direction: schema.outreachActivities.direction,
+        folkPersonLinkId: schema.outreachActivities.folkPersonLinkId,
+        goldAccountId: schema.outreachActivities.goldAccountId,
+        conversationKey: schema.outreachActivities.conversationKey,
+      });
+
+    if (inserted[0]) {
+      insertedCount += 1;
+      await ensureActivityParticipant(db, inserted[0].id, person.id);
+      if (
+        !isUpcomingPass &&
+        inserted[0].direction === "inbound" &&
+        !isAutomatedOrBounceInteraction(normalized)
+      ) {
+        newInboundActivities.push({
+          ...inserted[0],
+          occurredAt: normalized.occurredAt,
+        });
+      }
+    } else {
+      const [existingRow] = await db
+        .select({
+          id: schema.outreachActivities.id,
+          direction: schema.outreachActivities.direction,
+          ownerUserId: schema.outreachActivities.ownerUserId,
+          folkPersonLinkId: schema.outreachActivities.folkPersonLinkId,
+          goldAccountId: schema.outreachActivities.goldAccountId,
+          conversationKey: schema.outreachActivities.conversationKey,
+        })
+        .from(schema.outreachActivities)
+        .where(eq(schema.outreachActivities.folkInteractionId, item.id))
+        .limit(1);
+
+      if (existingRow) {
+        await ensureActivityParticipant(db, existingRow.id, person.id);
+      }
+
+      await db
+        .update(schema.outreachActivities)
+        .set({
+          channel: normalized.channel,
+          direction: normalized.direction,
+          ...(matchedOwnerId && !existingRow?.ownerUserId
+            ? { ownerUserId: matchedOwnerId }
+            : {}),
+          occurredAt: normalized.occurredAt,
+          subject: normalized.subject,
+          bodyPreview: normalized.bodyPreview,
+          sourceSystem: normalized.sourceSystem,
+          conversationKey: normalized.conversationKey,
+          visibilityRestricted: normalized.visibilityRestricted,
+          activitySubtype: normalized.activitySubtype,
+          syncedAt: normalized.syncedAt,
+        })
+        .where(eq(schema.outreachActivities.folkInteractionId, item.id));
+      updatedCount += 1;
+
+      if (
+        !isUpcomingPass &&
+        existingRow &&
+        existingRow.direction !== "inbound" &&
+        normalized.direction === "inbound" &&
+        !isAutomatedOrBounceInteraction(normalized)
+      ) {
+        newInboundActivities.push({
+          id: existingRow.id,
+          folkPersonLinkId: existingRow.folkPersonLinkId ?? person.id,
+          goldAccountId: existingRow.goldAccountId ?? resolvedGoldId,
+          conversationKey:
+            normalized.conversationKey ?? existingRow.conversationKey,
+          occurredAt: normalized.occurredAt,
+        });
+      }
+    }
+  }
 
   try {
     let cursor: string | undefined;
@@ -178,122 +332,8 @@ export async function syncSinglePersonInteractions(
       pages += 1;
 
       for (const item of res.items) {
-        const matchedOwnerId = extractFolkInteractionFounderId(item, founderCtx);
-        const folkFounderUserIds = Array.from(
-          founderCtx.folkUserIdToFounderId.keys(),
-        );
-        const normalized = normalizeFolkInteraction(item, {
-          goldAccountId: resolvedGoldId,
-          warmListItemId: resolvedWarmId,
-          companyLinkIdAtTime,
-          folkPersonLinkId: person.id,
-          ownerUserId: matchedOwnerId,
-          founderEmails: founderCtx.founderEmails,
-          folkFounderUserIds,
-        });
-
-        if (normalized.visibilityRestricted) restrictedCount += 1;
-        if (normalized.activitySubtype === "bounce") {
-          bounceDetected = true;
-          const specificFailedEmail = extractBouncedEmailFromActivity(
-            {
-              subject: normalized.subject,
-              bodyPreview: normalized.bodyPreview,
-            },
-            {
-              founderEmails: founderCtx.founderEmails,
-              currentPersonEmail: personEmail,
-            },
-          );
-          if (
-            specificFailedEmail &&
-            (!bouncedAt || normalized.occurredAt > bouncedAt)
-          ) {
-            bouncedEmailFound = specificFailedEmail;
-            bouncedAt = normalized.occurredAt;
-          }
-        }
-
-        const inserted = await db
-          .insert(schema.outreachActivities)
-          .values(normalized)
-          .onConflictDoNothing({
-            target: schema.outreachActivities.folkInteractionId,
-          })
-          .returning({
-            id: schema.outreachActivities.id,
-            direction: schema.outreachActivities.direction,
-            folkPersonLinkId: schema.outreachActivities.folkPersonLinkId,
-            goldAccountId: schema.outreachActivities.goldAccountId,
-            conversationKey: schema.outreachActivities.conversationKey,
-          });
-
-        if (inserted[0]) {
-          insertedCount += 1;
-          await ensureActivityParticipant(db, inserted[0].id, person.id);
-          if (
-            inserted[0].direction === "inbound" &&
-            !isAutomatedOrBounceInteraction(normalized)
-          ) {
-            newInboundActivities.push({
-              ...inserted[0],
-              occurredAt: normalized.occurredAt,
-            });
-          }
-        } else {
-          const [existingRow] = await db
-            .select({
-              id: schema.outreachActivities.id,
-              direction: schema.outreachActivities.direction,
-              ownerUserId: schema.outreachActivities.ownerUserId,
-              folkPersonLinkId: schema.outreachActivities.folkPersonLinkId,
-              goldAccountId: schema.outreachActivities.goldAccountId,
-              conversationKey: schema.outreachActivities.conversationKey,
-            })
-            .from(schema.outreachActivities)
-            .where(eq(schema.outreachActivities.folkInteractionId, item.id))
-            .limit(1);
-
-          if (existingRow) {
-            await ensureActivityParticipant(db, existingRow.id, person.id);
-          }
-
-          await db
-            .update(schema.outreachActivities)
-            .set({
-              channel: normalized.channel,
-              direction: normalized.direction,
-              ...(matchedOwnerId && !existingRow?.ownerUserId
-                ? { ownerUserId: matchedOwnerId }
-                : {}),
-              occurredAt: normalized.occurredAt,
-              subject: normalized.subject,
-              bodyPreview: normalized.bodyPreview,
-              sourceSystem: normalized.sourceSystem,
-              conversationKey: normalized.conversationKey,
-              visibilityRestricted: normalized.visibilityRestricted,
-              activitySubtype: normalized.activitySubtype,
-              syncedAt: normalized.syncedAt,
-            })
-            .where(eq(schema.outreachActivities.folkInteractionId, item.id));
-          updatedCount += 1;
-
-          if (
-            existingRow &&
-            existingRow.direction !== "inbound" &&
-            normalized.direction === "inbound" &&
-            !isAutomatedOrBounceInteraction(normalized)
-          ) {
-            newInboundActivities.push({
-              id: existingRow.id,
-              folkPersonLinkId: existingRow.folkPersonLinkId ?? person.id,
-              goldAccountId: existingRow.goldAccountId ?? resolvedGoldId,
-              conversationKey:
-                normalized.conversationKey ?? existingRow.conversationKey,
-              occurredAt: normalized.occurredAt,
-            });
-          }
-        }
+        seenInteractionIds.add(item.id);
+        await persistInteractionItem(item, false);
       }
 
       const nextCursor = res.pagination?.nextCursor ?? undefined;
@@ -301,6 +341,7 @@ export async function syncSinglePersonInteractions(
         break;
       }
       if (seenCursors.has(nextCursor)) {
+        pastAborted = true;
         errors.push(
           `${person.fullName}: Folk pagination returned a repeated cursor before completion`,
         );
@@ -310,9 +351,31 @@ export async function syncSinglePersonInteractions(
       cursor = nextCursor;
     }
   } catch (err) {
+    pastAborted = true;
     errors.push(
       `${person.fullName}: ${err instanceof Error ? err.message : "Sync failed"}`,
     );
+  }
+
+  // Non-fatal check for upcoming calendar/scheduled interactions (`timeframe=upcoming`).
+  if (!pastAborted) {
+    try {
+      const upRes = await folkClient.listInteractions({
+        entityId: person.folkPersonId,
+        timeframe: "upcoming",
+        limit: 20,
+      });
+      if (upRes && Array.isArray(upRes.items)) {
+        upcomingSyncAvailable = true;
+        for (const item of upRes.items) {
+          if (seenInteractionIds.has(item.id)) continue;
+          seenInteractionIds.add(item.id);
+          await persistInteractionItem(item, true);
+        }
+      }
+    } catch {
+      upcomingSyncAvailable = false;
+    }
   }
 
   if (newInboundActivities.length > 0) {
@@ -380,9 +443,14 @@ export async function syncSinglePersonInteractions(
 
   const finishedAt = new Date();
   const hasErrors = errors.length > 0;
+  const upcomingNote = upcomingRecordsRead > 0
+    ? `; ${upcomingRecordsRead} upcoming calendar item(s)`
+    : !upcomingSyncAvailable && !hasErrors
+      ? "; upcoming calendar check unavailable"
+      : "";
   const syncNote = hasErrors
     ? `Failed Folk interaction sync: ${errors.join("; ")}`
-    : `Synced ${recordsRead} interaction(s) (${insertedCount} new${updatedCount > 0 ? `, ${updatedCount} refreshed` : ""}${restrictedCount > 0 ? `, ${restrictedCount} privacy-restricted` : ""}).`;
+    : `Synced ${recordsRead} interaction(s) (${insertedCount} new${updatedCount > 0 ? `, ${updatedCount} refreshed` : ""}${restrictedCount > 0 ? `, ${restrictedCount} privacy-restricted` : ""}${upcomingNote}).`;
 
   const personPatch: Record<string, unknown> = {
     ...(hasErrors ? {} : { lastInteractionsSyncAt: finishedAt }),
@@ -392,15 +460,17 @@ export async function syncSinglePersonInteractions(
   };
   if (personEmail !== person.email) personPatch.email = personEmail;
   if (personJobTitle !== person.jobTitle) personPatch.jobTitle = personJobTitle;
+  const latestBounceAt = bouncedAt as Date | null;
   if (
     bounceDetected &&
     bouncedEmailFound &&
     (!person.bouncedEmailAddress ||
       bouncedEmailFound === personEmail?.trim().toLowerCase() ||
-      (bouncedAt && (!person.emailBouncedAt || bouncedAt > person.emailBouncedAt)))
+      (latestBounceAt &&
+        (!person.emailBouncedAt || latestBounceAt > person.emailBouncedAt)))
   ) {
     personPatch.bouncedEmailAddress = bouncedEmailFound;
-    personPatch.emailBouncedAt = bouncedAt ?? finishedAt;
+    personPatch.emailBouncedAt = latestBounceAt ?? finishedAt;
   }
 
   await db
@@ -417,6 +487,8 @@ export async function syncSinglePersonInteractions(
       entityId: person.id,
       newValue: {
         recordsRead,
+        upcomingRecordsRead,
+        upcomingSyncAvailable,
         insertedCount,
         updatedCount,
         restrictedCount,
@@ -433,6 +505,8 @@ export async function syncSinglePersonInteractions(
     folkPersonLinkId: person.id,
     folkPersonId: person.folkPersonId,
     recordsRead,
+    upcomingRecordsRead,
+    upcomingSyncAvailable,
     insertedCount,
     updatedCount,
     restrictedCount,

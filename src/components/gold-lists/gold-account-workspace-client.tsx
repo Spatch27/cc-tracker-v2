@@ -25,7 +25,14 @@ import {
   UserPlus,
   X,
 } from "lucide-react";
+import { CompanyContextPanel } from "@/components/relationships/company-context-panel";
+import {
+  RelationshipWarningsBanner,
+  WarningCountPills,
+} from "@/components/relationships/warnings-banner";
 import type { FounderOption } from "@/lib/founders";
+import type { CompanyRelationshipContext } from "@/lib/relationships/company-profile";
+import type { RelationshipWarning } from "@/lib/relationships/warnings";
 import { normalizeExternalUrl, normalizeLinkedinUrl } from "@/lib/urls";
 import {
   formatAttendanceLabel,
@@ -233,10 +240,16 @@ export function GoldAccountWorkspaceClient({
   initialWorkspace,
   currentFounderUserId,
   nowIso,
+  companyRelationship = null,
+  accountWarnings = [],
+  warningsByPersonId = {},
 }: {
   initialWorkspace: SerializedGoldWorkspace;
   currentFounderUserId: string | null;
   nowIso?: string;
+  companyRelationship?: CompanyRelationshipContext | null;
+  accountWarnings?: RelationshipWarning[];
+  warningsByPersonId?: Record<string, RelationshipWarning[]>;
 }) {
   const router = useRouter();
   const [fallbackNowIso] = useState(() => new Date().toISOString());
@@ -1393,6 +1406,17 @@ export function GoldAccountWorkspaceClient({
         </section>
       )}
 
+      {/* Cross-Founder & Cross-List Warnings at Point of Action */}
+      {accountWarnings.length > 0 && (
+        <section className="space-y-2">
+          <RelationshipWarningsBanner
+            warnings={accountWarnings}
+            compact={true}
+            showHistoryLink={true}
+          />
+        </section>
+      )}
+
       {/* 2 Focused Tabs */}
       <div className="flex flex-wrap gap-2 border-b border-border pb-2">
         <button
@@ -1555,12 +1579,27 @@ export function GoldAccountWorkspaceClient({
                                   Do Not Contact
                                 </span>
                               )}
+                              {c.person &&
+                                (warningsByPersonId[c.person.id]?.length ?? 0) >
+                                  0 && (
+                                  <WarningCountPills
+                                    warnings={warningsByPersonId[c.person.id]!}
+                                  />
+                                )}
                             </div>
                             <p className="text-muted truncate">
                               {[c.person?.jobTitle, c.person?.email]
                                 .filter(Boolean)
                                 .join(" · ") || "No title or email"}
                             </p>
+                            {c.person && (
+                              <Link
+                                href={`/contacts/${c.person.id}`}
+                                className="inline-block text-[11px] text-accent hover:underline"
+                              >
+                                View relationship history →
+                              </Link>
+                            )}
                             {c.notes && !isEditingThis && (
                               <p className="text-foreground/90 pt-0.5">
                                 {c.notes}
@@ -2493,6 +2532,13 @@ export function GoldAccountWorkspaceClient({
               })}
             </div>
           </section>
+
+          {companyRelationship && (
+            <CompanyContextPanel
+              context={companyRelationship}
+              title={`Other Colleagues & Warm Intro Routes — ${companyRelationship.company.name}`}
+            />
+          )}
         </div>
       )}
 

@@ -7,6 +7,11 @@ import {
 import { getDb, isDatabaseConfigured } from "@/db";
 import { getFounderAccessState } from "@/lib/auth";
 import { loadGoldAccountWorkspace } from "@/lib/gold-lists/queries";
+import { loadCompanyRelationshipContext } from "@/lib/relationships/company-profile";
+import {
+  loadBatchContactRelationshipWarnings,
+  type RelationshipWarning,
+} from "@/lib/relationships/warnings";
 
 export const dynamic = "force-dynamic";
 
@@ -33,6 +38,53 @@ export default async function GoldAccountDetailPage({
   } catch {
     notFound();
   }
+
+  const mappedPersonIds = Array.from(
+    new Set(
+      raw.contacts
+        .filter((c) => c.coverageStatus === "mapped" && c.person?.id)
+        .map((c) => c.person!.id),
+    ),
+  );
+
+  const [companyRelationship, batchWarningMap] = await Promise.all([
+    raw.company
+      ? loadCompanyRelationshipContext(db, raw.company.id)
+      : Promise.resolve(null),
+    mappedPersonIds.length > 0
+      ? loadBatchContactRelationshipWarnings(db, {
+          folkPersonLinkIds: mappedPersonIds,
+          viewingFounderId: founder?.userId ?? null,
+        })
+      : Promise.resolve(
+          new Map<
+            string,
+            { warnings: RelationshipWarning[]; dismissedCount: number }
+          >(),
+        ),
+  ]);
+
+  const warningsByPersonId: Record<string, RelationshipWarning[]> = {};
+  const accountWarningsMap = new Map<string, RelationshipWarning>();
+  for (const pid of mappedPersonIds) {
+    const entry = batchWarningMap.get(pid);
+    if (!entry) continue;
+    warningsByPersonId[pid] = entry.warnings;
+    for (const w of entry.warnings) {
+      const k = `${w.code}:${w.fingerprint}`;
+      if (!accountWarningsMap.has(k)) {
+        accountWarningsMap.set(k, w);
+      }
+    }
+  }
+  const warningRank: Record<RelationshipWarning["level"], number> = {
+    block: 0,
+    review: 1,
+    info: 2,
+  };
+  const accountWarnings = Array.from(accountWarningsMap.values()).sort(
+    (a, b) => warningRank[a.level] - warningRank[b.level],
+  );
 
   const serialized: SerializedGoldWorkspace = {
     account: {
@@ -153,6 +205,9 @@ export default async function GoldAccountDetailPage({
         initialWorkspace={serialized}
         currentFounderUserId={founder?.userId ?? null}
         nowIso={new Date().toISOString()}
+        companyRelationship={companyRelationship}
+        accountWarnings={accountWarnings}
+        warningsByPersonId={warningsByPersonId}
       />
     </AppShell>
   );

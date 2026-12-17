@@ -679,6 +679,7 @@ export async function loadContactRelationshipWarnings(
     intendedRecipientAddress?: string | null;
     intendedBreakfastEventId?: string | null;
     includeDismissed?: boolean;
+    now?: Date;
   },
 ): Promise<{
   warnings: RelationshipWarning[];
@@ -873,7 +874,12 @@ export async function loadContactRelationshipWarnings(
       ]);
 
       colleagueActs = colActs
-        .filter((a) => Boolean(a.folkPersonLinkId))
+        .filter(
+          (a) =>
+            Boolean(a.folkPersonLinkId) &&
+            (!a.companyLinkIdAtTime ||
+              a.companyLinkIdAtTime === person.folkCompanyLinkId),
+        )
         .map((a) => ({
           activityId: a.id,
           personLinkId: a.folkPersonLinkId!,
@@ -905,6 +911,7 @@ export async function loadContactRelationshipWarnings(
   }
 
   const allWarnings = evaluateRelationshipWarnings({
+    now: params.now,
     viewingFounderId: params.viewingFounderId,
     intendedChannel: params.intendedChannel,
     intendedRecipientAddress: params.intendedRecipientAddress,
@@ -988,4 +995,533 @@ export async function loadContactRelationshipWarnings(
   });
 
   return { warnings: visible, dismissedCount };
+}
+
+export interface BatchWarningRequest {
+  key?: string;
+  folkPersonLinkId: string;
+  intendedChannel?: string | null;
+  intendedRecipientAddress?: string | null;
+  intendedBreakfastEventId?: string | null;
+  requiresApprovalGate?: boolean;
+}
+
+/**
+ * Loads relationship warnings for a batch of contacts (e.g. a Breakfast event,
+ * Warm List, Gold Account contacts, or Message Approvals queue) in a bounded set
+ * of parallel queries, applying identical rules and per-founder acknowledgements.
+ */
+export async function loadBatchContactRelationshipWarnings(
+  db: AppDatabase,
+  params: {
+    folkPersonLinkIds?: readonly string[];
+    items?: readonly BatchWarningRequest[];
+    viewingFounderId?: string | null;
+    intendedChannel?: string | null;
+    intendedBreakfastEventId?: string | null;
+    includeDismissed?: boolean;
+    now?: Date;
+  },
+): Promise<Map<string, { warnings: RelationshipWarning[]; dismissedCount: number }>> {
+  const requests: BatchWarningRequest[] = params.items
+    ? [...params.items]
+    : (params.folkPersonLinkIds ?? []).map((id) => ({
+        key: id,
+        folkPersonLinkId: id,
+        intendedChannel: params.intendedChannel,
+        intendedBreakfastEventId: params.intendedBreakfastEventId,
+      }));
+
+  const resultMap = new Map<
+    string,
+    { warnings: RelationshipWarning[]; dismissedCount: number }
+  >();
+  if (requests.length === 0) return resultMap;
+
+  const uniquePersonIds = Array.from(
+    new Set(requests.map((r) => r.folkPersonLinkId).filter(Boolean)),
+  );
+  if (uniquePersonIds.length === 0) return resultMap;
+
+  const [
+    founders,
+    people,
+    directActivities,
+    participantRows,
+    invitations,
+    goldContactRows,
+    warmRows,
+    followUps,
+    ackRows,
+  ] = await Promise.all([
+    ensureAllowlistedFounders(db),
+    db
+      .select()
+      .from(schema.folkPeopleLink)
+      .where(inArray(schema.folkPeopleLink.id, uniquePersonIds)),
+    db
+      .select()
+      .from(schema.outreachActivities)
+      .where(inArray(schema.outreachActivities.folkPersonLinkId, uniquePersonIds))
+      .orderBy(desc(schema.outreachActivities.occurredAt)),
+    db
+      .select({
+        activityId: schema.outreachActivityParticipants.activityId,
+        folkPersonLinkId: schema.outreachActivityParticipants.folkPersonLinkId,
+      })
+      .from(schema.outreachActivityParticipants)
+      .where(
+        inArray(
+          schema.outreachActivityParticipants.folkPersonLinkId,
+          uniquePersonIds,
+        ),
+      )
+      .catch(() => []),
+    db
+      .select()
+      .from(schema.breakfastInvitations)
+      .where(inArray(schema.breakfastInvitations.folkPersonLinkId, uniquePersonIds)),
+    db
+      .select({
+        folkPersonLinkId: schema.goldAccountContacts.folkPersonLinkId,
+        goldAccountId: schema.goldAccounts.id,
+        companyName: schema.folkCompaniesLink.name,
+        accountStatus: schema.goldAccounts.status,
+        ownerUserId: schema.goldAccounts.ownerUserId,
+        coverageStatus: schema.goldAccountContacts.coverageStatus,
+      })
+      .from(schema.goldAccountContacts)
+      .innerJoin(
+        schema.goldAccounts,
+        eq(schema.goldAccountContacts.goldAccountId, schema.goldAccounts.id),
+      )
+      .innerJoin(
+        schema.folkCompaniesLink,
+        eq(schema.goldAccounts.folkCompanyLinkId, schema.folkCompaniesLink.id),
+      )
+      .where(
+        inArray(schema.goldAccountContacts.folkPersonLinkId, uniquePersonIds),
+      ),
+    db
+      .select()
+      .from(schema.warmListItems)
+      .where(inArray(schema.warmListItems.folkPersonLinkId, uniquePersonIds)),
+    db
+      .select()
+      .from(schema.followUpActions)
+      .where(inArray(schema.followUpActions.folkPersonLinkId, uniquePersonIds)),
+    params.viewingFounderId && !params.includeDismissed
+      ? db
+          .select({
+            scopeKey: schema.warningAcknowledgements.scopeKey,
+            warningCode: schema.warningAcknowledgements.warningCode,
+            fingerprint: schema.warningAcknowledgements.fingerprint,
+          })
+          .from(schema.warningAcknowledgements)
+          .where(
+            and(
+              eq(schema.warningAcknowledgements.userId, params.viewingFounderId),
+              inArray(
+                schema.warningAcknowledgements.scopeKey,
+                uniquePersonIds.map((id) => `contact:${id}`),
+              ),
+            ),
+          )
+      : Promise.resolve([]),
+  ]);
+
+  const founderNameById = new Map(
+    founders.map((f) => [f.id, f.name ?? f.email]),
+  );
+  const personById = new Map(people.map((p) => [p.id, p]));
+  const companyIds = Array.from(
+    new Set(
+      people
+        .map((p) => p.folkCompanyLinkId)
+        .filter((v): v is string => Boolean(v)),
+    ),
+  );
+  const folkPersonIds = people.map((p) => p.folkPersonId).filter(Boolean);
+
+  const directActivityById = new Map(directActivities.map((a) => [a.id, a]));
+  const missingParticipantActIds = Array.from(
+    new Set(
+      participantRows
+        .map((r) => r.activityId)
+        .filter((id) => !directActivityById.has(id)),
+    ),
+  );
+  const eventIds = Array.from(new Set(invitations.map((i) => i.eventId)));
+  const invitationIds = invitations.map((i) => i.id);
+
+  const [
+    companies,
+    extraParticipantActs,
+    events,
+    invitationHistoryRows,
+    openProposals,
+    companyColleagues,
+  ] = await Promise.all([
+    companyIds.length > 0
+      ? db
+          .select()
+          .from(schema.folkCompaniesLink)
+          .where(inArray(schema.folkCompaniesLink.id, companyIds))
+      : Promise.resolve([]),
+    missingParticipantActIds.length > 0
+      ? db
+          .select()
+          .from(schema.outreachActivities)
+          .where(inArray(schema.outreachActivities.id, missingParticipantActIds))
+      : Promise.resolve([]),
+    eventIds.length > 0
+      ? db
+          .select()
+          .from(schema.breakfastEvents)
+          .where(inArray(schema.breakfastEvents.id, eventIds))
+      : Promise.resolve([]),
+    invitationIds.length > 0
+      ? db
+          .select()
+          .from(schema.breakfastInvitationHistory)
+          .where(
+            inArray(
+              schema.breakfastInvitationHistory.invitationId,
+              invitationIds,
+            ),
+          )
+      : Promise.resolve([]),
+    folkPersonIds.length > 0
+      ? db
+          .select({
+            id: schema.changeProposals.id,
+            folkRecordId: schema.changeProposals.folkRecordId,
+          })
+          .from(schema.changeProposals)
+          .where(
+            and(
+              inArray(schema.changeProposals.folkRecordId, folkPersonIds),
+              inArray(schema.changeProposals.status, [
+                "pending_review",
+                "conflict",
+              ]),
+            ),
+          )
+      : Promise.resolve([]),
+    companyIds.length > 0
+      ? db
+          .select({
+            id: schema.folkPeopleLink.id,
+            folkCompanyLinkId: schema.folkPeopleLink.folkCompanyLinkId,
+            fullName: schema.folkPeopleLink.fullName,
+            jobTitle: schema.folkPeopleLink.jobTitle,
+          })
+          .from(schema.folkPeopleLink)
+          .where(inArray(schema.folkPeopleLink.folkCompanyLinkId, companyIds))
+      : Promise.resolve([]),
+  ]);
+
+  const colleagueIds = companyColleagues.map((c) => c.id);
+  const [colleagueActsRaw, colleagueWarmRaw] = await Promise.all([
+    colleagueIds.length > 0
+      ? db
+          .select()
+          .from(schema.outreachActivities)
+          .where(
+            and(
+              inArray(schema.outreachActivities.folkPersonLinkId, colleagueIds),
+              or(
+                eq(schema.outreachActivities.direction, "outbound"),
+                eq(schema.outreachActivities.direction, "inbound"),
+              ),
+            ),
+          )
+          .orderBy(desc(schema.outreachActivities.occurredAt))
+          .limit(Math.max(120, colleagueIds.length * 4))
+      : Promise.resolve([]),
+    colleagueIds.length > 0
+      ? db
+          .select()
+          .from(schema.warmListItems)
+          .where(
+            and(
+              inArray(schema.warmListItems.folkPersonLinkId, colleagueIds),
+              inArray(schema.warmListItems.status, ["active", "waiting"]),
+            ),
+          )
+      : Promise.resolve([]),
+  ]);
+
+  const companyById = new Map(companies.map((c) => [c.id, c]));
+  const eventMap = new Map(events.map((e) => [e.id, e]));
+  const allActById = new Map<string, (typeof directActivities)[number]>(
+    directActivityById,
+  );
+  for (const a of extraParticipantActs) allActById.set(a.id, a);
+
+  const actsByPerson = new Map<string, Array<(typeof directActivities)[number]>>();
+  const pushAct = (personId: string, act: (typeof directActivities)[number]) => {
+    const arr = actsByPerson.get(personId) ?? [];
+    if (!arr.some((x) => x.id === act.id)) arr.push(act);
+    actsByPerson.set(personId, arr);
+  };
+  for (const act of directActivities) {
+    if (act.folkPersonLinkId) pushAct(act.folkPersonLinkId, act);
+  }
+  for (const pRow of participantRows) {
+    const act = allActById.get(pRow.activityId);
+    if (act) pushAct(pRow.folkPersonLinkId, act);
+  }
+
+  const historyByInvitationId = new Map<
+    string,
+    BreakfastInvitationHistoryLike[]
+  >();
+  for (const h of invitationHistoryRows) {
+    const arr = historyByInvitationId.get(h.invitationId) ?? [];
+    arr.push({
+      previousResponseStatus: h.previousResponseStatus,
+      newResponseStatus: h.newResponseStatus,
+      createdAt: h.createdAt,
+    });
+    historyByInvitationId.set(h.invitationId, arr);
+  }
+
+  const invsByPerson = new Map<string, Array<(typeof invitations)[number]>>();
+  for (const inv of invitations) {
+    const arr = invsByPerson.get(inv.folkPersonLinkId) ?? [];
+    arr.push(inv);
+    invsByPerson.set(inv.folkPersonLinkId, arr);
+  }
+
+  const goldByPerson = new Map<string, Array<(typeof goldContactRows)[number]>>();
+  for (const gc of goldContactRows) {
+    if (!gc.folkPersonLinkId) continue;
+    const arr = goldByPerson.get(gc.folkPersonLinkId) ?? [];
+    arr.push(gc);
+    goldByPerson.set(gc.folkPersonLinkId, arr);
+  }
+
+  const warmByPerson = new Map<string, Array<(typeof warmRows)[number]>>();
+  for (const w of warmRows) {
+    if (!w.folkPersonLinkId) continue;
+    const arr = warmByPerson.get(w.folkPersonLinkId) ?? [];
+    arr.push(w);
+    warmByPerson.set(w.folkPersonLinkId, arr);
+  }
+
+  const followUpsByPerson = new Map<string, Array<(typeof followUps)[number]>>();
+  for (const f of followUps) {
+    if (!f.folkPersonLinkId) continue;
+    const arr = followUpsByPerson.get(f.folkPersonLinkId) ?? [];
+    arr.push(f);
+    followUpsByPerson.set(f.folkPersonLinkId, arr);
+  }
+
+  const conflictCountByFolkId = new Map<string, number>();
+  for (const cp of openProposals) {
+    if (!cp.folkRecordId) continue;
+    conflictCountByFolkId.set(
+      cp.folkRecordId,
+      (conflictCountByFolkId.get(cp.folkRecordId) ?? 0) + 1,
+    );
+  }
+
+  const ackByScope = new Map<string, Set<string>>();
+  for (const a of ackRows) {
+    const set = ackByScope.get(a.scopeKey) ?? new Set<string>();
+    set.add(`${a.warningCode}:${a.fingerprint}`);
+    ackByScope.set(a.scopeKey, set);
+  }
+
+  const colleaguesByCompany = new Map<
+    string,
+    Array<(typeof companyColleagues)[number]>
+  >();
+  const colleagueById = new Map(companyColleagues.map((c) => [c.id, c]));
+  for (const col of companyColleagues) {
+    if (!col.folkCompanyLinkId) continue;
+    const arr = colleaguesByCompany.get(col.folkCompanyLinkId) ?? [];
+    arr.push(col);
+    colleaguesByCompany.set(col.folkCompanyLinkId, arr);
+  }
+
+  const colleagueActsByPerson = new Map<
+    string,
+    Array<(typeof colleagueActsRaw)[number]>
+  >();
+  for (const act of colleagueActsRaw) {
+    if (!act.folkPersonLinkId) continue;
+    const arr = colleagueActsByPerson.get(act.folkPersonLinkId) ?? [];
+    arr.push(act);
+    colleagueActsByPerson.set(act.folkPersonLinkId, arr);
+  }
+
+  const colleagueWarmsByPerson = new Map<
+    string,
+    Array<(typeof colleagueWarmRaw)[number]>
+  >();
+  for (const w of colleagueWarmRaw) {
+    if (!w.folkPersonLinkId) continue;
+    const arr = colleagueWarmsByPerson.get(w.folkPersonLinkId) ?? [];
+    arr.push(w);
+    colleagueWarmsByPerson.set(w.folkPersonLinkId, arr);
+  }
+
+  for (const req of requests) {
+    const key = req.key ?? req.folkPersonLinkId;
+    const person = personById.get(req.folkPersonLinkId);
+    if (!person) {
+      resultMap.set(key, { warnings: [], dismissedCount: 0 });
+      continue;
+    }
+
+    const company = person.folkCompanyLinkId
+      ? companyById.get(person.folkCompanyLinkId) ?? null
+      : null;
+
+    const colleagueActs: Array<
+      NonNullable<EvaluateWarningsInput["companyColleagueActivities"]>[number]
+    > = [];
+    const companyWarmIntros: Array<
+      NonNullable<EvaluateWarningsInput["companyWarmIntros"]>[number]
+    > = [];
+
+    if (person.folkCompanyLinkId) {
+      const peers = (colleaguesByCompany.get(person.folkCompanyLinkId) ?? [])
+        .filter((c) => c.id !== person.id);
+      for (const peer of peers) {
+        for (const a of colleagueActsByPerson.get(peer.id) ?? []) {
+          if (
+            a.companyLinkIdAtTime &&
+            a.companyLinkIdAtTime !== person.folkCompanyLinkId
+          ) {
+            continue;
+          }
+          colleagueActs.push({
+            activityId: a.id,
+            personLinkId: peer.id,
+            personName: colleagueById.get(peer.id)?.fullName ?? "Colleague",
+            ownerUserId: a.ownerUserId,
+            ownerName: a.ownerUserId
+              ? founderNameById.get(a.ownerUserId) ?? null
+              : null,
+            channel: a.channel,
+            occurredAt: a.occurredAt,
+          });
+        }
+        for (const w of colleagueWarmsByPerson.get(peer.id) ?? []) {
+          companyWarmIntros.push({
+            warmItemId: w.id,
+            personLinkId: peer.id,
+            fullName: w.fullName,
+            jobTitle: peer.jobTitle ?? null,
+            ownerName: w.sharedWithBothFounders
+              ? "Tim & Ben"
+              : w.ownerUserId
+                ? founderNameById.get(w.ownerUserId) ?? null
+                : null,
+            temperature: w.temperature,
+            relationshipType: w.relationshipType,
+          });
+        }
+      }
+      colleagueActs.sort(
+        (a, b) => b.occurredAt.getTime() - a.occurredAt.getTime(),
+      );
+      if (colleagueActs.length > 20) colleagueActs.length = 20;
+    }
+
+    const personInvs = (invsByPerson.get(person.id) ?? [])
+      .map((inv) => {
+        const ev = eventMap.get(inv.eventId);
+        if (!ev) return null;
+        return {
+          id: inv.id,
+          eventId: ev.id,
+          eventTitle: ev.title,
+          eventDate: ev.eventDate,
+          responseStatus: inv.responseStatus,
+          attendanceOutcome: inv.attendanceOutcome,
+          chaseStatus: inv.chaseStatus,
+          inviteChannel: inv.inviteChannel,
+          emailBounced: inv.emailBounced,
+          invitedAt: inv.invitedAt,
+          lastChasedAt: inv.lastChasedAt,
+          history: historyByInvitationId.get(inv.id) ?? [],
+          updatedAt: inv.updatedAt,
+        };
+      })
+      .filter((x): x is NonNullable<typeof x> => x !== null);
+
+    const allWarnings = evaluateRelationshipWarnings({
+      now: params.now,
+      viewingFounderId: params.viewingFounderId,
+      intendedChannel: req.intendedChannel ?? params.intendedChannel,
+      intendedRecipientAddress: req.intendedRecipientAddress,
+      intendedBreakfastEventId:
+        req.intendedBreakfastEventId ?? params.intendedBreakfastEventId,
+      requiresApprovalGate: req.requiresApprovalGate,
+      person: {
+        id: person.id,
+        folkPersonId: person.folkPersonId,
+        fullName: person.fullName,
+        email: person.email,
+        folkCompanyLinkId: person.folkCompanyLinkId,
+        companyName: company?.name ?? null,
+        contactSuppressed: person.contactSuppressed,
+        suppressionReason: person.suppressionReason,
+        bouncedEmailAddress: person.bouncedEmailAddress,
+        emailBouncedAt: person.emailBouncedAt,
+        lastInteractionsSyncAt: person.lastInteractionsSyncAt,
+        lastInteractionsSyncNote: person.lastInteractionsSyncNote,
+        lastSyncedAt: person.lastSyncedAt,
+      },
+      activities: (actsByPerson.get(person.id) ?? []).map((a) => ({
+        ...a,
+        ownerName: a.ownerUserId
+          ? founderNameById.get(a.ownerUserId) ?? null
+          : null,
+      })),
+      invitations: personInvs,
+      goldMemberships: (goldByPerson.get(person.id) ?? []).map((g) => ({
+        ...g,
+        ownerName: founderNameById.get(g.ownerUserId) ?? null,
+      })),
+      warmEntries: (warmByPerson.get(person.id) ?? []).map((w) => ({
+        ...w,
+        ownerName: w.sharedWithBothFounders
+          ? "Tim & Ben"
+          : w.ownerUserId
+            ? founderNameById.get(w.ownerUserId) ?? null
+            : null,
+      })),
+      followUpActions: (followUpsByPerson.get(person.id) ?? []).map((f) => ({
+        ...f,
+        ownerName: founderNameById.get(f.ownerUserId) ?? null,
+      })),
+      companyColleagueActivities: colleagueActs,
+      companyWarmIntros,
+      openConflictCount: conflictCountByFolkId.get(person.folkPersonId) ?? 0,
+    });
+
+    if (params.includeDismissed) {
+      resultMap.set(key, { warnings: allWarnings, dismissedCount: 0 });
+      continue;
+    }
+
+    const acked = ackByScope.get(`contact:${person.id}`) ?? new Set<string>();
+    let dismissedCount = 0;
+    const visible = allWarnings.filter((w) => {
+      if (!w.dismissible) return true;
+      if (acked.has(`${w.code}:${w.fingerprint}`)) {
+        dismissedCount += 1;
+        return false;
+      }
+      return true;
+    });
+    resultMap.set(key, { warnings: visible, dismissedCount });
+  }
+
+  return resultMap;
 }

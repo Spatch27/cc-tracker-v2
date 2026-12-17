@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   Check,
@@ -12,7 +13,9 @@ import {
   Send,
   X,
 } from "lucide-react";
+import { RelationshipWarningsBanner } from "@/components/relationships/warnings-banner";
 import type { FounderOption } from "@/lib/founders";
+import type { RelationshipWarning } from "@/lib/relationships/warnings";
 
 export interface SerializedMessageApproval {
   id: string;
@@ -43,6 +46,7 @@ export interface SerializedMessageApproval {
   executionNote: string | null;
   linkedActivityId: string | null;
   recipientDoNotContact?: boolean;
+  warnings?: RelationshipWarning[];
   createdAt: string;
   updatedAt: string;
 }
@@ -510,11 +514,21 @@ export function ApprovalsClient({
                       )}
                     </div>
 
-                    <h2 className="text-base font-semibold text-foreground mt-1.5">
-                      {m.recipientName}{" "}
-                      <span className="text-xs font-normal text-muted">
-                        ({m.recipientAddress})
+                    <h2 className="text-base font-semibold text-foreground mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1">
+                      <span>
+                        {m.recipientName}{" "}
+                        <span className="text-xs font-normal text-muted">
+                          ({m.recipientAddress})
+                        </span>
                       </span>
+                      {m.folkPersonLinkId && (
+                        <Link
+                          href={`/contacts/${m.folkPersonLinkId}`}
+                          className="text-xs font-normal text-accent hover:underline"
+                        >
+                          View relationship history →
+                        </Link>
+                      )}
                     </h2>
                     {(showAdvanced || m.executedAt) && (
                       <p className="text-[11px] text-muted font-mono">
@@ -709,6 +723,23 @@ export function ApprovalsClient({
                   </div>
                 )}
 
+                {(m.warnings?.length ?? 0) > 0 &&
+                  ["draft", "awaiting_approval", "approved"].includes(
+                    m.status,
+                  ) && (
+                    <RelationshipWarningsBanner
+                      warnings={m.warnings!}
+                      folkPersonLinkId={m.folkPersonLinkId}
+                      compact={true}
+                      showHistoryLink={true}
+                      historyHref={
+                        m.folkPersonLinkId
+                          ? `/contacts/${m.folkPersonLinkId}`
+                          : null
+                      }
+                    />
+                  )}
+
                 {!isEditing &&
                   ["draft", "awaiting_approval", "approved"].includes(m.status) && (
                     <div className="flex flex-wrap gap-2 pt-1">
@@ -722,15 +753,27 @@ export function ApprovalsClient({
                       </button>
 
                       {(m.status === "draft" ||
-                        m.status === "awaiting_approval") && (
+                        m.status === "awaiting_approval") && (() => {
+                        const blockWarning = m.warnings?.find(
+                          (w) =>
+                            w.level === "block" &&
+                            (w.code === "CONTACT_SUPPRESSED" ||
+                              w.code === "EMAIL_BOUNCED"),
+                        );
+                        const isApproveBlocked =
+                          Boolean(m.recipientDoNotContact) ||
+                          Boolean(blockWarning);
+                        return (
                         <>
                           <button
                             type="button"
-                            disabled={busyId === m.id || Boolean(m.recipientDoNotContact)}
+                            disabled={busyId === m.id || isApproveBlocked}
                             title={
                               m.recipientDoNotContact
                                 ? "Blocked: recipient is marked Do Not Contact"
-                                : undefined
+                                : blockWarning
+                                  ? blockWarning.summary
+                                  : undefined
                             }
                             onClick={() => handleApproveOrReject(m, "approve")}
                             className="inline-flex items-center gap-1 rounded-lg bg-accent px-3 py-1.5 text-xs font-semibold text-accent-foreground hover:opacity-90 disabled:opacity-40"
@@ -747,7 +790,8 @@ export function ApprovalsClient({
                             Reject
                           </button>
                         </>
-                      )}
+                        );
+                      })()}
 
                       {m.status === "approved" && (() => {
                         const subjectAndBody = m.subject

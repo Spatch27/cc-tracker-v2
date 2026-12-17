@@ -7,6 +7,10 @@ import {
 import { getDb, isDatabaseConfigured } from "@/db";
 import { getFounderAccessState } from "@/lib/auth";
 import { loadFullBreakfastWorkspace } from "@/lib/breakfasts/queries";
+import {
+  loadBatchContactRelationshipWarnings,
+  type RelationshipWarning,
+} from "@/lib/relationships/warnings";
 
 export const dynamic = "force-dynamic";
 
@@ -125,12 +129,35 @@ export default async function BreakfastDetailPage({
     manualCarryForwardOptions: rawWorkspace.manualCarryForwardOptions,
   };
 
+  const warningItems = rawWorkspace.invitations.map((inv) => ({
+    key: inv.folkPersonLinkId,
+    folkPersonLinkId: inv.folkPersonLinkId,
+    intendedChannel: inv.inviteChannel ?? "email",
+    intendedRecipientAddress: inv.person?.email ?? null,
+    intendedBreakfastEventId: rawWorkspace.event.id,
+  }));
+  const warningMap =
+    warningItems.length > 0
+      ? await loadBatchContactRelationshipWarnings(db, {
+          items: warningItems,
+          viewingFounderId: founder?.userId ?? null,
+        })
+      : new Map<
+          string,
+          { warnings: RelationshipWarning[]; dismissedCount: number }
+        >();
+  const warningsByPersonId: Record<string, RelationshipWarning[]> = {};
+  for (const [k, v] of warningMap.entries()) {
+    warningsByPersonId[k] = v.warnings;
+  }
+
   return (
     <AppShell activePath="/breakfasts" founder={founder}>
       <BreakfastWorkspaceClient
         initialWorkspace={serialized}
         currentFounderUserId={founder?.userId ?? null}
         nowIso={new Date().toISOString()}
+        warningsByPersonId={warningsByPersonId}
       />
     </AppShell>
   );

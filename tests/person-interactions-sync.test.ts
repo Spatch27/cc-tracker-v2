@@ -31,6 +31,9 @@ import {
   normalizeFolkInteraction,
 } from "@/lib/gold-lists/rules";
 import {
+  summarizeMeaningfulInteractions,
+} from "@/lib/relationships/meaningful-activity";
+import {
   syncSinglePersonInteractions,
   syncTrackerContactsInteractions,
 } from "@/lib/relationships/sync-person-interactions";
@@ -654,5 +657,111 @@ describe("Phase 2B Stage 1 — Person-level sync, multi-contact dedup & job move
     expect(res.ok).toBe(true);
     expect(state.folkPeopleLink[0]?.bouncedEmailAddress).toBe("old@example.org");
     expect(state.folkPeopleLink[0]?.email).toBe("new@example.org");
+  });
+
+  it("syncs upcoming Folk calendar items via timeframe='upcoming' as meeting_scheduled and degrades gracefully if upcoming fails", async () => {
+    const { db, state } = createFakePersonSyncDb({
+      folkPeopleLink: [
+        {
+          id: "link_up",
+          folkPersonId: "per_up",
+          folkCompanyLinkId: null,
+          fullName: "Future Meeting Exec",
+          email: "exec@example.org",
+          bouncedEmailAddress: null,
+          emailBouncedAt: null,
+          lastInteractionsSyncAt: null,
+          lastInteractionsSyncNote: null,
+        },
+        {
+          id: "link_up_fail",
+          folkPersonId: "per_up_fail",
+          folkCompanyLinkId: null,
+          fullName: "Unsupported Upcoming Exec",
+          email: "other@example.org",
+          bouncedEmailAddress: null,
+          emailBouncedAt: null,
+          lastInteractionsSyncAt: null,
+          lastInteractionsSyncNote: null,
+        },
+      ],
+    });
+
+    const futureDate = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
+    const folkClient = {
+      listUsers: vi.fn(async () => ({
+        items: [
+          { id: "fu_tim", email: "tim@committedcitizens.co.uk", fullName: "Tim Burley" },
+        ],
+        pagination: { nextCursor: null },
+      })),
+      listInteractions: vi.fn(async ({ entityId, timeframe }) => {
+        if (entityId === "per_up" && timeframe === "upcoming") {
+          return {
+            items: [
+              {
+                id: "int_future_cal",
+                type: "meeting",
+                dateTime: futureDate,
+                from: { id: "fu_tim" },
+                content: {
+                  subject: "Intro coffee with Future Meeting Exec",
+                  location: "London",
+                },
+              } as FolkInteraction,
+            ],
+            pagination: { nextCursor: null },
+            rawEnvelopeKeys: [],
+          };
+        }
+        if (entityId === "per_up_fail" && timeframe === "upcoming") {
+          throw new Error("Folk 400 upcoming not enabled");
+        }
+        return {
+          items: [
+            {
+              id: `int_past_${entityId}`,
+              type: "email",
+              dateTime: "2026-12-10T10:00:00Z",
+              from: { id: "fu_tim" },
+              content: { subject: "Past note", snippet: "Hello" },
+            } as FolkInteraction,
+          ],
+          pagination: { nextCursor: null },
+          rawEnvelopeKeys: [],
+        };
+      }),
+    } as unknown as FolkClientInterface;
+
+    const okRes = await syncSinglePersonInteractions(db, folkClient, {
+      folkPersonLinkId: "link_up",
+      actorType: "human",
+      actorUserId: "user_tim",
+    });
+    expect(okRes.ok).toBe(true);
+    expect(okRes.upcomingSyncAvailable).toBe(true);
+    expect(okRes.upcomingRecordsRead).toBe(1);
+    const futureAct = state.outreachActivities.find(
+      (a) => a.folkInteractionId === "int_future_cal",
+    );
+    expect(futureAct?.activitySubtype).toBe("meeting_scheduled");
+
+    const summary = summarizeMeaningfulInteractions({
+      activities: state.outreachActivities.filter(
+        (a) => a.folkPersonLinkId === "link_up",
+      ) as unknown as Parameters<typeof summarizeMeaningfulInteractions>[0]["activities"],
+    });
+    expect(summary.upcomingScheduledMeeting?.kind).toBe("meeting_scheduled");
+    expect(summary.lastMeeting).toBeNull();
+
+    // Non-fatal fallback if upcoming endpoint errors
+    const fallbackRes = await syncSinglePersonInteractions(db, folkClient, {
+      folkPersonLinkId: "link_up_fail",
+      actorType: "human",
+      actorUserId: "user_tim",
+    });
+    expect(fallbackRes.ok).toBe(true);
+    expect(fallbackRes.upcomingSyncAvailable).toBe(false);
+    expect(fallbackRes.syncNote).toContain("upcoming calendar check unavailable");
   });
 });

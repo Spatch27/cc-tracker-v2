@@ -387,6 +387,137 @@ export async function syncGoldAccountInteractions(
 
   for (const person of people) {
     let personHadError = false;
+    const seenInteractionIds = new Set<string>();
+    const syncNow = new Date();
+
+    const persistGoldInteractionItem = async (
+      item: Parameters<typeof normalizeFolkInteraction>[0],
+      isUpcomingPass: boolean,
+    ) => {
+      const matchedOwnerId = extractFolkInteractionFounderId(item, {
+        founderByEmail,
+        folkUserIdToFounderId,
+      });
+
+      const normalized = normalizeFolkInteraction(item, {
+        goldAccountId: params.goldAccountId,
+        companyLinkIdAtTime,
+        folkPersonLinkId: person.id,
+        ownerUserId: matchedOwnerId,
+        founderEmails,
+        folkFounderUserIds,
+        now: syncNow,
+      });
+
+      if (isUpcomingPass) {
+        const isFutureCalendarEvent =
+          normalized.occurredAt.getTime() > syncNow.getTime() ||
+          normalized.activitySubtype === "meeting_scheduled" ||
+          normalized.activitySubtype === "meeting_invitation" ||
+          normalized.activitySubtype === "meeting_accepted";
+        if (!isFutureCalendarEvent) {
+          return;
+        }
+        if (normalized.channel === "meeting" && normalized.occurredAt.getTime() > syncNow.getTime()) {
+          if (
+            normalized.activitySubtype !== "meeting_cancelled" &&
+            normalized.activitySubtype !== "meeting_invitation" &&
+            normalized.activitySubtype !== "meeting_accepted"
+          ) {
+            normalized.activitySubtype = "meeting_scheduled";
+          }
+        }
+        recordsRead += 1;
+      }
+
+      if (normalized.visibilityRestricted) restrictedCount += 1;
+
+      const inserted = await db
+        .insert(schema.outreachActivities)
+        .values(normalized)
+        .onConflictDoNothing({
+          target: schema.outreachActivities.folkInteractionId,
+        })
+        .returning({
+          id: schema.outreachActivities.id,
+          direction: schema.outreachActivities.direction,
+          folkPersonLinkId: schema.outreachActivities.folkPersonLinkId,
+          goldAccountId: schema.outreachActivities.goldAccountId,
+          conversationKey: schema.outreachActivities.conversationKey,
+        });
+
+      if (inserted[0]) {
+        insertedCount += 1;
+        await ensureActivityParticipant(db, inserted[0].id, person.id);
+        if (
+          !isUpcomingPass &&
+          inserted[0].direction === "inbound" &&
+          !isAutomatedOrBounceInteraction(normalized)
+        ) {
+          newInboundActivities.push({
+            ...inserted[0],
+            occurredAt: normalized.occurredAt,
+          });
+        }
+      } else {
+        const [existingRow] = await db
+          .select({
+            id: schema.outreachActivities.id,
+            direction: schema.outreachActivities.direction,
+            ownerUserId: schema.outreachActivities.ownerUserId,
+            folkPersonLinkId: schema.outreachActivities.folkPersonLinkId,
+            goldAccountId: schema.outreachActivities.goldAccountId,
+            conversationKey: schema.outreachActivities.conversationKey,
+          })
+          .from(schema.outreachActivities)
+          .where(eq(schema.outreachActivities.folkInteractionId, item.id))
+          .limit(1);
+
+        if (existingRow) {
+          await ensureActivityParticipant(db, existingRow.id, person.id);
+        }
+
+        await db
+          .update(schema.outreachActivities)
+          .set({
+            channel: normalized.channel,
+            direction: normalized.direction,
+            ...(matchedOwnerId && !existingRow?.ownerUserId
+              ? { ownerUserId: matchedOwnerId }
+              : {}),
+            occurredAt: normalized.occurredAt,
+            subject: normalized.subject,
+            bodyPreview: normalized.bodyPreview,
+            sourceSystem: normalized.sourceSystem,
+            conversationKey: normalized.conversationKey,
+            visibilityRestricted: normalized.visibilityRestricted,
+            activitySubtype: normalized.activitySubtype,
+            syncedAt: normalized.syncedAt,
+          })
+          .where(eq(schema.outreachActivities.folkInteractionId, item.id));
+        updatedCount += 1;
+
+        if (
+          !isUpcomingPass &&
+          existingRow &&
+          existingRow.direction !== "inbound" &&
+          normalized.direction === "inbound" &&
+          !isAutomatedOrBounceInteraction(normalized)
+        ) {
+          newInboundActivities.push({
+            id: existingRow.id,
+            folkPersonLinkId:
+              existingRow.folkPersonLinkId ?? normalized.folkPersonLinkId,
+            goldAccountId:
+              existingRow.goldAccountId ?? normalized.goldAccountId,
+            conversationKey:
+              normalized.conversationKey ?? existingRow.conversationKey,
+            occurredAt: normalized.occurredAt,
+          });
+        }
+      }
+    };
+
     try {
       let cursor: string | undefined;
       let pages = 0;
@@ -403,103 +534,8 @@ export async function syncGoldAccountInteractions(
         pages += 1;
 
         for (const item of res.items) {
-          const matchedOwnerId = extractFolkInteractionFounderId(item, {
-            founderByEmail,
-            folkUserIdToFounderId,
-          });
-
-          const normalized = normalizeFolkInteraction(item, {
-            goldAccountId: params.goldAccountId,
-            companyLinkIdAtTime,
-            folkPersonLinkId: person.id,
-            ownerUserId: matchedOwnerId,
-            founderEmails,
-            folkFounderUserIds,
-          });
-          if (normalized.visibilityRestricted) restrictedCount += 1;
-
-          const inserted = await db
-            .insert(schema.outreachActivities)
-            .values(normalized)
-            .onConflictDoNothing({
-              target: schema.outreachActivities.folkInteractionId,
-            })
-            .returning({
-              id: schema.outreachActivities.id,
-              direction: schema.outreachActivities.direction,
-              folkPersonLinkId: schema.outreachActivities.folkPersonLinkId,
-              goldAccountId: schema.outreachActivities.goldAccountId,
-              conversationKey: schema.outreachActivities.conversationKey,
-            });
-
-          if (inserted[0]) {
-            insertedCount += 1;
-            await ensureActivityParticipant(db, inserted[0].id, person.id);
-            if (
-              inserted[0].direction === "inbound" &&
-              !isAutomatedOrBounceInteraction(normalized)
-            ) {
-              newInboundActivities.push({
-                ...inserted[0],
-                occurredAt: normalized.occurredAt,
-              });
-            }
-          } else {
-            const [existingRow] = await db
-              .select({
-                id: schema.outreachActivities.id,
-                direction: schema.outreachActivities.direction,
-                ownerUserId: schema.outreachActivities.ownerUserId,
-                folkPersonLinkId: schema.outreachActivities.folkPersonLinkId,
-                goldAccountId: schema.outreachActivities.goldAccountId,
-                conversationKey: schema.outreachActivities.conversationKey,
-              })
-              .from(schema.outreachActivities)
-              .where(eq(schema.outreachActivities.folkInteractionId, item.id))
-              .limit(1);
-
-            if (existingRow) {
-              await ensureActivityParticipant(db, existingRow.id, person.id);
-            }
-
-            await db
-              .update(schema.outreachActivities)
-              .set({
-                channel: normalized.channel,
-                direction: normalized.direction,
-                ...(matchedOwnerId && !existingRow?.ownerUserId
-                  ? { ownerUserId: matchedOwnerId }
-                  : {}),
-                occurredAt: normalized.occurredAt,
-                subject: normalized.subject,
-                bodyPreview: normalized.bodyPreview,
-                sourceSystem: normalized.sourceSystem,
-                conversationKey: normalized.conversationKey,
-                visibilityRestricted: normalized.visibilityRestricted,
-                activitySubtype: normalized.activitySubtype,
-                syncedAt: normalized.syncedAt,
-              })
-              .where(eq(schema.outreachActivities.folkInteractionId, item.id));
-            updatedCount += 1;
-
-            if (
-              existingRow &&
-              existingRow.direction !== "inbound" &&
-              normalized.direction === "inbound" &&
-              !isAutomatedOrBounceInteraction(normalized)
-            ) {
-              newInboundActivities.push({
-                id: existingRow.id,
-                folkPersonLinkId:
-                  existingRow.folkPersonLinkId ?? normalized.folkPersonLinkId,
-                goldAccountId:
-                  existingRow.goldAccountId ?? normalized.goldAccountId,
-                conversationKey:
-                  normalized.conversationKey ?? existingRow.conversationKey,
-                occurredAt: normalized.occurredAt,
-              });
-            }
-          }
+          seenInteractionIds.add(item.id);
+          await persistGoldInteractionItem(item, false);
         }
 
         const nextCursor = res.pagination?.nextCursor ?? undefined;
@@ -521,6 +557,25 @@ export async function syncGoldAccountInteractions(
       errors.push(
         `${person.fullName}: ${err instanceof Error ? err.message : "Sync failed"}`,
       );
+    }
+
+    if (!personHadError) {
+      try {
+        const upRes = await folkClient.listInteractions({
+          entityId: person.folkPersonId,
+          timeframe: "upcoming",
+          limit: 20,
+        });
+        if (upRes && Array.isArray(upRes.items)) {
+          for (const item of upRes.items) {
+            if (seenInteractionIds.has(item.id)) continue;
+            seenInteractionIds.add(item.id);
+            await persistGoldInteractionItem(item, true);
+          }
+        }
+      } catch {
+        // Non-fatal: upcoming calendar query may not return items for all Folk accounts.
+      }
     }
 
     if (!personHadError) {

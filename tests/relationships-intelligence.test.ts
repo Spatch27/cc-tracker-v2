@@ -721,4 +721,70 @@ describe("Phase 2B Stage 2 — findBouncedEmailBlock channel enforcement", () =>
     });
     expect(newAddrBlock).toBeNull();
   });
+
+  it("prioritizes explicit failed-recipient evidence over current/suggested replacement addresses and fails closed on ambiguous multi-address bounces", () => {
+    const forwardingHintBounce = {
+      subject: "Delivery Status Notification (Failure)",
+      bodyPreview: "Delivery failed to old@example.org. Please use new@example.org instead.",
+    };
+    expect(
+      extractBouncedEmailFromActivity(forwardingHintBounce, {
+        founderEmails: ["ben@committedcitizens.co.uk"],
+        currentPersonEmail: "new@example.org",
+      }),
+    ).toBe("old@example.org");
+
+    // Ambiguous bounce with multiple addresses and no explicit failed recipient -> null (do not auto-block)
+    expect(
+      extractBouncedEmailFromActivity(
+        {
+          subject: "Undeliverable",
+          bodyPreview: "Bounce report referencing alpha@example.org and beta@example.org",
+        },
+        {
+          currentPersonEmail: "beta@example.org",
+        },
+      ),
+    ).toBeNull();
+
+    // Multiple explicit failed recipients -> null (ambiguous)
+    expect(
+      extractBouncedEmailFromActivity({
+        subject: "Undeliverable",
+        bodyPreview:
+          "Delivery failed to first@example.org and failed to deliver to second@example.org",
+      }),
+    ).toBeNull();
+  });
+
+  it("classifies past calendar entries with generic agenda text like 'Agenda: recap and action items' as meeting_attendance_unknown", () => {
+    const fixedNow = new Date("2026-12-17T12:00:00Z");
+    const agendaOnly = classifyMeetingActivitySubtype({
+      subject: "Quarterly Sync",
+      bodyPreview: "Agenda: recap and action items",
+      sourceSystem: "folk_logged",
+      occurredAt: new Date("2026-12-15T10:00:00Z"),
+      now: fixedNow,
+    });
+    expect(agendaOnly).toBe("meeting_attendance_unknown");
+
+    const agendaSummary = summarizeMeaningfulInteractions({
+      now: fixedNow,
+      activities: [
+        {
+          id: "cal_agenda_past",
+          channel: "meeting",
+          direction: "outbound",
+          sourceSystem: "folk_logged",
+          ownerUserId: "user_tim",
+          subject: "Quarterly Sync",
+          bodyPreview: "Agenda: recap and action items",
+          occurredAt: new Date("2026-12-15T10:00:00Z"),
+        },
+      ],
+    });
+    expect(agendaSummary.lastMeeting).toBeNull();
+    expect(agendaSummary.lastMeaningfulInteraction).toBeNull();
+    expect(agendaSummary.hasUnverifiedMeetings).toBe(true);
+  });
 });

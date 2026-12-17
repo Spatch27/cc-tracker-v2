@@ -25,7 +25,12 @@ import {
   UserPlus,
   X,
 } from "lucide-react";
+import {
+  RelationshipWarningsBanner,
+  WarningCountPills,
+} from "@/components/relationships/warnings-banner";
 import type { FounderOption } from "@/lib/founders";
+import type { RelationshipWarning } from "@/lib/relationships/warnings";
 import {
   BREAKFAST_INVITE_CHANNELS,
   buildInviteDraftMessage,
@@ -294,10 +299,12 @@ export function BreakfastWorkspaceClient({
   initialWorkspace,
   currentFounderUserId,
   nowIso,
+  warningsByPersonId = {},
 }: {
   initialWorkspace: SerializedBreakfastWorkspace;
   currentFounderUserId: string | null;
   nowIso?: string;
+  warningsByPersonId?: Record<string, RelationshipWarning[]>;
 }) {
   const router = useRouter();
   const [referenceNowIso] = useState(() => nowIso ?? new Date().toISOString());
@@ -1818,6 +1825,14 @@ export function BreakfastWorkspaceClient({
                                     DNC
                                   </span>
                                 )}
+                                {(warningsByPersonId[inv.folkPersonLinkId]
+                                  ?.length ?? 0) > 0 && (
+                                  <WarningCountPills
+                                    warnings={
+                                      warningsByPersonId[inv.folkPersonLinkId]!
+                                    }
+                                  />
+                                )}
                                 {inv.inviteDraft &&
                                   ["draft", "awaiting_approval", "approved"].includes(
                                     inv.inviteDraft.status,
@@ -2348,6 +2363,32 @@ export function BreakfastWorkspaceClient({
                                 colSpan={tableColSpan}
                                 className="px-4 py-4 space-y-4"
                               >
+                                <div className="space-y-2">
+                                  {(warningsByPersonId[inv.folkPersonLinkId]
+                                    ?.length ?? 0) > 0 && (
+                                    <RelationshipWarningsBanner
+                                      warnings={
+                                        warningsByPersonId[
+                                          inv.folkPersonLinkId
+                                        ]!
+                                      }
+                                      folkPersonLinkId={inv.folkPersonLinkId}
+                                      compact={true}
+                                      showHistoryLink={true}
+                                      historyHref={`/contacts/${inv.folkPersonLinkId}`}
+                                    />
+                                  )}
+                                  {inv.person && (
+                                    <div className="flex items-center justify-end">
+                                      <Link
+                                        href={`/contacts/${inv.folkPersonLinkId}`}
+                                        className="text-xs font-medium text-accent hover:underline"
+                                      >
+                                        View relationship history →
+                                      </Link>
+                                    </div>
+                                  )}
+                                </div>
                                 <div className="flex flex-wrap items-center gap-4 text-xs">
                                   {!showAttendanceColumn && (
                                     <div className="flex items-center gap-2">

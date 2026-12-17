@@ -23,7 +23,9 @@ export default async function ContactDetailPage({
 
   const { id } = await params;
   const db = getDb();
-  const contact = await loadContactFullHistory(db, id);
+  const contact = await loadContactFullHistory(db, id, {
+    viewingFounderId: founder?.userId ?? null,
+  });
   if (!contact) {
     notFound();
   }

@@ -414,6 +414,65 @@ export async function runFolkReadOnlyProbe(
     }
   }
 
+  // Upcoming calendar/interaction probe on sampled candidates
+  if (interactionCandidates.length > 0) {
+    const upcomingItems: Record<string, unknown>[] = [];
+    let upcomingSupported = false;
+    let upcomingError: { status: number | "OK"; notes: string } | null = null;
+    for (const candidate of interactionCandidates) {
+      try {
+        const upParams =
+          interactionQueryParamStyle === "filter[entity.id]"
+            ? {
+                filterEntityId: candidate.id,
+                timeframe: "upcoming" as const,
+                limit: 10,
+              }
+            : {
+                entityId: candidate.id,
+                timeframe: "upcoming" as const,
+                limit: 10,
+              };
+        const upRes = await client.listInteractions(upParams);
+        upcomingSupported = true;
+        totalRecordsRead += upRes.items.length;
+        for (const item of upRes.items) {
+          upcomingItems.push(item as Record<string, unknown>);
+        }
+      } catch (err) {
+        upcomingError = {
+          status: err instanceof FolkApiError ? err.status : 500,
+          notes: err instanceof Error ? err.message : "Failed",
+        };
+      }
+    }
+    if (upcomingSupported) {
+      results.push({
+        endpoint: `GET /interactions?${interactionQueryParamStyle}={personId}&timeframe=upcoming`,
+        status: "OK",
+        itemCount: upcomingItems.length,
+        fieldKeys: collectKeys(upcomingItems),
+        hasNextCursor: false,
+        notes: `Upcoming calendar query supported across ${interactionCandidates.length} sampled contact(s).`,
+      });
+      observations.push(
+        `Upcoming interactions endpoint (timeframe=upcoming): supported (${upcomingItems.length} item(s) observed in sample).`,
+      );
+    } else if (upcomingError) {
+      results.push({
+        endpoint: `GET /interactions?${interactionQueryParamStyle}={personId}&timeframe=upcoming`,
+        status: upcomingError.status,
+        itemCount: 0,
+        fieldKeys: [],
+        hasNextCursor: false,
+        notes: upcomingError.notes,
+      });
+      observations.push(
+        `Upcoming interactions endpoint (timeframe=upcoming): unavailable (${upcomingError.status} - ${upcomingError.notes}).`,
+      );
+    }
+  }
+
   const distinctInteractionUserIds = Array.from(observedUserIds);
   if (interactionCandidates.length > 0) {
     observations.push(

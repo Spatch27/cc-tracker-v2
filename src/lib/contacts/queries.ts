@@ -1,15 +1,31 @@
-import { asc, desc, eq, inArray, isNull } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull } from "drizzle-orm";
 import type { AppDatabase } from "@/db";
 import { schema } from "@/db";
 import {
   formatCoverageStatusLabel,
+  formatInvitationHistoryLine,
   formatRoleCategoryLabel,
   matchesContactSearch,
 } from "@/lib/contacts/format";
+import { ensureAllowlistedFounders } from "@/lib/founders";
 import {
   getSuppressedPersonSet,
   matchesSuppressedSet,
 } from "@/lib/governance/do-not-contact";
+import {
+  loadCompanyRelationshipContext,
+  type CompanyRelationshipContext,
+} from "@/lib/relationships/company-profile";
+import {
+  classifyOutreachActivityMeaning,
+  summarizeMeaningfulInteractions,
+  type ActivityMeaningClass,
+  type ContactMeaningfulSummary,
+} from "@/lib/relationships/meaningful-activity";
+import {
+  loadContactRelationshipWarnings,
+  type RelationshipWarning,
+} from "@/lib/relationships/warnings";
 
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -84,10 +100,31 @@ export interface ContactHistoryInvitation {
   }>;
 }
 
+export interface UnifiedTimelineEntry {
+  id: string;
+  occurredAt: string;
+  category: "communication" | "breakfast" | "warm" | "draft" | "admin";
+  meaningClass: ActivityMeaningClass;
+  section: "gold" | "breakfast" | "warm" | "folk" | "tracker";
+  channel: string;
+  direction: "outbound" | "inbound" | "note" | "system";
+  founderUserId: string | null;
+  founderName: string | null;
+  sourceLabel: string;
+  title: string;
+  summary: string | null;
+  bodyPreview: string | null;
+  visibilityRestricted: boolean;
+  isUncertain: boolean;
+  evidenceHref: string | null;
+}
+
 export interface ContactFullHistory {
   person: {
     id: string;
     folkPersonId: string;
+    folkCompanyLinkId: string | null;
+    folkProfileUrl: string;
     fullName: string;
     email: string | null;
     jobTitle: string | null;
@@ -95,9 +132,17 @@ export interface ContactFullHistory {
     companyName: string | null;
     contactSuppressed: boolean;
     suppressionReason: string | null;
+    bouncedEmailAddress: string | null;
+    emailBouncedAt: string | null;
+    lastInteractionsSyncAt: string | null;
+    lastInteractionsSyncNote: string | null;
+    lastSyncedAt: string | null;
+    strongestConnectionName: string | null;
+    openConflictCount: number;
     goldAccountId: string | null;
     goldCompanyName: string | null;
   };
+  founders: Array<{ id: string; name: string }>;
   summary: {
     totalBreakfasts: number;
     invitedCount: number;
@@ -108,6 +153,11 @@ export interface ContactFullHistory {
     activeQueueCount: number;
     openFollowUpCount: number;
   };
+  meaningfulSummary: ContactMeaningfulSummary;
+  warnings: RelationshipWarning[];
+  dismissedWarningCount: number;
+  companyContext: CompanyRelationshipContext | null;
+  unifiedTimeline: UnifiedTimelineEntry[];
   goldMemberships: Array<{
     id: string;
     goldAccountId: string;
@@ -469,6 +519,10 @@ export async function listContactsDirectory(
 export async function loadContactFullHistory(
   db: AppDatabase,
   personLinkId: string,
+  opts?: {
+    viewingFounderId?: string | null;
+    now?: Date;
+  },
 ): Promise<ContactFullHistory | null> {
   if (!UUID_REGEX.test(personLinkId.trim())) {
     return null;
@@ -484,19 +538,28 @@ export async function loadContactFullHistory(
     return null;
   }
 
+  const now = opts?.now ?? new Date();
+  const nowMs = now.getTime();
+
   const [
+    founders,
     companyRows,
     invitationRows,
     queueRows,
     goldContactRows,
     goldCompanyRows,
     followUpRows,
-    activityRows,
+    directActivityRows,
+    participantRows,
     messageRows,
     userRows,
     suppressedSet,
     warmRows,
+    openProposals,
+    warningResult,
+    companyContext,
   ] = await Promise.all([
+    ensureAllowlistedFounders(db),
     person.folkCompanyLinkId
       ? db
           .select()
@@ -567,13 +630,19 @@ export async function loadContactFullHistory(
       .from(schema.outreachActivities)
       .where(eq(schema.outreachActivities.folkPersonLinkId, person.id))
       .orderBy(desc(schema.outreachActivities.occurredAt))
-      .limit(50),
+      .limit(80),
+    db
+      .select({ activityId: schema.outreachActivityParticipants.activityId })
+      .from(schema.outreachActivityParticipants)
+      .where(eq(schema.outreachActivityParticipants.folkPersonLinkId, person.id))
+      .limit(80)
+      .catch(() => []),
     db
       .select()
       .from(schema.messageApprovals)
       .where(eq(schema.messageApprovals.folkPersonLinkId, person.id))
       .orderBy(desc(schema.messageApprovals.createdAt))
-      .limit(30),
+      .limit(40),
     db
       .select({ id: schema.users.id, name: schema.users.name })
       .from(schema.users),
@@ -583,12 +652,69 @@ export async function loadContactFullHistory(
       .from(schema.warmListItems)
       .where(eq(schema.warmListItems.folkPersonLinkId, person.id))
       .catch(() => []),
+    db
+      .select({ id: schema.changeProposals.id })
+      .from(schema.changeProposals)
+      .where(
+        and(
+          eq(schema.changeProposals.folkRecordId, person.folkPersonId),
+          inArray(schema.changeProposals.status, ["pending_review", "conflict"]),
+        ),
+      )
+      .catch(() => []),
+    loadContactRelationshipWarnings(db, {
+      folkPersonLinkId: person.id,
+      viewingFounderId: opts?.viewingFounderId ?? null,
+      now,
+    }),
+    person.folkCompanyLinkId
+      ? loadCompanyRelationshipContext(db, person.folkCompanyLinkId, {
+          excludePersonLinkId: person.id,
+          now,
+        })
+      : Promise.resolve(null),
   ]);
 
-  const company = companyRows[0] ?? null;
-  const userNameById = new Map(
-    userRows.map((u) => [u.id, u.name ?? "Founder"]),
+  const directActIds = new Set(directActivityRows.map((a) => a.id));
+  const extraActIds = Array.from(
+    new Set(
+      participantRows
+        .map((r) => r.activityId)
+        .filter((id) => !directActIds.has(id)),
+    ),
   );
+  const extraActivityRows =
+    extraActIds.length > 0
+      ? await db
+          .select()
+          .from(schema.outreachActivities)
+          .where(inArray(schema.outreachActivities.id, extraActIds))
+      : [];
+
+  // Deduplicate merged activities by id and folkInteractionId, sorted newest first.
+  const seenActivityKeys = new Set<string>();
+  const activityRows = [...directActivityRows, ...extraActivityRows]
+    .sort((a, b) => b.occurredAt.getTime() - a.occurredAt.getTime())
+    .filter((act) => {
+      const key = act.folkInteractionId
+        ? `folk:${act.folkInteractionId}`
+        : `id:${act.id}`;
+      if (seenActivityKeys.has(key) || seenActivityKeys.has(`id:${act.id}`)) {
+        return false;
+      }
+      seenActivityKeys.add(key);
+      seenActivityKeys.add(`id:${act.id}`);
+      return true;
+    });
+
+  const company = companyRows[0] ?? null;
+  const userNameById = new Map<string, string>();
+  for (const u of userRows) {
+    userNameById.set(u.id, u.name ?? "Founder");
+  }
+  for (const f of founders) {
+    userNameById.set(f.id, f.name ?? f.email);
+  }
 
   const eventIds = new Set<string>();
   for (const inv of invitationRows) {
@@ -644,7 +770,6 @@ export async function loadContactFullHistory(
     historyByInvitation.set(h.invitationId, arr);
   }
 
-  const nowMs = Date.now();
   const invitations: ContactHistoryInvitation[] = invitationRows
     .map((inv) => {
       const ev = eventById.get(inv.eventId);
@@ -771,10 +896,275 @@ export async function loadContactFullHistory(
     (a) => a.status === "open" || a.status === "needs_review",
   ).length;
 
+  const meaningfulSummary = summarizeMeaningfulInteractions({
+    now,
+    activities: activityRows.map((a) => ({
+      ...a,
+      ownerName: a.ownerUserId ? userNameById.get(a.ownerUserId) ?? null : null,
+    })),
+    invitations: invitationRows
+      .map((inv) => {
+        const ev = eventById.get(inv.eventId);
+        if (!ev) return null;
+        return {
+          ...inv,
+          eventTitle: ev.title,
+          eventDate: ev.eventDate,
+          history: (historyByInvitation.get(inv.id) ?? []).map((h) => ({
+            previousResponseStatus: h.previousResponseStatus,
+            newResponseStatus: h.newResponseStatus,
+            createdAt: h.createdAt,
+          })),
+        };
+      })
+      .filter((x): x is NonNullable<typeof x> => x !== null),
+    followUpActions: followUpRows.map((f) => ({
+      ...f,
+      ownerName: userNameById.get(f.ownerUserId) ?? null,
+    })),
+    warmListItems: warmRows.map((w) => ({
+      ...w,
+      ownerName: w.sharedWithBothFounders
+        ? "Tim & Ben"
+        : w.ownerUserId
+          ? userNameById.get(w.ownerUserId) ?? "Unassigned"
+          : "Unassigned",
+    })),
+    messages: messageRows.map((m) => ({
+      ...m,
+      senderName: userNameById.get(m.senderUserId) ?? null,
+    })),
+  });
+
+  // Build single chronological unified timeline without double-counting executed messages
+  const coveredActivityIds = new Set(activityRows.map((a) => a.id));
+  const unifiedTimeline: UnifiedTimelineEntry[] = [];
+
+  for (const act of activityRows) {
+    const meaningClass = classifyOutreachActivityMeaning(act, now);
+    const section: UnifiedTimelineEntry["section"] = act.goldAccountId
+      ? "gold"
+      : act.breakfastEventId
+        ? "breakfast"
+        : act.warmListItemId
+          ? "warm"
+          : act.sourceSystem.startsWith("folk")
+            ? "folk"
+            : "tracker";
+    const category: UnifiedTimelineEntry["category"] =
+      meaningClass === "admin_update" || meaningClass === "draft_unsent"
+        ? "admin"
+        : "communication";
+    const sourceLabel =
+      act.sourceSystem === "folk_gmail"
+        ? "Folk Gmail sync"
+        : act.sourceSystem === "folk_logged"
+          ? "Folk CRM"
+          : act.sourceSystem === "agent"
+            ? "Agent"
+            : "Tracker manual log";
+    const evidenceHref = act.goldAccountId
+      ? `/gold-lists/${act.goldAccountId}`
+      : act.breakfastEventId
+        ? `/breakfasts/${act.breakfastEventId}`
+        : null;
+
+    unifiedTimeline.push({
+      id: `act:${act.id}`,
+      occurredAt: act.occurredAt.toISOString(),
+      category,
+      meaningClass,
+      section,
+      channel: act.channel,
+      direction: act.direction,
+      founderUserId: act.ownerUserId ?? null,
+      founderName: act.ownerUserId
+        ? userNameById.get(act.ownerUserId) ?? null
+        : null,
+      sourceLabel,
+      title:
+        act.subject?.trim() ||
+        `${act.channel} (${act.direction})`,
+      summary: act.visibilityRestricted
+        ? "Logged in Folk CRM (content hidden by privacy settings)"
+        : act.activitySubtype === "meeting_attendance_unknown"
+          ? "Past calendar entry — attendance unverified"
+          : act.activitySubtype === "meeting_scheduled"
+            ? "Scheduled upcoming meeting"
+            : null,
+      bodyPreview: act.visibilityRestricted
+        ? "[Visibility restricted by Folk privacy settings]"
+        : act.bodyPreview ?? null,
+      visibilityRestricted: act.visibilityRestricted,
+      isUncertain:
+        act.visibilityRestricted ||
+        act.activitySubtype === "meeting_attendance_unknown" ||
+        act.activitySubtype === "uncertain",
+      evidenceHref,
+    });
+  }
+
+  for (const inv of invitationRows) {
+    const ev = eventById.get(inv.eventId);
+    if (!ev) continue;
+    if (inv.invitedAt) {
+      unifiedTimeline.push({
+        id: `inv-sent:${inv.id}`,
+        occurredAt: inv.invitedAt.toISOString(),
+        category: "breakfast",
+        meaningClass: inv.emailBounced
+          ? "outbound_attempted"
+          : "breakfast_invite",
+        section: "breakfast",
+        channel: inv.inviteChannel ?? "email",
+        direction: "outbound",
+        founderUserId: null,
+        founderName: null,
+        sourceLabel: "CMO Breakfasts",
+        title: `Breakfast invite (${inv.inviteChannel ?? "email"}): ${ev.title}`,
+        summary: inv.emailBounced
+          ? "Email invite bounced"
+          : `Status: ${inv.responseStatus}`,
+        bodyPreview: null,
+        visibilityRestricted: false,
+        isUncertain: inv.emailBounced,
+        evidenceHref: `/breakfasts/${ev.id}`,
+      });
+    }
+    for (const h of historyByInvitation.get(inv.id) ?? []) {
+      const statusChanged =
+        h.previousResponseStatus !== h.newResponseStatus ||
+        h.previousAttendanceOutcome !== h.newAttendanceOutcome ||
+        h.previousWaitlistStatus !== h.newWaitlistStatus;
+      const isAcceptance = h.newResponseStatus === "accepted";
+      const isAttended = h.newAttendanceOutcome === "attended";
+      unifiedTimeline.push({
+        id: `inv-hist:${h.id}`,
+        occurredAt: h.createdAt.toISOString(),
+        category: statusChanged ? "breakfast" : "admin",
+        meaningClass: isAttended
+          ? "breakfast_attended"
+          : isAcceptance
+            ? "breakfast_accepted"
+            : "admin_update",
+        section: "breakfast",
+        channel: "other",
+        direction: isAcceptance || isAttended ? "inbound" : "system",
+        founderUserId: h.changedByUserId ?? null,
+        founderName: h.changedByUserId
+          ? userNameById.get(h.changedByUserId) ?? null
+          : null,
+        sourceLabel: "CMO Breakfasts",
+        title: `${ev.title} — ${formatInvitationHistoryLine(h)}`,
+        summary: statusChanged ? null : "Administrative note/status edit",
+        bodyPreview: h.note ?? null,
+        visibilityRestricted: false,
+        isUncertain: false,
+        evidenceHref: `/breakfasts/${ev.id}`,
+      });
+    }
+  }
+
+  for (const w of warmRows) {
+    if (!w.lastContactedAt) continue;
+    const hasMatchingWarmAct = activityRows.some(
+      (a) =>
+        a.warmListItemId === w.id &&
+        Math.abs(a.occurredAt.getTime() - w.lastContactedAt!.getTime()) <
+          5 * 60_000,
+    );
+    if (hasMatchingWarmAct) continue;
+    unifiedTimeline.push({
+      id: `warm:${w.id}`,
+      occurredAt: w.lastContactedAt.toISOString(),
+      category: "warm",
+      meaningClass: "outbound_sent",
+      section: "warm",
+      channel: "other",
+      direction: "outbound",
+      founderUserId: w.ownerUserId ?? null,
+      founderName: w.sharedWithBothFounders
+        ? "Tim & Ben"
+        : w.ownerUserId
+          ? userNameById.get(w.ownerUserId) ?? null
+          : null,
+      sourceLabel: "Warm List",
+      title: `Warm touchpoint (${w.relationshipType} · ${w.temperature})`,
+      summary: w.lastTouchpointSummary ?? "Warm List touchpoint logged",
+      bodyPreview: w.notes ?? null,
+      visibilityRestricted: false,
+      isUncertain: false,
+      evidenceHref: "/warm-list",
+    });
+  }
+
+  for (const m of messageRows) {
+    if (m.linkedActivityId && coveredActivityIds.has(m.linkedActivityId)) {
+      continue;
+    }
+    const isSent = m.status === "sent";
+    unifiedTimeline.push({
+      id: `msg:${m.id}`,
+      occurredAt: (m.executedAt ?? m.createdAt).toISOString(),
+      category: isSent ? "communication" : "draft",
+      meaningClass: isSent ? "outbound_sent" : "draft_unsent",
+      section: m.goldAccountId
+        ? "gold"
+        : m.breakfastEventId
+          ? "breakfast"
+          : "tracker",
+      channel: m.channel,
+      direction: isSent ? "outbound" : "note",
+      founderUserId: m.senderUserId,
+      founderName: userNameById.get(m.senderUserId) ?? null,
+      sourceLabel: isSent ? "Approved message (sent)" : `Message (${m.status})`,
+      title: m.subject?.trim() || `${m.channel} message (${m.status})`,
+      summary: isSent
+        ? "Executed via Message Approvals"
+        : `Draft/approval status: ${m.status} (not sent)`,
+      bodyPreview: m.body.slice(0, 400),
+      visibilityRestricted: false,
+      isUncertain: m.status === "outcome_unknown",
+      evidenceHref: "/approvals",
+    });
+  }
+
+  for (const fu of followUpRows) {
+    if (fu.status !== "completed" && fu.status !== "needs_review") continue;
+    unifiedTimeline.push({
+      id: `fu:${fu.id}`,
+      occurredAt: (fu.completedAt ?? fu.updatedAt).toISOString(),
+      category: "admin",
+      meaningClass: "admin_update",
+      section: fu.goldAccountId
+        ? "gold"
+        : fu.breakfastEventId
+          ? "breakfast"
+          : "tracker",
+      channel: "other",
+      direction: "system",
+      founderUserId: fu.ownerUserId,
+      founderName: userNameById.get(fu.ownerUserId) ?? null,
+      sourceLabel: "Follow-up Action",
+      title: `Action (${fu.status}): ${fu.title}`,
+      summary: fu.notes ?? null,
+      bodyPreview: null,
+      visibilityRestricted: false,
+      isUncertain: false,
+      evidenceHref: "/actions",
+    });
+  }
+
+  unifiedTimeline.sort(
+    (a, b) => Date.parse(b.occurredAt) - Date.parse(a.occurredAt),
+  );
+
   return {
     person: {
       id: person.id,
       folkPersonId: person.folkPersonId,
+      folkCompanyLinkId: person.folkCompanyLinkId ?? null,
+      folkProfileUrl: `https://app.folk.app/apps/contacts/people/${encodeURIComponent(person.folkPersonId)}`,
       fullName: person.fullName,
       email: person.email,
       jobTitle: person.jobTitle,
@@ -782,9 +1172,23 @@ export async function loadContactFullHistory(
       companyName: company?.name ?? null,
       contactSuppressed: effectiveSuppressed,
       suppressionReason: person.suppressionReason ?? null,
+      bouncedEmailAddress: person.bouncedEmailAddress ?? null,
+      emailBouncedAt: person.emailBouncedAt
+        ? person.emailBouncedAt.toISOString()
+        : null,
+      lastInteractionsSyncAt: person.lastInteractionsSyncAt
+        ? person.lastInteractionsSyncAt.toISOString()
+        : null,
+      lastInteractionsSyncNote: person.lastInteractionsSyncNote ?? null,
+      lastSyncedAt: person.lastSyncedAt ? person.lastSyncedAt.toISOString() : null,
+      strongestConnectionName: person.strongestConnectionUserId
+        ? userNameById.get(person.strongestConnectionUserId) ?? null
+        : null,
+      openConflictCount: openProposals.length,
       goldAccountId: goldLink?.goldAccountId ?? null,
       goldCompanyName: goldLink?.companyName ?? null,
     },
+    founders: founders.map((f) => ({ id: f.id, name: f.name ?? f.email })),
     summary: {
       totalBreakfasts: invitations.length,
       invitedCount: invitations.filter((i) => i.responseStatus !== "provisional")
@@ -802,6 +1206,11 @@ export async function loadContactFullHistory(
       activeQueueCount: activeQueues.length,
       openFollowUpCount,
     },
+    meaningfulSummary,
+    warnings: warningResult.warnings,
+    dismissedWarningCount: warningResult.dismissedCount,
+    companyContext,
+    unifiedTimeline,
     goldMemberships,
     followUpActions,
     activeQueues,
@@ -811,7 +1220,9 @@ export async function loadContactFullHistory(
       channel: a.channel,
       direction: a.direction,
       subject: a.subject ?? null,
-      bodyPreview: a.bodyPreview ?? null,
+      bodyPreview: a.visibilityRestricted
+        ? "[Visibility restricted by Folk privacy settings]"
+        : a.bodyPreview ?? null,
       sourceSystem: a.sourceSystem,
       occurredAt: a.occurredAt.toISOString(),
       breakfastEventId: a.breakfastEventId ?? null,
