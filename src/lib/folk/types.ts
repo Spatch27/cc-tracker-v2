@@ -94,15 +94,30 @@ export const folkNoteSchema = z
   })
   .passthrough();
 
+export const folkInteractionContentSchema = z.union([
+  z.string(),
+  z
+    .object({
+      subject: z.string().nullable().optional(),
+      snippet: z.string().nullable().optional(),
+      text: z.string().nullable().optional(),
+      body: z.string().nullable().optional(),
+      description: z.string().nullable().optional(),
+    })
+    .passthrough(),
+]);
+
 export const folkInteractionSchema = z
   .object({
     id: z.string(),
     entity: folkEntityRefSchema.nullable().optional(),
     entities: z.array(folkEntityRefSchema).optional(),
+    dateTime: z.string().nullable().optional(),
     datetime: z.string().nullable().optional(),
     createdAt: z.string().nullable().optional(),
     title: z.string().nullable().optional(),
-    content: z.string().nullable().optional(),
+    content: folkInteractionContentSchema.nullable().optional(),
+    type: z.string().nullable().optional(),
     activityType: z.string().nullable().optional(),
     importedType: z.string().nullable().optional(),
     user: folkUserSchema.nullable().optional(),

@@ -222,19 +222,92 @@ export function selectLatestBuyingSignal<
   })[0];
 }
 
+/**
+ * Extracts normalized subject, body text, and raw object metadata (if Folk returns
+ * structured email content such as `{ subject, snippet }`) from a Folk interaction.
+ */
+export function extractFolkInteractionParts(interaction: FolkInteraction): {
+  subject: string | null;
+  bodyText: string | null;
+  contentRecord: Record<string, unknown> | null;
+} {
+  const titleText =
+    typeof interaction.title === "string" && interaction.title.trim().length > 0
+      ? interaction.title.trim()
+      : null;
+
+  if (typeof interaction.content === "string") {
+    const trimmed = interaction.content.trim();
+    return {
+      subject: titleText,
+      bodyText: trimmed.length > 0 ? trimmed : null,
+      contentRecord: null,
+    };
+  }
+
+  if (interaction.content && typeof interaction.content === "object") {
+    const rec = interaction.content as Record<string, unknown>;
+    const pickNonEmpty = (val: unknown): string | null =>
+      typeof val === "string" && val.trim().length > 0 ? val.trim() : null;
+
+    const contentSubject = pickNonEmpty(rec.subject);
+    const contentBody =
+      pickNonEmpty(rec.snippet) ??
+      pickNonEmpty(rec.text) ??
+      pickNonEmpty(rec.body) ??
+      pickNonEmpty(rec.description);
+
+    return {
+      subject: titleText ?? contentSubject ?? null,
+      bodyText: contentBody ?? contentSubject ?? null,
+      contentRecord: rec,
+    };
+  }
+
+  return {
+    subject: titleText,
+    bodyText: null,
+    contentRecord: null,
+  };
+}
+
 export function inferFolkInteractionChannel(
   interaction: FolkInteraction,
 ): ActivityChannel {
-  const raw = (
-    interaction.importedType ??
-    interaction.activityType ??
-    ""
-  ).toLowerCase();
+  const raw = [
+    interaction.importedType,
+    interaction.activityType,
+    interaction.type,
+  ]
+    .filter((v): v is string => typeof v === "string" && v.trim().length > 0)
+    .join(" ")
+    .toLowerCase();
+
   if (raw.includes("email") || raw.includes("gmail")) return "email";
   if (raw.includes("linkedin")) return "linkedin";
-  if (raw.includes("postcard") || raw.includes("mail")) return "postcard";
+  if (raw.includes("postcard") || raw.includes("direct mail")) return "postcard";
   if (raw.includes("call") || raw.includes("phone")) return "call";
   if (raw.includes("meeting") || raw.includes("calendar")) return "meeting";
+
+  const parts = extractFolkInteractionParts(interaction);
+  const textHints = [parts.subject, parts.bodyText]
+    .filter(Boolean)
+    .join(" ")
+    .toLowerCase();
+
+  if (textHints.includes("postcard")) return "postcard";
+  if (textHints.includes("linkedin")) return "linkedin";
+  if (/\b(phone call|called|call with|voicemail)\b/.test(textHints)) {
+    return "call";
+  }
+  if (/\b(meeting|met with|breakfast|coffee|intro call|zoom|teams)\b/.test(textHints)) {
+    return "meeting";
+  }
+
+  if (raw.includes("message") || raw.includes("dm") || raw.includes("sms")) {
+    return "email";
+  }
+
   return "other";
 }
 
@@ -243,10 +316,16 @@ export function inferFolkInteractionDirection(
   founderEmails: readonly string[] = [],
 ): ActivityDirection {
   const extra = interaction as Record<string, unknown>;
-  const explicitDir =
+  const parts = extractFolkInteractionParts(interaction);
+  const contentRecord = parts.contentRecord;
+
+  const rawDir =
     typeof extra.direction === "string"
-      ? extra.direction.toLowerCase()
-      : "";
+      ? extra.direction
+      : typeof contentRecord?.direction === "string"
+        ? contentRecord.direction
+        : "";
+  const explicitDir = rawDir.toLowerCase();
   if (explicitDir.includes("out") || explicitDir.includes("sent")) {
     return "outbound";
   }
@@ -278,11 +357,16 @@ export function inferFolkInteractionDirection(
     extractEmail(extra.from) ??
     extractEmail(extra.sender) ??
     extractEmail(extra.fromEmail) ??
-    extractEmail(extra.senderEmail);
+    extractEmail(extra.senderEmail) ??
+    extractEmail(contentRecord?.from) ??
+    extractEmail(contentRecord?.sender) ??
+    extractEmail(contentRecord?.fromEmail) ??
+    extractEmail(contentRecord?.senderEmail);
 
   const channel = inferFolkInteractionChannel(interaction);
   const isEmail =
     (interaction.importedType ?? "").toLowerCase() === "email" ||
+    (interaction.type ?? "").toLowerCase() === "email" ||
     channel === "email";
 
   if (fromEmail) {
@@ -294,17 +378,44 @@ export function inferFolkInteractionDirection(
     }
   }
 
-  const userEmail = interaction.user?.email?.trim().toLowerCase() ?? null;
-  if (isEmail && userEmail && normalizedFounderEmails.has(userEmail)) {
+  if (channel === "postcard") {
     return "outbound";
   }
 
-  const rawType = `${interaction.importedType ?? ""} ${interaction.activityType ?? ""}`.toLowerCase();
+  const userEmail = interaction.user?.email?.trim().toLowerCase() ?? null;
+  if (
+    userEmail &&
+    normalizedFounderEmails.has(userEmail) &&
+    (isEmail ||
+      channel === "linkedin" ||
+      channel === "call" ||
+      channel === "meeting")
+  ) {
+    return "outbound";
+  }
+
+  const rawType = [
+    interaction.importedType,
+    interaction.activityType,
+    interaction.type,
+  ]
+    .filter(Boolean)
+    .join(" ")
+    .toLowerCase();
   if (rawType.includes("outbound") || rawType.includes("sent")) {
     return "outbound";
   }
   if (rawType.includes("inbound") || rawType.includes("received")) {
     return "inbound";
+  }
+
+  if (rawType.includes("message") && parts.subject) {
+    if (/\b(sent|emailed|messaged|outreach)\b/i.test(parts.subject)) {
+      return "outbound";
+    }
+    if (/\b(replied|received|inbound)\b/i.test(parts.subject)) {
+      return "inbound";
+    }
   }
 
   return "note";
@@ -320,20 +431,24 @@ export function normalizeFolkInteraction(
     direction?: ActivityDirection;
   },
 ) {
-  const occurredAtRaw = interaction.datetime ?? interaction.createdAt;
+  const occurredAtRaw =
+    interaction.dateTime ?? interaction.datetime ?? interaction.createdAt;
   const parsedDate = occurredAtRaw ? new Date(occurredAtRaw) : new Date();
   const occurredAt = Number.isNaN(parsedDate.getTime()) ? new Date() : parsedDate;
 
-  const isEmail = (interaction.importedType ?? "").toLowerCase() === "email";
+  const isEmail =
+    (interaction.importedType ?? "").toLowerCase() === "email" ||
+    (interaction.type ?? "").toLowerCase() === "email";
   const channel = inferFolkInteractionChannel(interaction);
   const direction =
     ctx.direction ??
     inferFolkInteractionDirection(interaction, ctx.founderEmails ?? []);
   const visibilityRestricted = Boolean(interaction.privacyRestricted);
 
+  const parts = extractFolkInteractionParts(interaction);
   const previewSource = visibilityRestricted
     ? "[Visibility restricted by Folk privacy settings]"
-    : interaction.content ?? null;
+    : parts.bodyText;
   const bodyPreview = previewSource ? previewSource.slice(0, 400) : null;
 
   return {
@@ -347,7 +462,7 @@ export function normalizeFolkInteraction(
     conversationKey:
       interaction.threadId ?? interaction.conversationId ?? null,
     replyToActivityId: null,
-    subject: interaction.title ?? null,
+    subject: parts.subject,
     bodyPreview,
     sourceSystem: (isEmail ? "folk_gmail" : "folk_logged") as
       | "folk_gmail"

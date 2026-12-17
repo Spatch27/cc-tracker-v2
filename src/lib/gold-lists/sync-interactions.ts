@@ -58,6 +58,7 @@ export interface SyncSingleAccountResult {
   contactsSynced: number;
   recordsRead: number;
   insertedCount: number;
+  updatedCount: number;
   restrictedCount: number;
   actionsFlaggedForReview: number;
   recordsChecked?: number;
@@ -294,6 +295,7 @@ export async function syncGoldAccountInteractions(
       contactsSynced: 0,
       recordsRead: 0,
       insertedCount: 0,
+      updatedCount: 0,
       restrictedCount: 0,
       actionsFlaggedForReview: 0,
       ...(params.refreshRecords
@@ -330,6 +332,7 @@ export async function syncGoldAccountInteractions(
 
   let recordsRead = 0;
   let insertedCount = 0;
+  let updatedCount = 0;
   let restrictedCount = 0;
   let actionsFlaggedForReview = 0;
   const newInboundActivities: Array<{
@@ -393,6 +396,22 @@ export async function syncGoldAccountInteractions(
             if (inserted[0].direction === "inbound") {
               newInboundActivities.push(inserted[0]);
             }
+          } else {
+            await db
+              .update(schema.outreachActivities)
+              .set({
+                channel: normalized.channel,
+                direction: normalized.direction,
+                occurredAt: normalized.occurredAt,
+                subject: normalized.subject,
+                bodyPreview: normalized.bodyPreview,
+                sourceSystem: normalized.sourceSystem,
+                conversationKey: normalized.conversationKey,
+                visibilityRestricted: normalized.visibilityRestricted,
+                syncedAt: normalized.syncedAt,
+              })
+              .where(eq(schema.outreachActivities.folkInteractionId, item.id));
+            updatedCount += 1;
           }
         }
 
@@ -469,7 +488,7 @@ export async function syncGoldAccountInteractions(
   const syncNote =
     errors.length > 0
       ? `${recordPrefix}Partial sync across ${people.length} contact(s): ${errors.join("; ")}`
-      : `${recordPrefix}Synced ${people.length} mapped contact(s) (${recordsRead} interaction(s) read, ${insertedCount} new, ${restrictedCount} privacy-restricted${actionsFlaggedForReview > 0 ? `, ${actionsFlaggedForReview} action(s) flagged for review` : ""}).`;
+      : `${recordPrefix}Synced ${people.length} mapped contact(s) (${recordsRead} interaction(s) read, ${insertedCount} new${updatedCount > 0 ? `, ${updatedCount} refreshed` : ""}, ${restrictedCount} privacy-restricted${actionsFlaggedForReview > 0 ? `, ${actionsFlaggedForReview} action(s) flagged for review` : ""}).`;
 
   if (params.recordPerAccountSyncRun !== false) {
     await db.insert(schema.syncRuns).values({
@@ -511,6 +530,7 @@ export async function syncGoldAccountInteractions(
       newValue: {
         recordsRead,
         insertedCount,
+        updatedCount,
         restrictedCount,
         actionsFlaggedForReview,
         ...(params.refreshRecords
@@ -536,6 +556,7 @@ export async function syncGoldAccountInteractions(
     contactsSynced: people.length,
     recordsRead,
     insertedCount,
+    updatedCount,
     restrictedCount,
     actionsFlaggedForReview,
     ...(params.refreshRecords
@@ -609,6 +630,7 @@ export async function syncAllActiveGoldAccountInteractions(
   let contactsSynced = 0;
   let recordsRead = 0;
   let insertedCount = 0;
+  let updatedCount = 0;
   let restrictedCount = 0;
   let actionsFlaggedForReview = 0;
   const errors: string[] = [];
@@ -640,6 +662,7 @@ export async function syncAllActiveGoldAccountInteractions(
           contactsSynced += res.contactsSynced;
           recordsRead += res.recordsRead;
           insertedCount += res.insertedCount;
+          updatedCount += res.updatedCount;
           restrictedCount += res.restrictedCount;
           actionsFlaggedForReview += res.actionsFlaggedForReview;
           if (res.errors.length > 0) {
@@ -689,6 +712,7 @@ export async function syncAllActiveGoldAccountInteractions(
       contactsSynced,
       recordsRead,
       insertedCount,
+      updatedCount,
       restrictedCount,
       actionsFlaggedForReview,
       errorCount: errors.length,
@@ -704,6 +728,7 @@ export async function syncAllActiveGoldAccountInteractions(
     contactsSynced,
     recordsRead,
     insertedCount,
+    updatedCount,
     restrictedCount,
     actionsFlaggedForReview,
     errorCount: errors.length,

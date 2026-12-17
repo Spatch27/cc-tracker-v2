@@ -51,6 +51,7 @@ describe("Bulk Gold-list Folk interaction sync", () => {
     ];
     const seenFolkInteractionIds = new Set<string>(["int_dup"]);
     const insertedActivities: Array<{ id: string; folkInteractionId: string }> = [];
+    const updatedActivities: Array<Record<string, unknown>> = [];
     const syncRunsInserted: unknown[] = [];
 
     const db = {
@@ -107,9 +108,14 @@ describe("Bulk Gold-list Folk interaction sync", () => {
           return Promise.resolve([]);
         },
       }),
-      update: () => ({
-        set: () => ({
-          where: async () => [],
+      update: (table: unknown) => ({
+        set: (patch: Record<string, unknown>) => ({
+          where: async () => {
+            if (table === schema.outreachActivities) {
+              updatedActivities.push(patch);
+            }
+            return [];
+          },
         }),
       }),
     } as unknown as AppDatabase;
@@ -125,17 +131,21 @@ describe("Bulk Gold-list Folk interaction sync", () => {
         items: [
           {
             id: "int_dup",
-            datetime: "2026-12-10T10:00:00Z",
-            importedType: "email",
+            dateTime: "2026-12-07T12:00:00Z",
+            type: "message",
             user: { id: "fu_tim", email: "tim@committedcitizens.co.uk" },
-            title: "Already synced",
+            title: "Postcard sent",
+            content: "Q4 postcard",
           },
           {
             id: "int_new_out",
-            datetime: "2026-12-12T11:00:00Z",
+            dateTime: "2026-12-12T11:00:00Z",
             importedType: "email",
             user: { id: "fu_tim", email: "tim@committedcitizens.co.uk" },
-            title: "Breakfast follow-up",
+            content: {
+              subject: "Breakfast follow-up",
+              snippet: "Checking in on Feb breakfast",
+            },
           },
         ],
         pagination: {},
@@ -158,8 +168,19 @@ describe("Bulk Gold-list Folk interaction sync", () => {
     expect(result.remainingCount).toBe(1);
     // Folk workspace users fetched ONCE total across the whole batch.
     expect(folkClient.listUsers).toHaveBeenCalledTimes(1);
-    // int_dup skipped, int_new_out inserted.
+    // int_new_out inserted once on first encounter; int_dup + subsequent encounters refreshed (1 + 5 = 6 read).
     expect(result.insertedCount).toBe(1);
+    expect(result.updatedCount).toBe(5);
+    expect(updatedActivities).toHaveLength(5);
+    expect(updatedActivities[0]).toMatchObject({
+      channel: "postcard",
+      direction: "outbound",
+      subject: "Postcard sent",
+      bodyPreview: "Q4 postcard",
+    });
+    expect((updatedActivities[0]?.occurredAt as Date).toISOString()).toBe(
+      "2026-12-07T12:00:00.000Z",
+    );
     expect(syncRunsInserted).toHaveLength(1);
   });
 });

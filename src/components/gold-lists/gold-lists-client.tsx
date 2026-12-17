@@ -190,6 +190,7 @@ export function GoldListsClient({
     let totalProcessed = 0;
     let totalRead = 0;
     let totalInserted = 0;
+    let totalUpdated = 0;
     let totalFlagged = 0;
     let totalErrors = 0;
     let totalOverall: number | null = null;
@@ -219,6 +220,7 @@ export function GoldListsClient({
         totalProcessed += processed;
         totalRead += Number(data.recordsRead ?? 0);
         totalInserted += Number(data.insertedCount ?? 0);
+        totalUpdated += Number(data.updatedCount ?? 0);
         totalFlagged += Number(data.actionsFlaggedForReview ?? 0);
         totalErrors += Number(data.errorCount ?? 0);
 
@@ -238,6 +240,8 @@ export function GoldListsClient({
           });
           setSyncNotice(
             `Synced ${totalProcessed} active Gold account(s): ${totalInserted} new interaction(s)${
+              totalUpdated > 0 ? `, ${totalUpdated} refreshed` : ""
+            }${
               totalFlagged > 0
                 ? `, ${totalFlagged} follow-up action(s) flagged for reply review`
                 : ""

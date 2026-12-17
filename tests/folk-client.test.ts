@@ -157,4 +157,51 @@ describe("FolkRestClient", () => {
     expect(requestedUrls[0]).toContain("combinator=or");
     expect(requestedUrls[1]).toContain("filter%5BfullName%5D%5Bcontains%5D=Taylor+Morgan");
   });
+
+  it("parses Folk interactions with dateTime, type='message', and object email content", async () => {
+    const fetchMock = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          data: {
+            items: [
+              {
+                id: "int_pc_1",
+                type: "message",
+                dateTime: "2026-12-07T12:00:00Z",
+                title: "Postcard sent",
+                content: "Sent Christmas postcard to CMO",
+              },
+              {
+                id: "int_email_obj",
+                type: "email",
+                importedType: "email",
+                dateTime: "2026-12-10T09:30:00Z",
+                content: {
+                  subject: "CMO Breakfast Invite",
+                  snippet: "Hi Patricia, would love to invite you...",
+                },
+              },
+            ],
+            pagination: {},
+          },
+        }),
+        { status: 200 },
+      ),
+    );
+
+    const client = new FolkRestClient({
+      apiKey: "test-secret",
+      fetchFn: fetchMock as unknown as typeof fetch,
+      baseDelayMs: 1,
+    });
+
+    const res = await client.listInteractions({ entityId: "per_123" });
+    expect(res.items).toHaveLength(2);
+    expect(res.items[0]?.dateTime).toBe("2026-12-07T12:00:00Z");
+    expect(res.items[0]?.type).toBe("message");
+    expect(res.items[1]?.content).toEqual({
+      subject: "CMO Breakfast Invite",
+      snippet: "Hi Patricia, would love to invite you...",
+    });
+  });
 });

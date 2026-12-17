@@ -749,4 +749,74 @@ describe("Gold-list formatting, next moves & momentum cues", () => {
     expect(strongDated).toBeGreaterThan(undatedWeak);
     expect(correctionZero).toBe(0);
   });
+
+  it("normalizes Folk manual postcards, message interactions, dateTime, and object email content", () => {
+    const founderEmails = ["tim@committedcitizens.co.uk"];
+
+    // 1. Folk manual postcard interaction logged with type: "message" and capital dateTime
+    const postcard = normalizeFolkInteraction(
+      {
+        id: "int_postcard_1",
+        type: "message",
+        dateTime: "2026-12-07T12:00:00Z",
+        title: "Postcard sent",
+        content: "Mailed Q4 CMO postcard",
+        user: { id: "fu_tim", email: "tim@committedcitizens.co.uk" },
+      },
+      {
+        goldAccountId: "gold_1",
+        folkPersonLinkId: "per_1",
+        founderEmails,
+      },
+    );
+    expect(postcard.channel).toBe("postcard");
+    expect(postcard.direction).toBe("outbound");
+    expect(postcard.occurredAt.toISOString()).toBe("2026-12-07T12:00:00.000Z");
+    expect(isRealOutreachActivity(postcard)).toBe(true);
+
+    // 2. Folk manual logged message without explicit postcard/call/meeting keywords
+    const manualMessage = normalizeFolkInteraction(
+      {
+        id: "int_msg_1",
+        type: "message",
+        dateTime: "2026-12-08T15:30:00Z",
+        title: "Follow-up sent",
+        user: { id: "fu_tim", email: "tim@committedcitizens.co.uk" },
+      },
+      {
+        goldAccountId: "gold_1",
+        folkPersonLinkId: "per_1",
+        founderEmails,
+      },
+    );
+    expect(manualMessage.channel).toBe("email");
+    expect(manualMessage.direction).toBe("outbound");
+    expect(isRealOutreachActivity(manualMessage)).toBe(true);
+
+    // 3. Folk synced email with content object { subject, snippet } and dateTime
+    const emailObj = normalizeFolkInteraction(
+      {
+        id: "int_email_obj_1",
+        type: "email",
+        importedType: "email",
+        dateTime: "2026-12-09T09:15:00Z",
+        content: {
+          subject: "Breakfast invite",
+          snippet: "Hi Patricia, hope you are well...",
+        },
+        user: { id: "fu_tim", email: "tim@committedcitizens.co.uk" },
+      },
+      {
+        goldAccountId: "gold_1",
+        folkPersonLinkId: "per_1",
+        founderEmails,
+      },
+    );
+    expect(emailObj.channel).toBe("email");
+    expect(emailObj.sourceSystem).toBe("folk_gmail");
+    expect(emailObj.subject).toBe("Breakfast invite");
+    expect(emailObj.bodyPreview).toBe("Hi Patricia, hope you are well...");
+    expect(emailObj.occurredAt.toISOString()).toBe("2026-12-09T09:15:00.000Z");
+    expect(isRealOutreachActivity(emailObj)).toBe(true);
+  });
 });
