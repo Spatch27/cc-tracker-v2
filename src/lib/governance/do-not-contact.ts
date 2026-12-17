@@ -176,18 +176,19 @@ export async function findBouncedEmailBlock(
       .limit(1);
 
     const bouncedOnPerson = person?.bouncedEmailAddress?.trim().toLowerCase() ?? "";
-    if (
-      bouncedOnPerson &&
-      (!normalizedAddress || bouncedOnPerson === normalizedAddress)
-    ) {
-      return {
-        id: person.id,
-        fullName: person.fullName,
-        bouncedEmail: bouncedOnPerson,
-      };
-    }
-
-    if (person) {
+    if (bouncedOnPerson) {
+      if (!normalizedAddress || bouncedOnPerson === normalizedAddress) {
+        return {
+          id: person.id,
+          fullName: person.fullName,
+          bouncedEmail: bouncedOnPerson,
+        };
+      }
+      // A known bounced address is recorded on the person (e.g. old@example.org) and
+      // the caller is targeting a replacement email (e.g. new@example.org): never let
+      // a historical breakfast bounce flag on the person block the replacement address
+      // unless matchedByAddress below finds that replacement address itself bounced.
+    } else if (person) {
       const personEmail = person.email?.trim().toLowerCase() ?? "";
       const emailMatchesPerson =
         !normalizedAddress || (personEmail && personEmail === normalizedAddress);
@@ -229,7 +230,11 @@ export async function findBouncedEmailBlock(
       )
       .limit(1);
 
-    if (matchedByAddress?.bouncedEmailAddress) {
+    if (
+      matchedByAddress?.bouncedEmailAddress &&
+      matchedByAddress.bouncedEmailAddress.trim().toLowerCase() ===
+        normalizedAddress
+    ) {
       return {
         id: matchedByAddress.id,
         fullName: matchedByAddress.fullName,

@@ -612,4 +612,47 @@ describe("Phase 2B Stage 1 — Person-level sync, multi-contact dedup & job move
     expect(loopRes.errors[0]).toContain("repeated cursor");
     expect(state.folkPeopleLink.find((p) => p.id === "link_loop")?.lastInteractionsSyncAt).toBeNull();
   });
+
+  it("records historical bounce against old@example.org without marking replacement new@example.org as bounced", async () => {
+    const { db, state } = createFakePersonSyncDb({
+      folkPeopleLink: [
+        {
+          id: "link_replaced",
+          folkPersonId: "per_replaced",
+          folkCompanyLinkId: null,
+          fullName: "Replaced Exec",
+          email: "new@example.org",
+          bouncedEmailAddress: null,
+          emailBouncedAt: null,
+          lastInteractionsSyncAt: null,
+          lastInteractionsSyncNote: null,
+        },
+      ],
+    });
+
+    const historicalBounce: FolkInteraction = {
+      id: "int_old_bounce",
+      type: "email",
+      dateTime: "2026-12-11T10:00:00Z",
+      from: "mailer-daemon@googlemail.com",
+      content: {
+        subject: "Delivery Status Notification (Failure)",
+        snippet: "Address not found when sending to old@example.org",
+      },
+    } as FolkInteraction;
+
+    const folkClient = makeMockFolkClient({
+      interactionsByPersonId: {
+        per_replaced: [{ items: [historicalBounce], nextCursor: null }],
+      },
+    });
+
+    const res = await syncSinglePersonInteractions(db, folkClient, {
+      folkPersonLinkId: "link_replaced",
+      actorType: "system",
+    });
+    expect(res.ok).toBe(true);
+    expect(state.folkPeopleLink[0]?.bouncedEmailAddress).toBe("old@example.org");
+    expect(state.folkPeopleLink[0]?.email).toBe("new@example.org");
+  });
 });

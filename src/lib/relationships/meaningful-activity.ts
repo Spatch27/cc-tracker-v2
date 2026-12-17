@@ -1,4 +1,7 @@
-import { isRealOutreachActivity } from "@/lib/gold-lists/rules";
+import {
+  classifyMeetingActivitySubtype,
+  isRealOutreachActivity,
+} from "@/lib/gold-lists/rules";
 
 export type ActivityMeaningClass =
   | "outbound_sent"
@@ -6,7 +9,12 @@ export type ActivityMeaningClass =
   | "inbound_substantive"
   | "inbound_auto_reply"
   | "inbound_bounce"
-  | "meeting"
+  | "meeting_held"
+  | "meeting_scheduled"
+  | "meeting_invitation"
+  | "meeting_accepted"
+  | "meeting_cancelled"
+  | "meeting_attendance_unknown"
   | "breakfast_invite"
   | "breakfast_accepted"
   | "breakfast_attended"
@@ -33,6 +41,12 @@ export interface OutreachActivityLike {
   occurredAt: Date;
 }
 
+export interface BreakfastInvitationHistoryLike {
+  previousResponseStatus?: string | null;
+  newResponseStatus?: string | null;
+  createdAt: Date;
+}
+
 export interface BreakfastInvitationSummaryLike {
   id: string;
   eventId: string;
@@ -44,6 +58,8 @@ export interface BreakfastInvitationSummaryLike {
   emailBounced?: boolean;
   invitedAt?: Date | null;
   lastChasedAt?: Date | null;
+  acceptedAt?: Date | null;
+  history?: readonly BreakfastInvitationHistoryLike[];
   updatedAt: Date;
 }
 
@@ -87,7 +103,7 @@ export interface MessageDraftSummaryLike {
 
 export interface MeaningfulEventRef {
   kind: ActivityMeaningClass;
-  occurredAt: string;
+  occurredAt: string | null;
   channel: string;
   ownerUserId: string | null;
   ownerName: string | null;
@@ -102,6 +118,7 @@ export interface ContactMeaningfulSummary {
   lastSubstantiveInbound: MeaningfulEventRef | null;
   lastMeaningfulInteraction: MeaningfulEventRef | null;
   lastMeeting: MeaningfulEventRef | null;
+  upcomingScheduledMeeting: MeaningfulEventRef | null;
   latestAdminUpdate: MeaningfulEventRef | null;
   nextPlannedAction: {
     title: string;
@@ -113,12 +130,23 @@ export interface ContactMeaningfulSummary {
   } | null;
   foundersInvolved: Array<{ userId: string; name: string }>;
   hasUncertainDirection: boolean;
+  hasUnverifiedMeetings: boolean;
 }
 
 const ADMIN_OR_NON_CONVERSATION_CHANNELS = new Set(["other"]);
 
+const EXPLICIT_MEETING_SUBTYPES = new Set<ActivityMeaningClass>([
+  "meeting_invitation",
+  "meeting_scheduled",
+  "meeting_accepted",
+  "meeting_cancelled",
+  "meeting_held",
+  "meeting_attendance_unknown",
+]);
+
 export function classifyOutreachActivityMeaning(
   act: OutreachActivityLike,
+  now: Date = new Date(),
 ): ActivityMeaningClass {
   if (act.activitySubtype === "bounce") return "inbound_bounce";
   if (act.activitySubtype === "auto_reply") return "inbound_auto_reply";
@@ -127,10 +155,19 @@ export function classifyOutreachActivityMeaning(
   }
 
   if (act.channel === "meeting") {
-    if (act.direction === "note" && act.sourceSystem === "tracker_manual") {
-      return "admin_update";
+    if (
+      act.activitySubtype &&
+      EXPLICIT_MEETING_SUBTYPES.has(act.activitySubtype as ActivityMeaningClass)
+    ) {
+      return act.activitySubtype as ActivityMeaningClass;
     }
-    return "meeting";
+    return classifyMeetingActivitySubtype({
+      subject: act.subject,
+      bodyPreview: act.bodyPreview,
+      sourceSystem: act.sourceSystem,
+      occurredAt: act.occurredAt,
+      now,
+    });
   }
 
   if (ADMIN_OR_NON_CONVERSATION_CHANNELS.has(act.channel)) {
@@ -175,16 +212,42 @@ function toRef(
     isUncertain:
       kind === "uncertain_communication" ||
       kind === "outbound_attempted" ||
+      kind === "meeting_attendance_unknown" ||
       Boolean(act.visibilityRestricted),
   };
 }
 
 /**
+ * Resolves the genuine response transition date when a contact accepted a
+ * breakfast invitation. Never falls back to `updatedAt`, so administrative
+ * edits (e.g. updating dietary/special request notes) never manufacture a false reply date.
+ */
+export function resolveBreakfastAcceptedAt(
+  inv: Pick<BreakfastInvitationSummaryLike, "acceptedAt" | "history">,
+): Date | null {
+  if (inv.acceptedAt) return inv.acceptedAt;
+  const acceptedTransitions = (inv.history ?? [])
+    .filter(
+      (h) =>
+        h.newResponseStatus === "accepted" &&
+        h.previousResponseStatus !== "accepted",
+    )
+    .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+  return acceptedTransitions[0]?.createdAt ?? null;
+}
+
+function getRefMs(ref: MeaningfulEventRef | null): number {
+  if (!ref?.occurredAt) return 0;
+  return new Date(ref.occurredAt).getTime();
+}
+
+/**
  * Computes consistent commercial interaction milestones for a contact while keeping
- * drafts, admin edits, bounces, and OOO auto-replies strictly separate from real
- * two-way commercial conversations.
+ * drafts, admin edits, bounces, OOO auto-replies, and scheduled/unverified
+ * calendar records strictly separate from genuine commercial conversations.
  */
 export function summarizeMeaningfulInteractions(params: {
+  now?: Date;
   activities: readonly OutreachActivityLike[];
   invitations?: readonly BreakfastInvitationSummaryLike[];
   followUpActions?: readonly FollowUpActionSummaryLike[];
@@ -198,6 +261,7 @@ export function summarizeMeaningfulInteractions(params: {
     source?: string;
   }>;
 }): ContactMeaningfulSummary {
+  const now = params.now ?? new Date();
   const sorted = [...params.activities].sort(
     (a, b) => b.occurredAt.getTime() - a.occurredAt.getTime(),
   );
@@ -207,8 +271,10 @@ export function summarizeMeaningfulInteractions(params: {
   let lastSubstantiveInbound: MeaningfulEventRef | null = null;
   let lastMeaningfulInteraction: MeaningfulEventRef | null = null;
   let lastMeeting: MeaningfulEventRef | null = null;
+  let upcomingScheduledMeeting: MeaningfulEventRef | null = null;
   let latestAdminUpdate: MeaningfulEventRef | null = null;
   let hasUncertainDirection = false;
+  let hasUnverifiedMeetings = false;
 
   const foundersMap = new Map<string, string>();
   const addFounder = (uid?: string | null, name?: string | null) => {
@@ -218,13 +284,13 @@ export function summarizeMeaningfulInteractions(params: {
   };
 
   for (const act of sorted) {
-    const meaning = classifyOutreachActivityMeaning(act);
+    const meaning = classifyOutreachActivityMeaning(act, now);
 
     if (
       meaning === "outbound_sent" ||
       meaning === "outbound_attempted" ||
       meaning === "inbound_substantive" ||
-      meaning === "meeting"
+      meaning === "meeting_held"
     ) {
       addFounder(act.ownerUserId, act.ownerName);
     }
@@ -251,10 +317,25 @@ export function summarizeMeaningfulInteractions(params: {
       const ref = toRef(meaning, act);
       if (!lastSubstantiveInbound) lastSubstantiveInbound = ref;
       if (!lastMeaningfulInteraction) lastMeaningfulInteraction = ref;
-    } else if (meaning === "meeting") {
+    } else if (meaning === "meeting_held") {
       const ref = toRef(meaning, act);
       if (!lastMeeting) lastMeeting = ref;
       if (!lastMeaningfulInteraction) lastMeaningfulInteraction = ref;
+    } else if (
+      meaning === "meeting_scheduled" ||
+      meaning === "meeting_invitation" ||
+      meaning === "meeting_accepted"
+    ) {
+      hasUnverifiedMeetings = true;
+      if (
+        act.occurredAt.getTime() >= now.getTime() &&
+        (!upcomingScheduledMeeting ||
+          act.occurredAt.getTime() < getRefMs(upcomingScheduledMeeting))
+      ) {
+        upcomingScheduledMeeting = toRef(meaning, act);
+      }
+    } else if (meaning === "meeting_attendance_unknown") {
+      hasUnverifiedMeetings = true;
     } else if (meaning === "admin_update") {
       if (!latestAdminUpdate) {
         latestAdminUpdate = toRef("admin_update", act);
@@ -265,35 +346,44 @@ export function summarizeMeaningfulInteractions(params: {
   // Factor breakfast invitation outbound dates & accepted/attended outcomes cleanly
   for (const inv of params.invitations ?? []) {
     const outboundDate = inv.lastChasedAt ?? inv.invitedAt ?? null;
+    const effectiveChannel = (inv.inviteChannel ?? "email").trim().toLowerCase();
+    // Only treat an invite attempt as bounced/unsuccessful when the email
+    // channel itself bounced without a subsequent valid non-email invitation.
+    const isActiveEmailBounceOnly =
+      Boolean(inv.emailBounced) && effectiveChannel === "email";
+
     if (outboundDate) {
       const ref: MeaningfulEventRef = {
-        kind: inv.emailBounced ? "outbound_attempted" : "breakfast_invite",
+        kind: isActiveEmailBounceOnly ? "outbound_attempted" : "breakfast_invite",
         occurredAt: outboundDate.toISOString(),
-        channel: inv.inviteChannel ?? "email",
+        channel: effectiveChannel,
         ownerUserId: null,
         ownerName: null,
-        summary: `${inv.eventTitle}${inv.emailBounced ? " (email bounced)" : ""}`,
+        summary: isActiveEmailBounceOnly
+          ? `${inv.eventTitle} (email bounced)`
+          : inv.emailBounced
+            ? `${inv.eventTitle} (${effectiveChannel} after email bounce)`
+            : inv.eventTitle,
         source: "breakfast_invitation",
-        isUncertain: Boolean(inv.emailBounced),
+        isUncertain: isActiveEmailBounceOnly,
       };
       if (
         !lastAttemptedOutbound ||
-        outboundDate.getTime() > new Date(lastAttemptedOutbound.occurredAt).getTime()
+        outboundDate.getTime() > getRefMs(lastAttemptedOutbound)
       ) {
         lastAttemptedOutbound = ref;
       }
       if (
-        !inv.emailBounced &&
+        !isActiveEmailBounceOnly &&
         (!lastSuccessfulOutbound ||
-          outboundDate.getTime() > new Date(lastSuccessfulOutbound.occurredAt).getTime())
+          outboundDate.getTime() > getRefMs(lastSuccessfulOutbound))
       ) {
         lastSuccessfulOutbound = ref;
       }
       if (
-        !inv.emailBounced &&
+        !isActiveEmailBounceOnly &&
         (!lastMeaningfulInteraction ||
-          outboundDate.getTime() >
-            new Date(lastMeaningfulInteraction.occurredAt).getTime())
+          outboundDate.getTime() > getRefMs(lastMeaningfulInteraction))
       ) {
         lastMeaningfulInteraction = ref;
       }
@@ -310,42 +400,52 @@ export function summarizeMeaningfulInteractions(params: {
         source: "breakfast_attendance",
         isUncertain: false,
       };
-      if (
-        !lastMeeting ||
-        inv.eventDate.getTime() > new Date(lastMeeting.occurredAt).getTime()
-      ) {
+      if (!lastMeeting || inv.eventDate.getTime() > getRefMs(lastMeeting)) {
         lastMeeting = ref;
       }
       if (
         !lastMeaningfulInteraction ||
-        inv.eventDate.getTime() >
-          new Date(lastMeaningfulInteraction.occurredAt).getTime()
+        inv.eventDate.getTime() > getRefMs(lastMeaningfulInteraction)
       ) {
         lastMeaningfulInteraction = ref;
       }
     } else if (inv.responseStatus === "accepted") {
+      const acceptedAt = resolveBreakfastAcceptedAt(inv);
       const ref: MeaningfulEventRef = {
         kind: "breakfast_accepted",
-        occurredAt: inv.updatedAt.toISOString(),
-        channel: inv.inviteChannel ?? "email",
+        occurredAt: acceptedAt ? acceptedAt.toISOString() : null,
+        channel: effectiveChannel,
         ownerUserId: null,
         ownerName: null,
-        summary: `Accepted ${inv.eventTitle}`,
+        summary: acceptedAt
+          ? `Accepted ${inv.eventTitle}`
+          : `Accepted ${inv.eventTitle} (response date unknown)`,
         source: "breakfast_response",
-        isUncertain: false,
+        isUncertain: !acceptedAt,
       };
-      if (
-        !lastSubstantiveInbound ||
-        inv.updatedAt.getTime() > new Date(lastSubstantiveInbound.occurredAt).getTime()
-      ) {
-        lastSubstantiveInbound = ref;
-      }
-      if (
-        !lastMeaningfulInteraction ||
-        inv.updatedAt.getTime() >
-          new Date(lastMeaningfulInteraction.occurredAt).getTime()
-      ) {
-        lastMeaningfulInteraction = ref;
+      if (acceptedAt) {
+        if (
+          !lastSubstantiveInbound ||
+          !lastSubstantiveInbound.occurredAt ||
+          acceptedAt.getTime() > getRefMs(lastSubstantiveInbound)
+        ) {
+          lastSubstantiveInbound = ref;
+        }
+        if (
+          !lastMeaningfulInteraction ||
+          !lastMeaningfulInteraction.occurredAt ||
+          acceptedAt.getTime() > getRefMs(lastMeaningfulInteraction)
+        ) {
+          lastMeaningfulInteraction = ref;
+        }
+      } else {
+        // Response date unknown: preserve accepted status without fabricating a timestamp
+        if (!lastSubstantiveInbound) {
+          lastSubstantiveInbound = ref;
+        }
+        if (!lastMeaningfulInteraction) {
+          lastMeaningfulInteraction = ref;
+        }
       }
     }
   }
@@ -353,8 +453,7 @@ export function summarizeMeaningfulInteractions(params: {
   for (const adminEv of params.adminEvents ?? []) {
     if (
       !latestAdminUpdate ||
-      adminEv.occurredAt.getTime() >
-        new Date(latestAdminUpdate.occurredAt).getTime()
+      adminEv.occurredAt.getTime() > getRefMs(latestAdminUpdate)
     ) {
       latestAdminUpdate = {
         kind: "admin_update",
@@ -369,8 +468,7 @@ export function summarizeMeaningfulInteractions(params: {
     }
   }
 
-  // Note: Unsent drafts (`draft`, `awaiting_approval`, `approved`) NEVER update
-  // lastSuccessfulOutbound or lastMeaningfulInteraction — only admin latest update.
+  // Unsent drafts NEVER count as outbound/meaningful outreach
   for (const msg of params.messages ?? []) {
     if (
       msg.status === "draft" ||
@@ -379,7 +477,7 @@ export function summarizeMeaningfulInteractions(params: {
     ) {
       if (
         !latestAdminUpdate ||
-        msg.createdAt.getTime() > new Date(latestAdminUpdate.occurredAt).getTime()
+        msg.createdAt.getTime() > getRefMs(latestAdminUpdate)
       ) {
         latestAdminUpdate = {
           kind: "draft_unsent",
@@ -395,7 +493,6 @@ export function summarizeMeaningfulInteractions(params: {
     }
   }
 
-  // Determine earliest active next planned action across follow-up actions and Warm List
   const candidates: Array<{
     sortMs: number;
     title: string;
@@ -453,6 +550,7 @@ export function summarizeMeaningfulInteractions(params: {
     lastSubstantiveInbound,
     lastMeaningfulInteraction,
     lastMeeting,
+    upcomingScheduledMeeting,
     latestAdminUpdate,
     nextPlannedAction,
     foundersInvolved: Array.from(foundersMap.entries()).map(([userId, name]) => ({
@@ -460,5 +558,6 @@ export function summarizeMeaningfulInteractions(params: {
       name,
     })),
     hasUncertainDirection,
+    hasUnverifiedMeetings,
   };
 }

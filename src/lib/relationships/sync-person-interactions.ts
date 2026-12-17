@@ -6,6 +6,7 @@ import { classifyBulkSyncStatus } from "@/lib/folk/sync-status";
 import type { FolkClientInterface, FolkPerson } from "@/lib/folk/types";
 import { recordAuditEvent } from "@/lib/governance/audit";
 import {
+  extractBouncedEmailFromActivity,
   extractFolkInteractionFounderId,
   isAutomatedOrBounceInteraction,
   normalizeFolkInteraction,
@@ -149,6 +150,7 @@ export async function syncSinglePersonInteractions(
   let updatedCount = 0;
   let restrictedCount = 0;
   let bounceDetected = false;
+  let bouncedEmailFound: string | null = null;
   let bouncedAt: Date | null = null;
   let actionsFlaggedForReview = 0;
 
@@ -193,7 +195,21 @@ export async function syncSinglePersonInteractions(
         if (normalized.visibilityRestricted) restrictedCount += 1;
         if (normalized.activitySubtype === "bounce") {
           bounceDetected = true;
-          if (!bouncedAt || normalized.occurredAt > bouncedAt) {
+          const specificFailedEmail = extractBouncedEmailFromActivity(
+            {
+              subject: normalized.subject,
+              bodyPreview: normalized.bodyPreview,
+            },
+            {
+              founderEmails: founderCtx.founderEmails,
+              currentPersonEmail: personEmail,
+            },
+          );
+          if (
+            specificFailedEmail &&
+            (!bouncedAt || normalized.occurredAt > bouncedAt)
+          ) {
+            bouncedEmailFound = specificFailedEmail;
             bouncedAt = normalized.occurredAt;
           }
         }
@@ -376,8 +392,14 @@ export async function syncSinglePersonInteractions(
   };
   if (personEmail !== person.email) personPatch.email = personEmail;
   if (personJobTitle !== person.jobTitle) personPatch.jobTitle = personJobTitle;
-  if (bounceDetected && personEmail && !person.bouncedEmailAddress) {
-    personPatch.bouncedEmailAddress = personEmail.trim().toLowerCase();
+  if (
+    bounceDetected &&
+    bouncedEmailFound &&
+    (!person.bouncedEmailAddress ||
+      bouncedEmailFound === personEmail?.trim().toLowerCase() ||
+      (bouncedAt && (!person.emailBouncedAt || bouncedAt > person.emailBouncedAt)))
+  ) {
+    personPatch.bouncedEmailAddress = bouncedEmailFound;
     personPatch.emailBouncedAt = bouncedAt ?? finishedAt;
   }
 

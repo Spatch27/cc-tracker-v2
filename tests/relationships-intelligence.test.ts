@@ -1,13 +1,19 @@
 import { describe, expect, it } from "vitest";
 import { schema, type AppDatabase } from "@/db";
 import {
+  classifyMeetingActivitySubtype,
+  extractBouncedEmailFromActivity,
   extractFolkInteractionFounderId,
   inferFolkInteractionChannel,
   inferFolkInteractionDirection,
+  isRealOutreachActivity,
   normalizeFolkInteraction,
 } from "@/lib/gold-lists/rules";
 import { findBouncedEmailBlock } from "@/lib/governance/do-not-contact";
-import { summarizeMeaningfulInteractions } from "@/lib/relationships/meaningful-activity";
+import {
+  classifyOutreachActivityMeaning,
+  summarizeMeaningfulInteractions,
+} from "@/lib/relationships/meaningful-activity";
 import { evaluateRelationshipWarnings } from "@/lib/relationships/warnings";
 import type { FolkInteraction } from "@/lib/folk/types";
 
@@ -81,9 +87,125 @@ describe("Phase 2B Stage 2 — Live Folk probe field mapping", () => {
       folkPersonLinkId: "link_1",
       founderEmails: ["tim@committedcitizens.co.uk"],
       folkFounderUserIds: ["usr_tim"],
+      now: new Date("2026-12-17T12:00:00Z"),
     });
     expect(norm.channel).toBe("meeting");
+    expect(norm.activitySubtype).toBe("meeting_scheduled");
     expect(norm.visibilityRestricted).toBe(true);
+    expect(isRealOutreachActivity(norm)).toBe(false);
+  });
+
+  it("distinguishes meeting invitation, scheduled, accepted, cancelled, attendance unknown, and confirmed held meetings", () => {
+    const fixedNow = new Date("2026-12-17T12:00:00Z");
+
+    const invite = classifyMeetingActivitySubtype({
+      subject: "Invitation: CMO Intro @ Tue 22 Dec",
+      bodyPreview: "Calendar invite",
+      occurredAt: new Date("2026-12-16T10:00:00Z"),
+      now: fixedNow,
+    });
+    expect(invite).toBe("meeting_invitation");
+
+    const scheduled = classifyMeetingActivitySubtype({
+      subject: "Coffee with Ben",
+      bodyPreview: "London",
+      occurredAt: new Date("2026-12-20T10:00:00Z"),
+      now: fixedNow,
+    });
+    expect(scheduled).toBe("meeting_scheduled");
+
+    const accepted = classifyMeetingActivitySubtype({
+      subject: "Accepted: Coffee with Ben",
+      occurredAt: new Date("2026-12-16T10:00:00Z"),
+      now: fixedNow,
+    });
+    expect(accepted).toBe("meeting_accepted");
+
+    const cancelled = classifyMeetingActivitySubtype({
+      subject: "Cancelled: CMO Catch-up",
+      occurredAt: new Date("2026-12-16T10:00:00Z"),
+      now: fixedNow,
+    });
+    expect(cancelled).toBe("meeting_cancelled");
+
+    // Past Folk calendar event with location only and NO evidence of taking place
+    const pastUnverified = classifyMeetingActivitySubtype({
+      subject: "Discovery Call — Brand X",
+      bodyPreview: "https://meet.google.com/xyz",
+      sourceSystem: "folk_logged",
+      occurredAt: new Date("2026-12-15T10:00:00Z"),
+      now: fixedNow,
+    });
+    expect(pastUnverified).toBe("meeting_attendance_unknown");
+
+    const confirmedHeld = classifyMeetingActivitySubtype({
+      subject: "Discovery Call — Brand X",
+      bodyPreview: "Meeting notes: great conversation, agreed next steps for Q1",
+      sourceSystem: "folk_logged",
+      occurredAt: new Date("2026-12-15T10:00:00Z"),
+      now: fixedNow,
+    });
+    expect(confirmedHeld).toBe("meeting_held");
+
+    // Unverified past & future calendar events must NEVER count as lastMeeting or lastMeaningfulInteraction
+    const unverifiedSummary = summarizeMeaningfulInteractions({
+      now: fixedNow,
+      activities: [
+        {
+          id: "cal_past",
+          channel: "meeting",
+          direction: "outbound",
+          sourceSystem: "folk_logged",
+          ownerUserId: "user_tim",
+          subject: "Intro Call",
+          bodyPreview: "https://meet.google.com/xyz",
+          occurredAt: new Date("2026-12-15T10:00:00Z"),
+        },
+        {
+          id: "cal_future",
+          channel: "meeting",
+          direction: "outbound",
+          sourceSystem: "folk_logged",
+          ownerUserId: "user_tim",
+          subject: "Upcoming Sync",
+          bodyPreview: "London",
+          occurredAt: new Date("2026-12-20T10:00:00Z"),
+        },
+      ],
+    });
+    expect(classifyOutreachActivityMeaning({
+      id: "cal_past",
+      channel: "meeting",
+      direction: "outbound",
+      sourceSystem: "folk_logged",
+      subject: "Intro Call",
+      bodyPreview: "https://meet.google.com/xyz",
+      occurredAt: new Date("2026-12-15T10:00:00Z"),
+    }, fixedNow)).toBe("meeting_attendance_unknown");
+    expect(unverifiedSummary.lastMeeting).toBeNull();
+    expect(unverifiedSummary.lastMeaningfulInteraction).toBeNull();
+    expect(unverifiedSummary.upcomingScheduledMeeting?.kind).toBe("meeting_scheduled");
+    expect(unverifiedSummary.hasUnverifiedMeetings).toBe(true);
+
+    // Confirming a held meeting DOES populate lastMeeting and lastMeaningfulInteraction
+    const heldSummary = summarizeMeaningfulInteractions({
+      now: fixedNow,
+      activities: [
+        {
+          id: "cal_held",
+          channel: "meeting",
+          direction: "outbound",
+          sourceSystem: "folk_logged",
+          ownerUserId: "user_tim",
+          subject: "Intro Call",
+          bodyPreview: "Meeting notes: discussed Q1 plan",
+          activitySubtype: "meeting_held",
+          occurredAt: new Date("2026-12-15T10:00:00Z"),
+        },
+      ],
+    });
+    expect(heldSummary.lastMeeting?.kind).toBe("meeting_held");
+    expect(heldSummary.lastMeaningfulInteraction?.kind).toBe("meeting_held");
   });
 });
 
@@ -160,6 +282,112 @@ describe("Phase 2B Stage 2 — Meaningful interaction summary", () => {
     expect(summary.lastAttemptedOutbound?.kind).toBe("inbound_bounce");
     expect(summary.latestAdminUpdate?.kind).toBe("draft_unsent");
     expect(summary.nextPlannedAction?.title).toBe("Call after LinkedIn");
+  });
+
+  it("counts subsequent LinkedIn invitation after historical email bounce as outbound activity while keeping email-only bounce failed", () => {
+    const afterLinkedIn = summarizeMeaningfulInteractions({
+      activities: [],
+      invitations: [
+        {
+          id: "inv_li_after_bounce",
+          eventId: "ev_lon",
+          eventTitle: "London Feb '27",
+          eventDate: new Date("2027-02-04T08:30:00Z"),
+          responseStatus: "no_response",
+          attendanceOutcome: "pending",
+          inviteChannel: "linkedin",
+          emailBounced: true,
+          invitedAt: new Date("2026-12-16T09:00:00Z"),
+          updatedAt: new Date("2026-12-16T09:00:00Z"),
+        },
+      ],
+    });
+
+    expect(afterLinkedIn.lastSuccessfulOutbound?.channel).toBe("linkedin");
+    expect(afterLinkedIn.lastSuccessfulOutbound?.occurredAt).toBe(
+      "2026-12-16T09:00:00.000Z",
+    );
+    expect(afterLinkedIn.lastSuccessfulOutbound?.summary).toContain(
+      "linkedin after email bounce",
+    );
+    expect(afterLinkedIn.lastMeaningfulInteraction?.occurredAt).toBe(
+      "2026-12-16T09:00:00.000Z",
+    );
+
+    const bouncedEmailOnly = summarizeMeaningfulInteractions({
+      activities: [],
+      invitations: [
+        {
+          id: "inv_email_bounced",
+          eventId: "ev_lon",
+          eventTitle: "London Feb '27",
+          eventDate: new Date("2027-02-04T08:30:00Z"),
+          responseStatus: "provisional",
+          attendanceOutcome: "pending",
+          inviteChannel: "email",
+          emailBounced: true,
+          invitedAt: new Date("2026-12-11T09:00:00Z"),
+          updatedAt: new Date("2026-12-11T09:00:00Z"),
+        },
+      ],
+    });
+    expect(bouncedEmailOnly.lastSuccessfulOutbound).toBeNull();
+    expect(bouncedEmailOnly.lastAttemptedOutbound?.kind).toBe("outbound_attempted");
+  });
+
+  it("uses acceptance transition timestamp from history instead of updatedAt when notes are edited, and leaves unknown acceptance dates null", () => {
+    const withHistory = summarizeMeaningfulInteractions({
+      activities: [],
+      invitations: [
+        {
+          id: "inv_acc_hist",
+          eventId: "ev_lon",
+          eventTitle: "London Feb '27",
+          eventDate: new Date("2027-02-04T08:30:00Z"),
+          responseStatus: "accepted",
+          attendanceOutcome: "pending",
+          inviteChannel: "email",
+          invitedAt: new Date("2026-12-12T09:00:00Z"),
+          history: [
+            {
+              previousResponseStatus: "no_response",
+              newResponseStatus: "accepted",
+              createdAt: new Date("2026-12-17T10:15:00Z"),
+            },
+          ],
+          // Administrative note edit two days later MUST NOT change reply date!
+          updatedAt: new Date("2026-12-19T14:00:00Z"),
+        },
+      ],
+    });
+
+    expect(withHistory.lastSubstantiveInbound?.kind).toBe("breakfast_accepted");
+    expect(withHistory.lastSubstantiveInbound?.occurredAt).toBe(
+      "2026-12-17T10:15:00.000Z",
+    );
+    expect(withHistory.lastSubstantiveInbound?.isUncertain).toBe(false);
+
+    const withoutHistory = summarizeMeaningfulInteractions({
+      activities: [],
+      invitations: [
+        {
+          id: "inv_acc_nohist",
+          eventId: "ev_lon",
+          eventTitle: "London Feb '27",
+          eventDate: new Date("2027-02-04T08:30:00Z"),
+          responseStatus: "accepted",
+          attendanceOutcome: "pending",
+          updatedAt: new Date("2026-12-19T14:00:00Z"),
+        },
+      ],
+    });
+
+    expect(withoutHistory.lastSubstantiveInbound?.kind).toBe("breakfast_accepted");
+    expect(withoutHistory.lastSubstantiveInbound?.occurredAt).toBeNull();
+    expect(withoutHistory.lastSubstantiveInbound?.isUncertain).toBe(true);
+    expect(withoutHistory.lastSubstantiveInbound?.summary).toContain(
+      "response date unknown",
+    );
   });
 });
 
@@ -395,5 +623,102 @@ describe("Phase 2B Stage 2 — findBouncedEmailBlock channel enforcement", () =>
       channel: "linkedin",
     });
     expect(linkedinHit).toBeNull();
+  });
+
+  it("allows sending to a replacement email address when only the old address bounced, in both warnings and findBouncedEmailBlock", async () => {
+    expect(
+      extractBouncedEmailFromActivity(
+        {
+          subject: "Delivery Status Notification (Failure)",
+          bodyPreview: "550 5.1.1 Address not found: old@example.org",
+        },
+        {
+          founderEmails: ["ben@committedcitizens.co.uk"],
+          currentPersonEmail: "new@example.org",
+        },
+      ),
+    ).toBe("old@example.org");
+
+    const replacementWarnings = evaluateRelationshipWarnings({
+      now: new Date("2026-12-17T12:00:00Z"),
+      intendedChannel: "email",
+      intendedRecipientAddress: "new@example.org",
+      person: {
+        id: "p_rep",
+        folkPersonId: "per_rep",
+        fullName: "Mark Singleton",
+        email: "new@example.org",
+        bouncedEmailAddress: "old@example.org",
+        emailBouncedAt: new Date("2026-12-11T10:00:00Z"),
+        contactSuppressed: false,
+        lastInteractionsSyncAt: new Date("2026-12-17T08:00:00Z"),
+      },
+      activities: [],
+      invitations: [
+        {
+          id: "inv_hist_bounce",
+          eventId: "ev_lon",
+          eventTitle: "London Feb '27",
+          eventDate: new Date("2027-02-04T08:30:00Z"),
+          responseStatus: "provisional",
+          attendanceOutcome: "pending",
+          chaseStatus: "none",
+          inviteChannel: "email",
+          emailBounced: true,
+          invitedAt: new Date("2026-12-11T10:00:00Z"),
+          updatedAt: new Date("2026-12-11T10:00:00Z"),
+        },
+      ],
+    });
+    expect(replacementWarnings.some((w) => w.code === "EMAIL_BOUNCED")).toBe(false);
+
+    const oldAddressWarnings = evaluateRelationshipWarnings({
+      now: new Date("2026-12-17T12:00:00Z"),
+      intendedChannel: "email",
+      intendedRecipientAddress: "old@example.org",
+      person: {
+        id: "p_rep",
+        folkPersonId: "per_rep",
+        fullName: "Mark Singleton",
+        email: "new@example.org",
+        bouncedEmailAddress: "old@example.org",
+        contactSuppressed: false,
+        lastInteractionsSyncAt: new Date("2026-12-17T08:00:00Z"),
+      },
+      activities: [],
+    });
+    expect(oldAddressWarnings.some((w) => w.code === "EMAIL_BOUNCED" && w.level === "block")).toBe(true);
+
+    const fakeReplacementDb = {
+      select: () => ({
+        from: (table: unknown) => ({
+          where: () => ({
+            limit: async () => {
+              if (table === schema.folkPeopleLink) {
+                return [
+                  {
+                    id: "p_rep",
+                    fullName: "Mark Singleton",
+                    email: "new@example.org",
+                    bouncedEmailAddress: "old@example.org",
+                  },
+                ];
+              }
+              if (table === schema.breakfastInvitations) {
+                return [{ id: "inv_hist_bounce", emailBounced: true }];
+              }
+              return [];
+            },
+          }),
+        }),
+      }),
+    } as unknown as AppDatabase;
+
+    const newAddrBlock = await findBouncedEmailBlock(fakeReplacementDb, {
+      folkPersonLinkId: "p_rep",
+      recipientAddress: "new@example.org",
+      channel: "email",
+    });
+    expect(newAddrBlock).toBeNull();
   });
 });

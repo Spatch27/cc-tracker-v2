@@ -9,6 +9,8 @@ import {
 import { ensureAllowlistedFounders } from "@/lib/founders";
 import {
   classifyOutreachActivityMeaning,
+  resolveBreakfastAcceptedAt,
+  type BreakfastInvitationHistoryLike,
   type OutreachActivityLike,
 } from "@/lib/relationships/meaningful-activity";
 
@@ -83,6 +85,8 @@ export interface EvaluateWarningsInput {
     emailBounced?: boolean;
     invitedAt?: Date | null;
     lastChasedAt?: Date | null;
+    acceptedAt?: Date | null;
+    history?: readonly BreakfastInvitationHistoryLike[];
     updatedAt: Date;
   }>;
   goldMemberships?: ReadonlyArray<{
@@ -187,14 +191,20 @@ export function evaluateRelationshipWarnings(
   }
 
   const bouncedAddress = p.bouncedEmailAddress?.trim().toLowerCase() || null;
+  const normalizedPersonEmail = p.email?.trim().toLowerCase() || null;
   const hasBouncedInvitation = (input.invitations ?? []).some(
     (inv) => Boolean(inv.emailBounced),
   );
-  if (
+  const isKnownBouncedTarget =
     intendedChannel === "email" &&
-    ((bouncedAddress && intendedEmail && bouncedAddress === intendedEmail) ||
-      hasBouncedInvitation)
-  ) {
+    Boolean(
+      (bouncedAddress && intendedEmail && bouncedAddress === intendedEmail) ||
+        (!bouncedAddress &&
+          hasBouncedInvitation &&
+          normalizedPersonEmail &&
+          intendedEmail === normalizedPersonEmail),
+    );
+  if (isKnownBouncedTarget) {
     const failedAddress = bouncedAddress ?? intendedEmail ?? "recorded email";
     warnings.push({
       level: "block",
@@ -235,7 +245,7 @@ export function evaluateRelationshipWarnings(
     now.getTime() - RECENT_INBOUND_REPLY_DAYS * 24 * 60 * 60 * 1000,
   );
   const latestInbound = sortedActivities.find((act) => {
-    const meaning = classifyOutreachActivityMeaning(act);
+    const meaning = classifyOutreachActivityMeaning(act, now);
     return (
       meaning === "inbound_substantive" &&
       act.occurredAt >= recentInboundCutoff
@@ -271,11 +281,11 @@ export function evaluateRelationshipWarnings(
         return false;
       }
       if (act.occurredAt < otherFounderCutoff) return false;
-      const meaning = classifyOutreachActivityMeaning(act);
+      const meaning = classifyOutreachActivityMeaning(act, now);
       return (
         meaning === "outbound_sent" ||
         meaning === "outbound_attempted" ||
-        meaning === "meeting"
+        meaning === "meeting_held"
       );
     });
 
@@ -325,10 +335,10 @@ export function evaluateRelationshipWarnings(
 
   // Detect stale planned chase or open action that predates a newer substantive conversation
   const latestMeaningful = sortedActivities.find((act) => {
-    const meaning = classifyOutreachActivityMeaning(act);
+    const meaning = classifyOutreachActivityMeaning(act, now);
     return (
       meaning === "inbound_substantive" ||
-      meaning === "meeting" ||
+      meaning === "meeting_held" ||
       meaning === "outbound_sent"
     );
   });
@@ -337,7 +347,8 @@ export function evaluateRelationshipWarnings(
       if (inv.responseStatus !== "no_response") return false;
       const sched = evaluateBreakfastChaseSchedule(inv, now);
       if (!sched.eligible || sched.chaseComplete) return false;
-      const anchor = inv.lastChasedAt ?? inv.invitedAt ?? inv.updatedAt;
+      const anchor = inv.lastChasedAt ?? inv.invitedAt ?? null;
+      if (!anchor) return false;
       return latestMeaningful.occurredAt.getTime() > anchor.getTime();
     });
     const staleOpenFollowUp = (input.followUpActions ?? []).find(
@@ -405,6 +416,10 @@ export function evaluateRelationshipWarnings(
         (inv.responseStatus === "accepted" || inv.responseStatus === "declined"),
     );
     if (conflictingInvite) {
+      const responseTimestamp =
+        conflictingInvite.responseStatus === "accepted"
+          ? resolveBreakfastAcceptedAt(conflictingInvite)
+          : null;
       warnings.push({
         level: "review",
         code: "BREAKFAST_RESPONSE_CONFLICT",
@@ -416,7 +431,7 @@ export function evaluateRelationshipWarnings(
         dismissible: true,
         summary: `Already marked "${conflictingInvite.responseStatus}" for ${conflictingInvite.eventTitle}`,
         who: p.fullName,
-        when: conflictingInvite.updatedAt.toISOString(),
+        when: responseTimestamp ? responseTimestamp.toISOString() : null,
         why: "Check breakfast response before sending another invitation or chase for the same event.",
         evidenceUrl: `/breakfasts/${conflictingInvite.eventId}`,
       });
@@ -774,14 +789,40 @@ export async function loadContactRelationshipWarnings(
   const mergedActivities = [...directActivities, ...extraActs];
 
   const eventIds = Array.from(new Set(invitations.map((i) => i.eventId)));
-  const events =
+  const invitationIds = invitations.map((i) => i.id);
+  const [events, invitationHistoryRows] = await Promise.all([
     eventIds.length > 0
-      ? await db
+      ? db
           .select()
           .from(schema.breakfastEvents)
           .where(inArray(schema.breakfastEvents.id, eventIds))
-      : [];
+      : Promise.resolve([]),
+    invitationIds.length > 0
+      ? db
+          .select()
+          .from(schema.breakfastInvitationHistory)
+          .where(
+            inArray(
+              schema.breakfastInvitationHistory.invitationId,
+              invitationIds,
+            ),
+          )
+      : Promise.resolve([]),
+  ]);
   const eventMap = new Map(events.map((e) => [e.id, e]));
+  const historyByInvitationId = new Map<
+    string,
+    BreakfastInvitationHistoryLike[]
+  >();
+  for (const h of invitationHistoryRows) {
+    const arr = historyByInvitationId.get(h.invitationId) ?? [];
+    arr.push({
+      previousResponseStatus: h.previousResponseStatus,
+      newResponseStatus: h.newResponseStatus,
+      createdAt: h.createdAt,
+    });
+    historyByInvitationId.set(h.invitationId, arr);
+  }
 
   // Company-level colleagues & warm intro routes (confirmed company only)
   const company = companyRows[0] ?? null;
@@ -905,6 +946,7 @@ export async function loadContactRelationshipWarnings(
           emailBounced: inv.emailBounced,
           invitedAt: inv.invitedAt,
           lastChasedAt: inv.lastChasedAt,
+          history: historyByInvitationId.get(inv.id) ?? [],
           updatedAt: inv.updatedAt,
         };
       })

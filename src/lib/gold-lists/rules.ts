@@ -75,7 +75,25 @@ export type ActivityChannel =
 
 export type ActivityDirection = "outbound" | "inbound" | "note";
 
-export type ActivitySubtype = "genuine" | "auto_reply" | "bounce" | "uncertain";
+export type ActivitySubtype =
+  | "genuine"
+  | "auto_reply"
+  | "bounce"
+  | "uncertain"
+  | "meeting_invitation"
+  | "meeting_scheduled"
+  | "meeting_accepted"
+  | "meeting_cancelled"
+  | "meeting_held"
+  | "meeting_attendance_unknown";
+
+export const NON_HELD_MEETING_SUBTYPES = new Set<string>([
+  "meeting_invitation",
+  "meeting_scheduled",
+  "meeting_accepted",
+  "meeting_cancelled",
+  "meeting_attendance_unknown",
+]);
 
 export const REAL_OUTREACH_CHANNELS = new Set<string>([
   "email",
@@ -87,9 +105,9 @@ export const REAL_OUTREACH_CHANNELS = new Set<string>([
 
 /**
  * Counts only genuine outreach & reply touchpoints (outbound/inbound across real
- * channels, plus synced Folk email/meeting entries even when sender is masked).
- * Notes, research updates, bounces, OOO auto-replies, and channel="other" entries
- * never reset outreach recency or count as meaningful conversations.
+ * channels, plus synced Folk email/held-meeting entries even when sender is masked).
+ * Notes, research updates, bounces, OOO auto-replies, unverified/scheduled calendar
+ * invitations, and channel="other" entries never count as meaningful conversations.
  */
 export function isRealOutreachActivity(activity: {
   channel?: string | null;
@@ -99,7 +117,9 @@ export function isRealOutreachActivity(activity: {
 }): boolean {
   if (
     activity.activitySubtype === "bounce" ||
-    activity.activitySubtype === "auto_reply"
+    activity.activitySubtype === "auto_reply" ||
+    (activity.activitySubtype &&
+      NON_HELD_MEETING_SUBTYPES.has(activity.activitySubtype))
   ) {
     return false;
   }
@@ -663,6 +683,105 @@ export function isAutomatedOrBounceInteraction(activity: {
   return isBounceInteraction(activity) || isAutomatedReplyInteraction(activity);
 }
 
+/**
+ * Extracts the specific recipient email address that bounced from bounce/NDR text,
+ * ignoring system daemon senders (mailer-daemon, postmaster, noreply) and founders.
+ * Returns null if no failed recipient address can be identified from the bounce text.
+ */
+export function extractBouncedEmailFromActivity(
+  activity: {
+    subject?: string | null;
+    bodyPreview?: string | null;
+  },
+  options?: {
+    founderEmails?: readonly string[];
+    currentPersonEmail?: string | null;
+  },
+): string | null {
+  const text = [activity.subject, activity.bodyPreview]
+    .filter((v): v is string => typeof v === "string" && v.trim().length > 0)
+    .join(" ");
+  if (!text) return null;
+
+  const matches = text.match(/[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/gi) ?? [];
+  const ignoredFounders = new Set(
+    (options?.founderEmails ?? []).map((e) => e.trim().toLowerCase()).filter(Boolean),
+  );
+  const SYSTEM_LOCAL_PARTS = /^(mailer-daemon|postmaster|noreply|no-reply|bounce|bounces|daemon|automailer)$/i;
+
+  const candidates: string[] = [];
+  for (const raw of matches) {
+    const email = raw.trim().toLowerCase();
+    const local = email.split("@", 1)[0] ?? "";
+    if (ignoredFounders.has(email) || SYSTEM_LOCAL_PARTS.test(local)) {
+      continue;
+    }
+    if (!candidates.includes(email)) {
+      candidates.push(email);
+    }
+  }
+
+  if (candidates.length === 0) return null;
+  const current = options?.currentPersonEmail?.trim().toLowerCase();
+  if (current && candidates.includes(current)) {
+    return current;
+  }
+  return candidates[0];
+}
+
+const MEETING_CANCELLED_RE = /\b(cancelled|canceled|declined)\b/i;
+const MEETING_INVITE_RE = /^(invitation|invite):|\b(calendar invite|meeting invitation)\b/i;
+const MEETING_ACCEPTED_RE = /^accepted:\s|\b(accepted invitation|calendar acceptance)\b/i;
+const MEETING_HELD_EVIDENCE_RE =
+  /\b(met with|meeting notes|notes from|recap|follow[- ]?up from|action items|attended|great (to )?(meet|chat|catching up)|good (to )?(meet|chat|speaking)|thanks for (meeting|your time)|had (a|our) (call|meeting|coffee|breakfast))\b/i;
+
+export function classifyMeetingActivitySubtype(params: {
+  subject?: string | null;
+  bodyPreview?: string | null;
+  rawType?: string | null;
+  status?: string | null;
+  sourceSystem?: string | null;
+  occurredAt: Date;
+  now?: Date;
+}):
+  | "meeting_invitation"
+  | "meeting_scheduled"
+  | "meeting_accepted"
+  | "meeting_cancelled"
+  | "meeting_held"
+  | "meeting_attendance_unknown" {
+  const now = params.now ?? new Date();
+  const status = params.status?.trim().toLowerCase() ?? "";
+  const rawType = params.rawType?.trim().toLowerCase() ?? "";
+  const text = [params.subject, params.bodyPreview]
+    .filter((v): v is string => typeof v === "string" && v.trim().length > 0)
+    .join(" ");
+
+  if (status === "cancelled" || status === "canceled" || status === "declined" || MEETING_CANCELLED_RE.test(text)) {
+    return "meeting_cancelled";
+  }
+  if (status === "accepted" || MEETING_ACCEPTED_RE.test(text)) {
+    return "meeting_accepted";
+  }
+  if (status === "invited" || status === "tentative" || MEETING_INVITE_RE.test(text)) {
+    return "meeting_invitation";
+  }
+  if (params.occurredAt.getTime() > now.getTime()) {
+    return "meeting_scheduled";
+  }
+  if (
+    status === "held" ||
+    status === "completed" ||
+    status === "attended" ||
+    params.sourceSystem === "tracker_manual" ||
+    MEETING_HELD_EVIDENCE_RE.test(text) ||
+    rawType.includes("completed")
+  ) {
+    return "meeting_held";
+  }
+  return "meeting_attendance_unknown";
+}
+
 export function normalizeFolkInteraction(
   interaction: FolkInteraction,
   ctx: {
@@ -674,6 +793,7 @@ export function normalizeFolkInteraction(
     founderEmails?: readonly string[];
     folkFounderUserIds?: readonly string[];
     direction?: ActivityDirection;
+    now?: Date;
   },
 ) {
   const occurredAtRaw =
@@ -715,6 +835,29 @@ export function normalizeFolkInteraction(
     isAutomatedReplyInteraction({ subject: parts.subject, bodyPreview })
   ) {
     activitySubtype = "auto_reply";
+  } else if (channel === "meeting") {
+    const extra = interaction as Record<string, unknown>;
+    activitySubtype = classifyMeetingActivitySubtype({
+      subject: parts.subject,
+      bodyPreview: visibilityRestricted ? null : bodyPreview,
+      rawType: [
+        interaction.importedType,
+        interaction.interactionType,
+        interaction.activityType,
+        interaction.type,
+      ]
+        .filter(Boolean)
+        .join(" "),
+      status:
+        typeof extra.status === "string"
+          ? extra.status
+          : typeof parts.contentRecord?.status === "string"
+            ? parts.contentRecord.status
+            : null,
+      sourceSystem: "folk_logged",
+      occurredAt,
+      now: ctx.now,
+    });
   } else if (
     direction === "note" &&
     (channel === "email" || channel === "linkedin")

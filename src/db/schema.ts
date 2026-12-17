@@ -464,7 +464,16 @@ export const outreachActivities = pgTable(
       .notNull()
       .default("logged"),
     activitySubtype: text("activity_subtype").$type<
-      "genuine" | "auto_reply" | "bounce" | "uncertain"
+      | "genuine"
+      | "auto_reply"
+      | "bounce"
+      | "uncertain"
+      | "meeting_invitation"
+      | "meeting_scheduled"
+      | "meeting_accepted"
+      | "meeting_cancelled"
+      | "meeting_held"
+      | "meeting_attendance_unknown"
     >(),
     visibilityRestricted: boolean("visibility_restricted").notNull().default(false),
     occurredAt: timestamp("occurred_at", { withTimezone: true }).notNull(),
