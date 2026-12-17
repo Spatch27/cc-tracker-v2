@@ -654,6 +654,7 @@ export function ReviewsClient({
       setSyncHealth((prev) => ({
         lastAutoRun: prev?.lastAutoRun ?? null,
         lastManualRun: data.run,
+        lastUnknownTriggerRun: prev?.lastUnknownTriggerRun ?? null,
         lastSuccessfulRun:
           data.run?.status === "succeeded"
             ? data.run
@@ -661,7 +662,9 @@ export function ReviewsClient({
         lastAnyRun: data.run,
         isOverdue: data.run?.status === "succeeded" ? false : prev?.isOverdue ?? true,
         isAutoOverdue: prev?.isAutoOverdue ?? true,
-        hasIncompleteRun: data.run?.status === "incomplete",
+        hasIncompleteRun:
+          data.run?.status === "incomplete" ||
+          (data.run?.accountsRemaining ?? 0) > 0,
         accountsRemaining: data.run?.accountsRemaining ?? 0,
       }));
       const listRes = await fetch("/api/proposals");
@@ -1488,7 +1491,13 @@ export function ReviewsClient({
           </div>
           {lastRun ? (
             <p className="text-muted">
-              Latest ({lastRun.triggerMode ?? "manual"}): checked{" "}
+              Latest (
+              {lastRun.triggerMode === "automatic"
+                ? "automatic"
+                : lastRun.triggerMode === "manual"
+                  ? "manual"
+                  : "historical · trigger unknown"}
+              ): checked{" "}
               {lastRun.recordsRead} linked record(s) at{" "}
               {new Date(lastRun.finishedAt ?? lastRun.startedAt).toLocaleString(
                 "en-GB",

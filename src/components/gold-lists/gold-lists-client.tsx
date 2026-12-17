@@ -190,6 +190,8 @@ export function GoldListsClient({
     setBulkSyncProgress("Starting sync...");
 
     let totalProcessed = 0;
+    let totalSucceeded = 0;
+    let totalFailed = 0;
     let totalRead = 0;
     let totalInserted = 0;
     let totalUpdated = 0;
@@ -215,11 +217,19 @@ export function GoldListsClient({
         }
 
         const processed = Number(data.accountsProcessed ?? 0);
+        const succeeded = Number(
+          data.accountsSucceeded ??
+            Math.max(0, processed - Number(data.accountsFailed ?? 0)),
+        );
+        const failed = Number(data.accountsFailed ?? 0);
         const remaining = Number(data.remainingCount ?? 0);
+        const unattempted = Number(data.accountsUnattempted ?? remaining);
         if (totalOverall === null) {
-          totalOverall = processed + remaining;
+          totalOverall = Number(data.totalEligible ?? processed + unattempted);
         }
         totalProcessed += processed;
+        totalSucceeded += succeeded;
+        totalFailed += failed;
         totalRead += Number(data.recordsRead ?? 0);
         totalInserted += Number(data.insertedCount ?? 0);
         totalUpdated += Number(data.updatedCount ?? 0);
@@ -230,16 +240,16 @@ export function GoldListsClient({
           `Syncing Folk activity... ${Math.min(totalProcessed, totalOverall)} / ${totalOverall}`,
         );
 
-        if (remaining === 0 || processed === 0) {
+        if (unattempted === 0 || processed === 0) {
           const completedIso = new Date().toISOString();
           const finalStatus =
-            totalErrors > 0
-              ? totalProcessed === 0
-                ? "failed"
-                : "partial"
-              : remaining > 0
-                ? "incomplete"
-                : "succeeded";
+            (totalErrors > 0 || totalFailed > 0) && totalSucceeded === 0
+              ? "failed"
+              : totalErrors > 0 || totalFailed > 0
+                ? "partial"
+                : unattempted > 0
+                  ? "incomplete"
+                  : "succeeded";
           const manualRun: SerializedBulkSyncRun = {
             status: finalStatus,
             triggerMode: "manual",
@@ -247,7 +257,7 @@ export function GoldListsClient({
             accountsRemaining: remaining,
             startedAt: completedIso,
             finishedAt: completedIso,
-            visibilityGapNote: `${totalProcessed} account(s), ${totalInserted} new${totalUpdated > 0 ? `, ${totalUpdated} refreshed` : ""}`,
+            visibilityGapNote: `${totalSucceeded} synced${totalFailed > 0 ? `, ${totalFailed} failed` : ""}, ${totalInserted} new${totalUpdated > 0 ? `, ${totalUpdated} refreshed` : ""}`,
             errorSummary:
               totalErrors > 0 ? `${totalErrors} contact error(s)` : null,
           };
@@ -255,6 +265,7 @@ export function GoldListsClient({
           setSyncHealth((prev) => ({
             lastAutoRun: prev?.lastAutoRun ?? null,
             lastManualRun: manualRun,
+            lastUnknownTriggerRun: prev?.lastUnknownTriggerRun ?? null,
             lastSuccessfulRun:
               finalStatus === "succeeded"
                 ? manualRun
@@ -262,17 +273,22 @@ export function GoldListsClient({
             lastAnyRun: manualRun,
             isOverdue: finalStatus === "succeeded" ? false : prev?.isOverdue ?? true,
             isAutoOverdue: prev?.isAutoOverdue ?? true,
-            hasIncompleteRun: finalStatus === "incomplete",
+            hasIncompleteRun:
+              finalStatus === "incomplete" || remaining > 0,
             accountsRemaining: remaining,
           }));
           setSyncNotice(
-            `Synced ${totalProcessed} active Gold account(s): ${totalInserted} new interaction(s)${
+            `Synced ${totalSucceeded} of ${totalProcessed} active Gold account(s): ${totalInserted} new interaction(s)${
               totalUpdated > 0 ? `, ${totalUpdated} refreshed` : ""
             }${
               totalFlagged > 0
                 ? `, ${totalFlagged} follow-up action(s) flagged for reply review`
                 : ""
-            }${totalErrors > 0 ? ` (${totalErrors} contact error(s))` : ""}.`,
+            }${
+              totalFailed > 0 || totalErrors > 0
+                ? ` (${totalFailed} failed account(s), ${totalErrors} error(s))`
+                : ""
+            }.`,
           );
           router.refresh();
           break;
@@ -669,8 +685,20 @@ export function GoldListsClient({
                     syncHealth.lastManualRun.startedAt,
                 ).toLocaleString("en-GB")}{" "}
                 ({syncHealth.lastManualRun.recordsRead} checked)
+                {(syncHealth.lastManualRun.accountsRemaining ?? 0) > 0
+                  ? ` (${syncHealth.lastManualRun.accountsRemaining} remaining)`
+                  : ""}
               </strong>
-            ) : lastBulkSync ? (
+            ) : syncHealth?.lastUnknownTriggerRun ? (
+              <span className="text-muted">
+                historical run (trigger unknown) ·{" "}
+                {syncHealth.lastUnknownTriggerRun.status.toUpperCase()} at{" "}
+                {new Date(
+                  syncHealth.lastUnknownTriggerRun.finishedAt ??
+                    syncHealth.lastUnknownTriggerRun.startedAt,
+                ).toLocaleString("en-GB")}
+              </span>
+            ) : lastBulkSync && lastBulkSync.triggerMode === "manual" ? (
               <strong className="text-foreground">
                 {new Date(
                   lastBulkSync.finishedAt ?? lastBulkSync.startedAt,

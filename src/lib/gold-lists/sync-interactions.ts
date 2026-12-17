@@ -277,24 +277,27 @@ export async function syncGoldAccountInteractions(
       : "";
 
   if (personLinkIds.length === 0) {
-    const note =
-      params.refreshRecords && recordRefreshParts.length > 0
+    const hasErrors = errors.length > 0;
+    const note = hasErrors
+      ? `Failed Folk refresh: ${errors.join("; ")}. No contacts mapped yet for activity sync.`
+      : params.refreshRecords && recordRefreshParts.length > 0
         ? `${recordPrefix}No contacts mapped yet for activity sync.`
         : params.refreshRecords
           ? `Checked Folk company record (${recordsChecked} record checked, no new field changes). Map at least one contact to sync activity.`
           : "No Folk decision-makers mapped to this account yet; map at least one contact to sync Folk interactions.";
     const now = new Date();
+    // Never advance lastInteractionsSyncAt when Folk refresh failed, so retries keep picking this account up.
     await db
       .update(schema.goldAccounts)
       .set({
-        lastInteractionsSyncAt: now,
+        ...(hasErrors ? {} : { lastInteractionsSyncAt: now }),
         lastInteractionsSyncNote: note,
         updatedAt: now,
       })
       .where(eq(schema.goldAccounts.id, params.goldAccountId));
 
     return {
-      ok: errors.length === 0,
+      ok: !hasErrors,
       goldAccountId: params.goldAccountId,
       contactsSynced: 0,
       recordsRead: 0,
@@ -648,6 +651,8 @@ export async function syncAllActiveGoldAccountInteractions(
       .select({
         id: schema.goldAccounts.id,
         lastInteractionsSyncAt: schema.goldAccounts.lastInteractionsSyncAt,
+        lastInteractionsSyncNote: schema.goldAccounts.lastInteractionsSyncNote,
+        updatedAt: schema.goldAccounts.updatedAt,
       })
       .from(schema.goldAccounts)
       .where(eq(schema.goldAccounts.status, "active")),
@@ -658,21 +663,43 @@ export async function syncAllActiveGoldAccountInteractions(
       ? startedAt.getTime() - params.staleAfterMinutes * 60_000
       : null;
 
+  function isFailedAttemptNote(note: string | null | undefined): boolean {
+    if (!note) return false;
+    return note.startsWith("Partial sync") || note.startsWith("Failed ");
+  }
+
   const eligible = activeAccounts
     .filter((acc) => {
       if (staleCutoffMs === null) return true;
       if (!acc.lastInteractionsSyncAt) return true;
       return acc.lastInteractionsSyncAt.getTime() < staleCutoffMs;
     })
-    .sort(
-      (a, b) =>
+    .sort((a, b) => {
+      // Process non-failing/unattempted accounts before retry-tier failed accounts
+      // so repeated failures cannot starve healthy accounts across sweeps, while
+      // failed accounts remain eligible and rotate oldest-attempt-first.
+      const aFailed = isFailedAttemptNote(a.lastInteractionsSyncNote);
+      const bFailed = isFailedAttemptNote(b.lastInteractionsSyncNote);
+      if (aFailed !== bFailed) {
+        return aFailed ? 1 : -1;
+      }
+      if (aFailed && bFailed) {
+        const aAttemptMs =
+          a.updatedAt?.getTime() ?? a.lastInteractionsSyncAt?.getTime() ?? 0;
+        const bAttemptMs =
+          b.updatedAt?.getTime() ?? b.lastInteractionsSyncAt?.getTime() ?? 0;
+        return aAttemptMs - bAttemptMs;
+      }
+      return (
         (a.lastInteractionsSyncAt?.getTime() ?? 0) -
-        (b.lastInteractionsSyncAt?.getTime() ?? 0),
-    );
+        (b.lastInteractionsSyncAt?.getTime() ?? 0)
+      );
+    });
 
   const batch = eligible.slice(0, batchSize);
   let nextIndex = 0;
-  let accountsProcessed = 0;
+  let accountsSucceeded = 0;
+  let accountsFailed = 0;
   let contactsSynced = 0;
   let recordsRead = 0;
   let insertedCount = 0;
@@ -704,45 +731,67 @@ export async function syncAllActiveGoldAccountInteractions(
             recordPerAccountAudit: false,
             preloaded,
           });
-          accountsProcessed += 1;
           contactsSynced += res.contactsSynced;
           recordsRead += res.recordsRead;
           insertedCount += res.insertedCount;
           updatedCount += res.updatedCount;
           restrictedCount += res.restrictedCount;
           actionsFlaggedForReview += res.actionsFlaggedForReview;
-          if (res.errors.length > 0) {
-            errors.push(...res.errors);
+          if (!res.ok || res.errors.length > 0) {
+            accountsFailed += 1;
+            if (res.errors.length > 0) {
+              errors.push(...res.errors);
+            } else {
+              errors.push(`${target.id}: Account sync failed`);
+            }
+          } else {
+            accountsSucceeded += 1;
           }
         } catch (err) {
-          accountsProcessed += 1;
-          errors.push(
-            `${target.id}: ${err instanceof Error ? err.message : "Sync failed"}`,
-          );
+          accountsFailed += 1;
+          const message = err instanceof Error ? err.message : "Sync failed";
+          errors.push(`${target.id}: ${message}`);
+          try {
+            const failedAt = new Date();
+            await db
+              .update(schema.goldAccounts)
+              .set({
+                lastInteractionsSyncNote: `Failed sync: ${message.slice(0, 300)}`,
+                updatedAt: failedAt,
+              })
+              .where(eq(schema.goldAccounts.id, target.id));
+          } catch {
+            // Ignore secondary failure while recording retry note.
+          }
         }
       }
     }),
   );
 
-  const remainingCount = Math.max(0, eligible.length - accountsProcessed);
+  const accountsAttempted = accountsSucceeded + accountsFailed;
+  const accountsUnattempted = Math.max(0, eligible.length - accountsAttempted);
+  const remainingCount = accountsUnattempted + accountsFailed;
   const finishedAt = new Date();
   const triggerMode =
     params.triggerMode ?? (params.actorType === "system" ? "automatic" : "manual");
   const status = classifyBulkSyncStatus({
-    accountsProcessed,
+    accountsSucceeded,
+    accountsFailed,
+    accountsUnattempted,
     remainingCount,
     errorCount: errors.length,
   });
 
   const noteParts = [
-    `${accountsProcessed}/${eligible.length} account(s) processed`,
+    `${accountsSucceeded}/${eligible.length} account(s) synced`,
+    ...(accountsFailed > 0 ? [`${accountsFailed} failed (retryable)`] : []),
     `${insertedCount} new`,
   ];
   if (updatedCount > 0) {
     noteParts.push(`${updatedCount} refreshed`);
   }
-  if (remainingCount > 0) {
-    noteParts.push(`${remainingCount} remaining for next sweep`);
+  if (accountsUnattempted > 0) {
+    noteParts.push(`${accountsUnattempted} unattempted for next sweep`);
   }
   if (restrictedCount > 0) {
     noteParts.push(`${restrictedCount} privacy-restricted`);
@@ -781,7 +830,10 @@ export async function syncAllActiveGoldAccountInteractions(
     newValue: {
       triggerMode,
       status,
-      accountsProcessed,
+      accountsProcessed: accountsAttempted,
+      accountsSucceeded,
+      accountsFailed,
+      accountsUnattempted,
       remainingCount,
       contactsSynced,
       recordsRead,
@@ -799,7 +851,10 @@ export async function syncAllActiveGoldAccountInteractions(
     status,
     triggerMode,
     totalEligible: eligible.length,
-    accountsProcessed,
+    accountsProcessed: accountsAttempted,
+    accountsSucceeded,
+    accountsFailed,
+    accountsUnattempted,
     remainingCount,
     contactsSynced,
     recordsRead,

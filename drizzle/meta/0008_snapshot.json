@@ -1,5 +1,5 @@
 {
-  "id": "d89c0059-5f8c-4051-9305-e01c230d06a1",
+  "id": "30137fcc-3be1-4c05-91bb-7e16cb67d7d1",
   "prevId": "1ff914a5-c009-418d-a9f7-6cb6fc1f2475",
   "version": "7",
   "dialect": "postgresql",
@@ -2873,8 +2873,7 @@
           "name": "trigger_mode",
           "type": "text",
           "primaryKey": false,
-          "notNull": true,
-          "default": "'manual'"
+          "notNull": false
         },
         "status": {
           "name": "status",
@@ -2922,7 +2921,30 @@
           "notNull": false
         }
       },
-      "indexes": {},
+      "indexes": {
+        "sync_runs_active_lock_uidx": {
+          "name": "sync_runs_active_lock_uidx",
+          "columns": [
+            {
+              "expression": "source",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "scope",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "where": "\"sync_runs\".\"status\" = 'running'",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
       "foreignKeys": {},
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},

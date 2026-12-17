@@ -13,6 +13,13 @@ import {
 } from "@/lib/warm-list/matching";
 import { normalizeWarmName } from "@/lib/warm-list/rules";
 
+export interface WarmExistingRowCandidate {
+  id: string;
+  fullName: string;
+  companyOrRole: string | null;
+  folkPersonLinkId: string | null;
+}
+
 export interface WarmImportPreviewRow {
   rowIndex: number;
   rowNumber: number;
@@ -38,6 +45,20 @@ export interface WarmImportPreviewRow {
   alreadyExists: boolean;
   existingWarmId: string | null;
   existingHasConfirmedLink: boolean;
+  existingMatchKind: "folk_id" | "name_company" | "ambiguous" | "none";
+  requiresResolution: boolean;
+  resolutionReason: string | null;
+  existingCandidates: WarmExistingRowCandidate[];
+  selectedResolution: string | null;
+}
+
+interface ExistingWarmRowRecord extends WarmExistingRowCandidate {
+  ownerUserId?: string | null;
+  sharedWithBothFounders?: boolean;
+  nextFollowUpDate?: Date | null;
+  nextAction?: string | null;
+  lastTouchpointSummary?: string | null;
+  notes?: string | null;
 }
 
 function buildNameCompanyKey(
@@ -56,6 +77,7 @@ export async function runWarmListImport(
     founders: WarmImportFounderRef[];
     founderUserId: string | null;
     selectedLinks?: Record<string, string | null>;
+    selectedResolutions?: Record<string, string>;
     now?: Date;
   },
 ) {
@@ -84,6 +106,12 @@ export async function runWarmListImport(
         fullName: schema.warmListItems.fullName,
         companyOrRole: schema.warmListItems.companyOrRole,
         folkPersonLinkId: schema.warmListItems.folkPersonLinkId,
+        ownerUserId: schema.warmListItems.ownerUserId,
+        sharedWithBothFounders: schema.warmListItems.sharedWithBothFounders,
+        nextFollowUpDate: schema.warmListItems.nextFollowUpDate,
+        nextAction: schema.warmListItems.nextAction,
+        lastTouchpointSummary: schema.warmListItems.lastTouchpointSummary,
+        notes: schema.warmListItems.notes,
       })
       .from(schema.warmListItems),
   ]);
@@ -101,43 +129,33 @@ export async function runWarmListImport(
       : null,
   }));
 
-  const existingByFolkId = new Map<
-    string,
-    { id: string; folkPersonLinkId: string | null }
-  >();
-  const existingByNameCompany = new Map<
-    string,
-    { id: string; folkPersonLinkId: string | null }
-  >();
-  const existingByNameOnly = new Map<
-    string,
-    Array<{ id: string; folkPersonLinkId: string | null }>
-  >();
+  const existingById = new Map<string, ExistingWarmRowRecord>();
+  const existingByFolkId = new Map<string, ExistingWarmRowRecord>();
+  const existingByNameCompanyList = new Map<string, ExistingWarmRowRecord[]>();
+  const existingByNameOnly = new Map<string, ExistingWarmRowRecord[]>();
 
-  for (const row of existingRows) {
+  for (const row of existingRows as ExistingWarmRowRecord[]) {
+    existingById.set(row.id, row);
     if (row.folkPersonLinkId) {
-      existingByFolkId.set(row.folkPersonLinkId, {
-        id: row.id,
-        folkPersonLinkId: row.folkPersonLinkId,
-      });
+      existingByFolkId.set(row.folkPersonLinkId, row);
     }
-    const ncKey = buildNameCompanyKey(row.fullName, row.companyOrRole);
-    if (!existingByNameCompany.has(ncKey)) {
-      existingByNameCompany.set(ncKey, {
-        id: row.id,
-        folkPersonLinkId: row.folkPersonLinkId,
-      });
+    if (row.companyOrRole && normalizeWarmName(row.companyOrRole)) {
+      const ncKey = buildNameCompanyKey(row.fullName, row.companyOrRole);
+      const ncList = existingByNameCompanyList.get(ncKey) ?? [];
+      ncList.push(row);
+      existingByNameCompanyList.set(ncKey, ncList);
     }
     const nameKey = normalizeWarmName(row.fullName);
     if (nameKey) {
       const list = existingByNameOnly.get(nameKey) ?? [];
-      list.push({ id: row.id, folkPersonLinkId: row.folkPersonLinkId });
+      list.push(row);
       existingByNameOnly.set(nameKey, list);
     }
   }
 
   const parsed = parseWarmListCsv(params.csvText, params.founders, now);
   const selectedLinks = params.selectedLinks ?? {};
+  const selectedResolutions = params.selectedResolutions ?? {};
 
   const previewRows: WarmImportPreviewRow[] = parsed.rows.map((row, idx) => {
     const match = matchWarmContactToFolk(
@@ -159,33 +177,134 @@ export async function runWarmListImport(
       ? selectedLinks[String(idx)] ?? null
       : match.autoLinkPersonId;
 
-    let existingMatch =
-      (chosenPersonId ? existingByFolkId.get(chosenPersonId) : undefined) ??
-      existingByNameCompany.get(
-        buildNameCompanyKey(row.fullName, row.companyOrRole),
+    const chosenResolution = selectedResolutions[String(idx)] ?? null;
+    const resolvedUpdateId =
+      chosenResolution && chosenResolution.startsWith("update:")
+        ? chosenResolution.slice("update:".length)
+        : null;
+
+    let existingMatch: ExistingWarmRowRecord | undefined;
+    let existingMatchKind: WarmImportPreviewRow["existingMatchKind"] = "none";
+    let requiresResolution = false;
+    let resolutionReason: string | null = null;
+    let existingCandidates: WarmExistingRowCandidate[] = [];
+
+    const byFolkId = chosenPersonId
+      ? existingByFolkId.get(chosenPersonId)
+      : undefined;
+
+    if (byFolkId) {
+      existingMatch = byFolkId;
+      existingMatchKind = "folk_id";
+    } else {
+      const hasCompany = Boolean(
+        row.companyOrRole && normalizeWarmName(row.companyOrRole),
+      );
+      const ncMatches = hasCompany
+        ? existingByNameCompanyList.get(
+            buildNameCompanyKey(row.fullName, row.companyOrRole),
+          ) ?? []
+        : [];
+      const nameMatches =
+        existingByNameOnly.get(normalizeWarmName(row.fullName)) ?? [];
+      const uncompaniedExistingMatches = nameMatches.filter(
+        (c) => !c.companyOrRole || !normalizeWarmName(c.companyOrRole),
       );
 
-    if (!existingMatch && !row.companyOrRole) {
-      const nameCandidates =
-        existingByNameOnly.get(normalizeWarmName(row.fullName)) ?? [];
-      if (nameCandidates.length === 1) {
-        existingMatch = nameCandidates[0];
+      if (ncMatches.length > 0) {
+        const conflicting = Boolean(chosenPersonId)
+          ? ncMatches.filter(
+              (c) =>
+                c.folkPersonLinkId !== null &&
+                c.folkPersonLinkId !== chosenPersonId,
+            )
+          : [];
+        if (conflicting.length > 0) {
+          requiresResolution = true;
+          existingMatchKind = "ambiguous";
+          existingCandidates = ncMatches.map((c) => ({
+            id: c.id,
+            fullName: c.fullName,
+            companyOrRole: c.companyOrRole,
+            folkPersonLinkId: c.folkPersonLinkId,
+          }));
+          resolutionReason =
+            "Incoming confirmed Folk identity conflicts with an existing Warm List row at the same company";
+        } else if (ncMatches.length === 1) {
+          existingMatch = ncMatches[0];
+          existingMatchKind = "name_company";
+        } else {
+          requiresResolution = true;
+          existingMatchKind = "ambiguous";
+          existingCandidates = ncMatches.map((c) => ({
+            id: c.id,
+            fullName: c.fullName,
+            companyOrRole: c.companyOrRole,
+            folkPersonLinkId: c.folkPersonLinkId,
+          }));
+          resolutionReason =
+            "Multiple existing Warm List rows share this name and company";
+        }
+      } else if (!hasCompany && nameMatches.length > 0) {
+        const hasFolkConflict =
+          Boolean(chosenPersonId) &&
+          nameMatches.some(
+            (c) =>
+              c.folkPersonLinkId !== null &&
+              c.folkPersonLinkId !== chosenPersonId,
+          );
+        requiresResolution = true;
+        existingMatchKind = "ambiguous";
+        existingCandidates = nameMatches.map((c) => ({
+          id: c.id,
+          fullName: c.fullName,
+          companyOrRole: c.companyOrRole,
+          folkPersonLinkId: c.folkPersonLinkId,
+        }));
+        resolutionReason = hasFolkConflict
+          ? "Company missing and incoming confirmed Folk identity conflicts with existing contact(s) of the same name"
+          : "Company missing; cannot automatically match existing contact by name alone";
+      } else if (hasCompany && uncompaniedExistingMatches.length > 0) {
+        requiresResolution = true;
+        existingMatchKind = "ambiguous";
+        existingCandidates = uncompaniedExistingMatches.map((c) => ({
+          id: c.id,
+          fullName: c.fullName,
+          companyOrRole: c.companyOrRole,
+          folkPersonLinkId: c.folkPersonLinkId,
+        }));
+        resolutionReason =
+          "Existing Warm List contact with this name has no company recorded";
+      }
+    }
+
+    if (requiresResolution && chosenResolution) {
+      if (chosenResolution === "create_new") {
+        existingMatch = undefined;
+      } else if (resolvedUpdateId && existingById.has(resolvedUpdateId)) {
+        existingMatch = existingById.get(resolvedUpdateId);
       }
     }
 
     return {
       ...row,
       rowIndex: idx,
-      matchStatus: hasExplicitSelection && chosenPersonId ? "confirmed" : match.status,
+      matchStatus:
+        hasExplicitSelection && chosenPersonId ? "confirmed" : match.status,
       matchReason:
         hasExplicitSelection && chosenPersonId
           ? "Confirmed manually in import preview"
           : match.reason,
       matchedFolkPersonLinkId: chosenPersonId,
       candidates: match.candidates,
-      alreadyExists: Boolean(existingMatch),
+      alreadyExists: Boolean(existingMatch) || requiresResolution,
       existingWarmId: existingMatch?.id ?? null,
       existingHasConfirmedLink: Boolean(existingMatch?.folkPersonLinkId),
+      existingMatchKind,
+      requiresResolution,
+      resolutionReason,
+      existingCandidates,
+      selectedResolution: chosenResolution,
     };
   });
 
@@ -205,6 +324,9 @@ export async function runWarmListImport(
     (r) => r.matchedFolkPersonLinkId !== null,
   ).length;
   const existingCount = previewRows.filter((r) => r.alreadyExists).length;
+  const resolutionRequiredCount = previewRows.filter(
+    (r) => r.requiresResolution,
+  ).length;
 
   if (params.mode === "preview") {
     return {
@@ -217,6 +339,7 @@ export async function runWarmListImport(
         ambiguousCount,
         unmatchedCount,
         existingCount,
+        resolutionRequiredCount,
       },
       rows: previewRows,
     };
@@ -225,6 +348,7 @@ export async function runWarmListImport(
   let created = 0;
   let updated = 0;
   let skipped = 0;
+  let unresolvedSkipped = 0;
   const seenKeys = new Set<string>();
 
   for (const row of previewRows) {
@@ -237,6 +361,19 @@ export async function runWarmListImport(
     }
     seenKeys.add(dedupeKey);
 
+    if (row.requiresResolution) {
+      const resChoice = row.selectedResolution;
+      const isCreateNew = resChoice === "create_new";
+      const isExplicitUpdate =
+        Boolean(resChoice && resChoice.startsWith("update:")) &&
+        Boolean(row.existingWarmId);
+      if (!isCreateNew && !isExplicitUpdate) {
+        skipped += 1;
+        unresolvedSkipped += 1;
+        continue;
+      }
+    }
+
     const parsedDate = row.nextFollowUpDate
       ? new Date(row.nextFollowUpDate)
       : null;
@@ -245,8 +382,13 @@ export async function runWarmListImport(
       String(row.rowIndex),
     );
 
-    if (row.existingWarmId) {
-      if (!params.overwriteExisting) {
+    if (row.existingWarmId && row.selectedResolution !== "create_new") {
+      const explicitlyResolvedUpdate = Boolean(
+        row.requiresResolution &&
+          row.selectedResolution &&
+          row.selectedResolution.startsWith("update:"),
+      );
+      if (!params.overwriteExisting && !explicitlyResolvedUpdate) {
         skipped += 1;
         continue;
       }
@@ -254,27 +396,40 @@ export async function runWarmListImport(
       // Never overwrite an existing confirmed Folk link via name match;
       // only update folkPersonLinkId if the founder explicitly chose a link
       // in preview OR no link existed yet and a confirmed match was resolved.
-      const existingRecord = existingRows.find(
-        (er) => er.id === row.existingWarmId,
-      );
+      const existingRecord = existingById.get(row.existingWarmId);
       const nextFolkLinkId = hasExplicitSelection
         ? row.matchedFolkPersonLinkId
         : existingRecord?.folkPersonLinkId ?? row.matchedFolkPersonLinkId;
+
+      const hasCsvOwnership =
+        row.sharedWithBothFounders || row.ownerUserId !== null;
+      const preservedOwnerUserId = hasCsvOwnership
+        ? row.sharedWithBothFounders
+          ? null
+          : row.ownerUserId
+        : existingRecord?.ownerUserId ?? null;
+      const preservedSharedOwner = hasCsvOwnership
+        ? row.sharedWithBothFounders
+        : existingRecord?.sharedWithBothFounders ?? false;
 
       await db
         .update(schema.warmListItems)
         .set({
           folkPersonLinkId: nextFolkLinkId,
-          companyOrRole: row.companyOrRole,
-          ownerUserId: row.sharedWithBothFounders ? null : row.ownerUserId,
-          sharedWithBothFounders: row.sharedWithBothFounders,
+          companyOrRole: row.companyOrRole ?? existingRecord?.companyOrRole ?? null,
+          ownerUserId: preservedOwnerUserId,
+          sharedWithBothFounders: preservedSharedOwner,
           relationshipType: row.relationshipType,
           temperature: row.temperature,
           status: row.status,
-          nextFollowUpDate: parsedDate,
-          nextAction: row.nextAction,
-          lastTouchpointSummary: row.lastTouchpointSummary,
-          notes: row.notes,
+          nextFollowUpDate:
+            parsedDate ?? existingRecord?.nextFollowUpDate ?? null,
+          nextAction: row.nextAction ?? existingRecord?.nextAction ?? null,
+          lastTouchpointSummary:
+            row.lastTouchpointSummary ??
+            existingRecord?.lastTouchpointSummary ??
+            null,
+          notes: row.notes ?? existingRecord?.notes ?? null,
           updatedAt: now,
         })
         .where(eq(schema.warmListItems.id, row.existingWarmId));
@@ -311,6 +466,7 @@ export async function runWarmListImport(
       created,
       updated,
       skipped,
+      unresolvedSkipped,
       matchedFolkCount,
       confirmedCount,
       suggestedCount,
@@ -324,6 +480,7 @@ export async function runWarmListImport(
     created,
     updated,
     skipped,
+    unresolvedSkipped,
     matchedFolkCount,
     confirmedCount,
     suggestedCount,

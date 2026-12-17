@@ -339,4 +339,152 @@ describe("Warm List rules & CSV parser", () => {
     expect(inserts[0]?.companyOrRole).toBe("Acme Retail");
     expect(inserts[0]?.folkPersonLinkId).toBeNull();
   });
+
+  it("blocks conflicting confirmed Folk IDs and missing-company name matches from overwriting existing metadata", async () => {
+    const existingFollowUp = new Date("2027-01-12T09:00:00.000Z");
+    const existingWarmRows = [
+      {
+        id: "warm_mg",
+        fullName: "Laura Brown",
+        companyOrRole: "M&G plc",
+        folkPersonLinkId: "11111111-1111-4111-8111-111111111111",
+        ownerUserId: "user_tim",
+        sharedWithBothFounders: false,
+        nextFollowUpDate: existingFollowUp,
+        nextAction: "Send dinner invite",
+        lastTouchpointSummary: "Coffee in Nov",
+        notes: "Existing founder note",
+      },
+      {
+        id: "warm_partner",
+        fullName: "Alex Taylor",
+        companyOrRole: "River Media",
+        folkPersonLinkId: null,
+        ownerUserId: "user_ben",
+        sharedWithBothFounders: false,
+        nextFollowUpDate: existingFollowUp,
+        nextAction: "Check Q1 budget",
+        lastTouchpointSummary: "Call 3 Dec",
+        notes: "Preserved secret context",
+      },
+    ];
+    const folkPeople = [
+      {
+        id: "11111111-1111-4111-8111-111111111111",
+        folkPersonId: "per_laura_mg",
+        fullName: "Laura Brown",
+        email: "laura.brown@mandg.com",
+        linkedinUrl: null,
+        jobTitle: "Marketing Director",
+        folkCompanyLinkId: "cmp_1",
+      },
+      {
+        id: "22222222-2222-4222-8222-222222222222",
+        folkPersonId: "per_laura_other",
+        fullName: "Laura Brown",
+        email: "laura@otherbrand.co.uk",
+        linkedinUrl: null,
+        jobTitle: "VP Marketing",
+        folkCompanyLinkId: "cmp_2",
+      },
+    ];
+    const folkCompanies = [
+      { id: "cmp_1", name: "M&G plc" },
+      { id: "cmp_2", name: "Other Brand" },
+    ];
+
+    const updates: Array<Record<string, unknown>> = [];
+    const inserts: Array<Record<string, unknown>> = [];
+    const db = {
+      select: () => ({
+        from: (table: unknown) => {
+          if (table === schema.folkPeopleLink) return Promise.resolve(folkPeople);
+          if (table === schema.folkCompaniesLink) return Promise.resolve(folkCompanies);
+          if (table === schema.warmListItems) return Promise.resolve(existingWarmRows);
+          return Promise.resolve([]);
+        },
+      }),
+      update: () => ({
+        set: (patch: Record<string, unknown>) => ({
+          where: async () => {
+            updates.push(patch);
+            return [];
+          },
+        }),
+      }),
+      insert: () => ({
+        values: async (val: Record<string, unknown>) => {
+          inserts.push(val);
+          return [];
+        },
+      }),
+    } as unknown as AppDatabase;
+
+    const csv = [
+      "Name,Company / role,Owner,Lead / Partner,Temperature,Status,Follow-up,Notes,Email",
+      // Conflict 1: same name & company, but Email confirms DIFFERENT Folk person (per_laura_other)
+      "Laura Brown,M&G plc,Ben,Lead,Warm,Keep intouch,,Should not overwrite,laura@otherbrand.co.uk",
+      // Conflict 2: missing company, same name as Alex Taylor at River Media
+      "Alex Taylor,,Tim,Lead,Cold,Keep intouch,,Missing company row,",
+      // Conflict 3: identical name to Alex Taylor with matching company, blank owner/follow-up/notes
+      "Alex Taylor,River Media,,Lead,Hot,Keep intouch,,,",
+    ].join("\n");
+
+    const preview = await runWarmListImport(db, {
+      csvText: csv,
+      mode: "preview",
+      overwriteExisting: true,
+      founders: FOUNDERS,
+      founderUserId: "user_tim",
+      now: fixedNow,
+    });
+
+    expect(preview.mode).toBe("preview");
+    if (preview.mode !== "preview") throw new Error("Expected preview result");
+
+    expect(preview.rows[0]?.requiresResolution).toBe(true);
+    expect(preview.rows[0]?.existingWarmId).toBeNull();
+    expect(preview.rows[0]?.resolutionReason).toContain("conflicts");
+
+    expect(preview.rows[1]?.requiresResolution).toBe(true);
+    expect(preview.rows[1]?.existingWarmId).toBeNull();
+    expect(preview.rows[1]?.resolutionReason).toContain("Company missing");
+
+    expect(preview.rows[2]?.requiresResolution).toBe(false);
+    expect(preview.rows[2]?.existingWarmId).toBe("warm_partner");
+
+    const applyUnresolved = await runWarmListImport(db, {
+      csvText: csv,
+      mode: "apply",
+      overwriteExisting: true,
+      founders: FOUNDERS,
+      founderUserId: "user_tim",
+      now: fixedNow,
+    });
+
+    expect(applyUnresolved.skipped).toBe(2);
+    expect(applyUnresolved.unresolvedSkipped).toBe(2);
+    expect(applyUnresolved.updated).toBe(1);
+    expect(inserts).toHaveLength(0);
+    // Row 0 conflicting Folk ID never touched warm_mg; only warm_partner updated while preserving fields
+    expect(updates).toHaveLength(1);
+    expect(updates[0]?.ownerUserId).toBe("user_ben");
+    expect(updates[0]?.nextFollowUpDate).toEqual(existingFollowUp);
+    expect(updates[0]?.notes).toBe("Preserved secret context");
+
+    // Explicit resolution allows creating conflicting identity as a separate Warm List contact
+    const applyResolved = await runWarmListImport(db, {
+      csvText: csv,
+      mode: "apply",
+      overwriteExisting: true,
+      founders: FOUNDERS,
+      founderUserId: "user_tim",
+      selectedResolutions: {
+        "0": "create_new",
+      },
+      now: fixedNow,
+    });
+    expect(applyResolved.created).toBe(1);
+    expect(inserts[0]?.folkPersonLinkId).toBe("22222222-2222-4222-8222-222222222222");
+  });
 });

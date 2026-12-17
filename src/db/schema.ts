@@ -1,3 +1,4 @@
+import { sql } from "drizzle-orm";
 import {
   boolean,
   index,
@@ -100,24 +101,29 @@ export const folkPeopleLink = pgTable("folk_people_link", {
   updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
 });
 
-export const syncRuns = pgTable("sync_runs", {
-  id: uuid("id").defaultRandom().primaryKey(),
-  source: text("source").notNull(),
-  scope: text("scope").notNull(),
-  triggerMode: text("trigger_mode")
-    .$type<"automatic" | "manual">()
-    .notNull()
-    .default("manual"),
-  status: text("status")
-    .$type<"running" | "succeeded" | "partial" | "incomplete" | "failed">()
-    .notNull(),
-  recordsRead: integer("records_read").notNull().default(0),
-  accountsRemaining: integer("accounts_remaining").notNull().default(0),
-  visibilityGapNote: text("visibility_gap_note"),
-  errorSummary: text("error_summary"),
-  startedAt: timestamp("started_at", { withTimezone: true }).defaultNow().notNull(),
-  finishedAt: timestamp("finished_at", { withTimezone: true }),
-});
+export const syncRuns = pgTable(
+  "sync_runs",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    source: text("source").notNull(),
+    scope: text("scope").notNull(),
+    triggerMode: text("trigger_mode").$type<"automatic" | "manual">(),
+    status: text("status")
+      .$type<"running" | "succeeded" | "partial" | "incomplete" | "failed">()
+      .notNull(),
+    recordsRead: integer("records_read").notNull().default(0),
+    accountsRemaining: integer("accounts_remaining").notNull().default(0),
+    visibilityGapNote: text("visibility_gap_note"),
+    errorSummary: text("error_summary"),
+    startedAt: timestamp("started_at", { withTimezone: true }).defaultNow().notNull(),
+    finishedAt: timestamp("finished_at", { withTimezone: true }),
+  },
+  (table) => [
+    uniqueIndex("sync_runs_active_lock_uidx")
+      .on(table.source, table.scope)
+      .where(sql`${table.status} = 'running'`),
+  ],
+);
 
 export const breakfastEvents = pgTable("breakfast_events", {
   id: uuid("id").defaultRandom().primaryKey(),

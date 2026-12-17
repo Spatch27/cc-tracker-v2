@@ -12,6 +12,7 @@ const importWarmSchema = z.object({
   mode: z.enum(["preview", "apply"]).default("preview"),
   overwriteExisting: z.boolean().default(false),
   selectedLinks: z.record(z.string().uuid().nullable()).optional(),
+  selectedResolutions: z.record(z.string().min(1).max(120)).optional(),
 });
 
 export async function POST(request: Request) {
@@ -35,6 +36,7 @@ export async function POST(request: Request) {
       founders,
       founderUserId: founder.userId,
       selectedLinks: body.selectedLinks,
+      selectedResolutions: body.selectedResolutions,
     });
 
     return Response.json(result);

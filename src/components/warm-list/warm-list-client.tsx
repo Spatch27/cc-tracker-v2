@@ -62,6 +62,14 @@ interface PreviewRow {
   matchedFolkPersonLinkId: string | null;
   candidates: WarmMatchCandidate[];
   alreadyExists: boolean;
+  requiresResolution?: boolean;
+  resolutionReason?: string | null;
+  existingCandidates?: Array<{
+    id: string;
+    fullName: string;
+    companyOrRole: string | null;
+    folkPersonLinkId: string | null;
+  }>;
 }
 
 interface ImportPreviewResponse {
@@ -77,6 +85,7 @@ interface ImportPreviewResponse {
     ambiguousCount?: number;
     unmatchedCount?: number;
     existingCount: number;
+    resolutionRequiredCount?: number;
   };
   rows: PreviewRow[];
 }
@@ -230,6 +239,9 @@ export function WarmListClient({
   const [selectedImportLinks, setSelectedImportLinks] = useState<
     Record<string, string | null>
   >({});
+  const [selectedImportResolutions, setSelectedImportResolutions] = useState<
+    Record<string, string>
+  >({});
   const [importBusy, setImportBusy] = useState(false);
 
   // Read-only link audit state
@@ -343,6 +355,7 @@ export function WarmListClient({
       }
       setImportPreview(data);
       setSelectedImportLinks({});
+      setSelectedImportResolutions({});
     } finally {
       setImportBusy(false);
     }
@@ -361,6 +374,7 @@ export function WarmListClient({
           mode: "apply",
           overwriteExisting,
           selectedLinks: selectedImportLinks,
+          selectedResolutions: selectedImportResolutions,
         }),
       });
       const data = await res.json().catch(() => ({}));
@@ -375,9 +389,10 @@ export function WarmListClient({
       setCsvText("");
       setImportPreview(null);
       setSelectedImportLinks({});
+      setSelectedImportResolutions({});
       setBanner({
         kind: "info",
-        text: `Imported Warm List: ${data.created} created, ${data.updated} updated, ${data.skipped} skipped (${data.matchedFolkCount} linked to Folk contacts).`,
+        text: `Imported Warm List: ${data.created} created, ${data.updated} updated, ${data.skipped} skipped${data.unresolvedSkipped ? ` (${data.unresolvedSkipped} awaiting conflict resolution)` : ""} (${data.matchedFolkCount} linked to Folk contacts).`,
       });
       await refreshItems();
     } finally {
@@ -1720,6 +1735,14 @@ export function WarmListClient({
                       {importPreview.summary.existingCount} already on Warm List
                     </span>
                   )}
+                  {(importPreview.summary.resolutionRequiredCount ?? 0) > 0 && (
+                    <span className="text-danger">
+                      <strong>
+                        {importPreview.summary.resolutionRequiredCount}
+                      </strong>{" "}
+                      conflict / ambiguous (skipped unless resolved)
+                    </span>
+                  )}
                 </div>
 
                 <div className="max-h-56 overflow-y-auto rounded-lg border border-border">
@@ -1802,6 +1825,51 @@ export function WarmListClient({
                                       </option>
                                     ))}
                                   </select>
+                                )}
+                                {row.requiresResolution && (
+                                  <div className="w-full space-y-1 pt-0.5">
+                                    <p className="text-[10px] text-danger">
+                                      {row.resolutionReason ??
+                                        "Manual resolution required"}
+                                    </p>
+                                    <select
+                                      aria-label={`Resolution for ${row.fullName}`}
+                                      value={
+                                        selectedImportResolutions[rowKey] ??
+                                        "skip"
+                                      }
+                                      onChange={(e) => {
+                                        const val = e.target.value;
+                                        setSelectedImportResolutions(
+                                          (prev) => ({
+                                            ...prev,
+                                            [rowKey]: val,
+                                          }),
+                                        );
+                                      }}
+                                      className="rounded border border-danger/40 bg-surface-elevated px-1.5 py-0.5 text-[10px] text-foreground max-w-[230px]"
+                                    >
+                                      <option value="skip">
+                                        Skip conflicting row (safest)
+                                      </option>
+                                      <option value="create_new">
+                                        Create separate Warm List contact
+                                      </option>
+                                      {(row.existingCandidates ?? []).map(
+                                        (cand) => (
+                                          <option
+                                            key={cand.id}
+                                            value={`update:${cand.id}`}
+                                          >
+                                            Update existing: {cand.fullName}
+                                            {cand.companyOrRole
+                                              ? ` (${cand.companyOrRole})`
+                                              : " (no company)"}
+                                          </option>
+                                        ),
+                                      )}
+                                    </select>
+                                  </div>
                                 )}
                               </div>
                             </td>

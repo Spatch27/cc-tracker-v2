@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
-import { schema, type AppDatabase } from "@/db";
+import type { AppDatabase } from "@/db";
 import { FolkApiError } from "@/lib/folk/client";
 import {
   inferMarketingRoleCategory,
@@ -885,16 +885,18 @@ describe("Folk reconciliation engine (Phase 4)", () => {
     ).toBe("incomplete");
     expect(
       classifyBulkSyncStatus({
-        accountsProcessed: 20,
-        remainingCount: 0,
+        accountsSucceeded: 18,
+        accountsFailed: 2,
+        accountsUnattempted: 0,
         errorCount: 2,
       }),
     ).toBe("partial");
     expect(
       classifyBulkSyncStatus({
-        accountsProcessed: 0,
-        remainingCount: 10,
-        errorCount: 1,
+        accountsSucceeded: 0,
+        accountsFailed: 2,
+        accountsUnattempted: 0,
+        errorCount: 2,
       }),
     ).toBe("failed");
     expect(
@@ -909,13 +911,24 @@ describe("Folk reconciliation engine (Phase 4)", () => {
     const health = summarizeSyncHealth(
       [
         {
-          id: "run_manual_incomplete",
-          status: "incomplete",
+          id: "run_partial_with_remaining",
+          status: "partial",
           triggerMode: "manual",
           recordsRead: 40,
           accountsRemaining: 30,
           startedAt: "2026-12-17T09:00:00.000Z",
           finishedAt: "2026-12-17T09:00:40.000Z",
+          visibilityGapNote: null,
+          errorSummary: "1 failed",
+        },
+        {
+          id: "run_historical_unknown",
+          status: "succeeded",
+          triggerMode: null,
+          recordsRead: 25,
+          accountsRemaining: 0,
+          startedAt: "2026-12-16T12:00:00.000Z",
+          finishedAt: "2026-12-16T12:00:15.000Z",
           visibilityGapNote: null,
           errorSummary: null,
         },
@@ -934,77 +947,123 @@ describe("Folk reconciliation engine (Phase 4)", () => {
       { now },
     );
 
-    expect(health.lastManualRun?.id).toBe("run_manual_incomplete");
+    expect(health.lastManualRun?.id).toBe("run_partial_with_remaining");
+    expect(health.lastUnknownTriggerRun?.id).toBe("run_historical_unknown");
     expect(health.lastAutoRun?.id).toBe("run_auto_stale");
     expect(health.hasIncompleteRun).toBe(true);
     expect(health.accountsRemaining).toBe(30);
-    expect(health.isOverdue).toBe(true);
+    expect(health.isOverdue).toBe(false);
     expect(health.isAutoOverdue).toBe(true);
 
-    // Active running lock blocks overlap
-    const activeFakeDb = {
-      select: () => ({
-        from: () => ({
-          where: () => ({
-            orderBy: async () => [
-              {
-                id: "lock_active",
-                startedAt: new Date(now.getTime() - 60_000), // 1 min ago
-                triggerMode: "automatic",
-              },
-            ],
-          }),
-        }),
-      }),
-    } as unknown as AppDatabase;
+    // Null-trigger historical row alone is never misclassified as a manual run
+    const historicalOnlyHealth = summarizeSyncHealth(
+      [
+        {
+          id: "run_legacy_null",
+          status: "succeeded",
+          triggerMode: null,
+          recordsRead: 12,
+          accountsRemaining: 0,
+          startedAt: "2026-12-17T08:00:00.000Z",
+          finishedAt: "2026-12-17T08:00:10.000Z",
+          visibilityGapNote: null,
+          errorSummary: null,
+        },
+      ],
+      { now },
+    );
+    expect(historicalOnlyHealth.lastManualRun).toBeNull();
+    expect(historicalOnlyHealth.lastAutoRun).toBeNull();
+    expect(historicalOnlyHealth.lastUnknownTriggerRun?.id).toBe("run_legacy_null");
 
-    const blocked = await acquireSyncLock(activeFakeDb, {
-      source: "folk_rest",
-      scope: "gold_accounts_bulk",
-      triggerMode: "automatic",
-      now,
-    });
-    expect(blocked.acquired).toBe(false);
-
-    // Stale running lock (>5 min) is cleared and a new lock is acquired
-    const updatedStaleLocks: Array<Record<string, unknown>> = [];
-    const staleFakeDb = {
-      select: () => ({
-        from: () => ({
-          where: () => ({
-            orderBy: async () => [
-              {
-                id: "lock_stale",
-                startedAt: new Date(now.getTime() - 10 * 60_000), // 10 min ago
-                triggerMode: "automatic",
-              },
-            ],
-          }),
-        }),
-      }),
-      update: (table: unknown) => ({
+    // Concurrent atomic lock acquisition race: simulated Postgres partial unique index (status='running')
+    let activeLockRow: {
+      id: string;
+      startedAt: Date;
+      triggerMode: string | null;
+      status: string;
+    } | null = null;
+    const raceFakeDb = {
+      update: () => ({
         set: (patch: Record<string, unknown>) => ({
           where: async () => {
-            if (table === schema.syncRuns) updatedStaleLocks.push(patch);
+            if (
+              activeLockRow &&
+              activeLockRow.startedAt.getTime() < now.getTime() - 5 * 60_000
+            ) {
+              activeLockRow = {
+                ...activeLockRow,
+                status: String(patch.status ?? "failed"),
+              };
+            }
             return [];
           },
         }),
       }),
       insert: () => ({
-        values: () => ({
-          returning: async () => [{ id: "lock_fresh" }],
+        values: (val: Record<string, unknown>) => ({
+          onConflictDoNothing: () => ({
+            returning: async () => {
+              // Simulate atomic partial unique index check at DB level
+              if (activeLockRow && activeLockRow.status === "running") {
+                return [];
+              }
+              activeLockRow = {
+                id: `lock_${Math.random().toString(36).slice(2, 8)}`,
+                startedAt: (val.startedAt as Date) ?? now,
+                triggerMode: (val.triggerMode as string | null) ?? "automatic",
+                status: "running",
+              };
+              return [{ id: activeLockRow.id }];
+            },
+          }),
+        }),
+      }),
+      select: () => ({
+        from: () => ({
+          where: () => ({
+            orderBy: async () =>
+              activeLockRow && activeLockRow.status === "running"
+                ? [activeLockRow]
+                : [],
+          }),
         }),
       }),
     } as unknown as AppDatabase;
 
-    const acquired = await acquireSyncLock(staleFakeDb, {
+    const [raceA, raceB] = await Promise.all([
+      acquireSyncLock(raceFakeDb, {
+        source: "folk_rest",
+        scope: "gold_accounts_bulk",
+        triggerMode: "automatic",
+        now,
+      }),
+      acquireSyncLock(raceFakeDb, {
+        source: "folk_rest",
+        scope: "gold_accounts_bulk",
+        triggerMode: "manual",
+        now,
+      }),
+    ]);
+
+    expect([raceA.acquired, raceB.acquired].filter(Boolean)).toHaveLength(1);
+    expect([raceA.acquired, raceB.acquired].filter((x) => !x)).toHaveLength(1);
+
+    // Stale running lock (>5 min) is cleared atomically and a fresh lock is acquired
+    activeLockRow = {
+      id: "lock_stale",
+      startedAt: new Date(now.getTime() - 10 * 60_000),
+      triggerMode: "automatic",
+      status: "running",
+    };
+
+    const reacquired = await acquireSyncLock(raceFakeDb, {
       source: "folk_rest",
       scope: "gold_accounts_bulk",
       triggerMode: "automatic",
       now,
     });
-    expect(acquired).toEqual({ acquired: true, runId: "lock_fresh" });
-    expect(updatedStaleLocks).toHaveLength(1);
-    expect(updatedStaleLocks[0]?.status).toBe("failed");
+    expect(reacquired.acquired).toBe(true);
+    expect(reacquired.acquired && reacquired.runId).not.toBe("lock_stale");
   });
 });

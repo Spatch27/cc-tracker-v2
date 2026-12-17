@@ -1,4 +1,4 @@
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, lt } from "drizzle-orm";
 import type { AppDatabase } from "@/db";
 import { schema } from "@/db";
 
@@ -13,7 +13,7 @@ export type SyncRunStatus =
 export interface SerializedSyncRun {
   id?: string;
   status: string;
-  triggerMode?: SyncTriggerMode;
+  triggerMode?: SyncTriggerMode | null;
   recordsRead: number;
   accountsRemaining?: number;
   startedAt: string;
@@ -25,6 +25,7 @@ export interface SerializedSyncRun {
 export interface SyncHealthSummary {
   lastAutoRun: SerializedSyncRun | null;
   lastManualRun: SerializedSyncRun | null;
+  lastUnknownTriggerRun: SerializedSyncRun | null;
   lastSuccessfulRun: SerializedSyncRun | null;
   lastAnyRun: SerializedSyncRun | null;
   isOverdue: boolean;
@@ -34,30 +35,51 @@ export interface SyncHealthSummary {
 }
 
 /**
- * Classifies a bulk interaction sync run accurately, distinguishing full success,
- * partial contact errors, execution-budget truncation (`incomplete`), and total failure.
+ * Classifies a bulk interaction sync run accurately using separate succeeded,
+ * failed, and unattempted counts alongside total contact errors.
  */
 export function classifyBulkSyncStatus(params: {
-  accountsProcessed: number;
-  remainingCount: number;
+  accountsSucceeded?: number;
+  accountsFailed?: number;
+  accountsUnattempted?: number;
+  accountsProcessed?: number;
+  remainingCount?: number;
   errorCount: number;
 }): Exclude<SyncRunStatus, "running"> {
-  if (params.errorCount > 0 && params.accountsProcessed === 0) {
+  const failed = params.accountsFailed ?? 0;
+  const succeeded =
+    params.accountsSucceeded ??
+    Math.max(0, (params.accountsProcessed ?? 0) - failed);
+  const unattempted =
+    params.accountsUnattempted ?? params.remainingCount ?? 0;
+
+  if ((failed > 0 || params.errorCount > 0) && succeeded === 0) {
     return "failed";
   }
-  if (params.errorCount > 0) {
+  if (failed > 0 || params.errorCount > 0) {
     return "partial";
   }
-  if (params.remainingCount > 0) {
+  if (unattempted > 0) {
     return "incomplete";
   }
   return "succeeded";
 }
 
+function getPostgresErrorCode(err: unknown): string | undefined {
+  if (!err || typeof err !== "object") return undefined;
+  const record = err as { code?: unknown; cause?: { code?: unknown } };
+  if (typeof record.code === "string") return record.code;
+  if (record.cause && typeof record.cause.code === "string") {
+    return record.cause.code;
+  }
+  return undefined;
+}
+
 /**
  * Acquires an exclusive DB-backed lock row in `sync_runs` for a given (source, scope).
- * Any stale `running` lock older than `staleLockMinutes` (default 5 min) is marked
- * failed so a crashed serverless invocation never blocks future runs permanently.
+ * Clears stale running locks atomically (`UPDATE ... WHERE started_at < cutoff`), then
+ * relies on Postgres partial unique index `sync_runs_active_lock_uidx` via atomic
+ * `INSERT ... ON CONFLICT DO NOTHING` so simultaneous callers cannot both acquire.
  */
 export async function acquireSyncLock(
   db: AppDatabase,
@@ -72,59 +94,98 @@ export async function acquireSyncLock(
   | { acquired: true; runId: string }
   | {
       acquired: false;
-      activeRun: { id: string; startedAt: Date; triggerMode: string };
+      activeRun: {
+        id: string;
+        startedAt: Date;
+        triggerMode: string | null;
+      };
     }
 > {
   const now = params.now ?? new Date();
   const staleMinutes = params.staleLockMinutes ?? 5;
   const staleCutoff = new Date(now.getTime() - staleMinutes * 60_000);
 
-  const runningRows = await db
-    .select({
-      id: schema.syncRuns.id,
-      startedAt: schema.syncRuns.startedAt,
-      triggerMode: schema.syncRuns.triggerMode,
-    })
-    .from(schema.syncRuns)
-    .where(
-      and(
-        eq(schema.syncRuns.source, params.source),
-        eq(schema.syncRuns.scope, params.scope),
-        eq(schema.syncRuns.status, "running"),
-      ),
-    )
-    .orderBy(desc(schema.syncRuns.startedAt));
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    await db
+      .update(schema.syncRuns)
+      .set({
+        status: "failed",
+        errorSummary:
+          "Previous sync run exceeded timeout before completing (stale lock cleared).",
+        finishedAt: now,
+      })
+      .where(
+        and(
+          eq(schema.syncRuns.source, params.source),
+          eq(schema.syncRuns.scope, params.scope),
+          eq(schema.syncRuns.status, "running"),
+          lt(schema.syncRuns.startedAt, staleCutoff),
+        ),
+      );
 
-  for (const row of runningRows) {
-    if (row.startedAt.getTime() < staleCutoff.getTime()) {
-      await db
-        .update(schema.syncRuns)
-        .set({
-          status: "failed",
-          errorSummary:
-            "Previous sync run exceeded timeout before completing (stale lock cleared).",
-          finishedAt: now,
+    let created: Array<{ id: string }> = [];
+    try {
+      created = await db
+        .insert(schema.syncRuns)
+        .values({
+          source: params.source,
+          scope: params.scope,
+          triggerMode: params.triggerMode,
+          status: "running",
+          recordsRead: 0,
+          accountsRemaining: 0,
+          startedAt: now,
         })
-        .where(eq(schema.syncRuns.id, row.id));
-    } else {
-      return { acquired: false, activeRun: row };
+        .onConflictDoNothing()
+        .returning({ id: schema.syncRuns.id });
+    } catch (err) {
+      if (getPostgresErrorCode(err) !== "23505") {
+        throw err;
+      }
+      created = [];
+    }
+
+    if (created[0]?.id) {
+      return { acquired: true, runId: created[0].id };
+    }
+
+    const activeRows = await db
+      .select({
+        id: schema.syncRuns.id,
+        startedAt: schema.syncRuns.startedAt,
+        triggerMode: schema.syncRuns.triggerMode,
+      })
+      .from(schema.syncRuns)
+      .where(
+        and(
+          eq(schema.syncRuns.source, params.source),
+          eq(schema.syncRuns.scope, params.scope),
+          eq(schema.syncRuns.status, "running"),
+        ),
+      )
+      .orderBy(desc(schema.syncRuns.startedAt));
+
+    const currentActive = activeRows[0];
+    if (currentActive) {
+      // If a stale lock only just became stale, loop once more to clear & retry.
+      if (
+        attempt === 0 &&
+        currentActive.startedAt.getTime() < staleCutoff.getTime()
+      ) {
+        continue;
+      }
+      return { acquired: false, activeRun: currentActive };
     }
   }
 
-  const [created] = await db
-    .insert(schema.syncRuns)
-    .values({
-      source: params.source,
-      scope: params.scope,
-      triggerMode: params.triggerMode,
-      status: "running",
-      recordsRead: 0,
-      accountsRemaining: 0,
+  return {
+    acquired: false,
+    activeRun: {
+      id: "unknown",
       startedAt: now,
-    })
-    .returning({ id: schema.syncRuns.id });
-
-  return { acquired: true, runId: created.id };
+      triggerMode: params.triggerMode,
+    },
+  };
 }
 
 export async function markSyncRunFailed(
@@ -170,7 +231,9 @@ export function summarizeSyncHealth(
   const lastAutoRun =
     nonRunning.find((r) => r.triggerMode === "automatic") ?? null;
   const lastManualRun =
-    nonRunning.find((r) => (r.triggerMode ?? "manual") === "manual") ?? null;
+    nonRunning.find((r) => r.triggerMode === "manual") ?? null;
+  const lastUnknownTriggerRun =
+    nonRunning.find((r) => r.triggerMode == null) ?? null;
   const lastSuccessfulRun =
     nonRunning.find((r) => r.status === "succeeded") ?? null;
   const lastSuccessfulAutoRun =
@@ -186,15 +249,20 @@ export function summarizeSyncHealth(
   const isAutoOverdue =
     !lastSuccessfulAutoRun || now.getTime() - lastAutoSuccessMs > overdueMs;
 
-  const hasIncompleteRun = lastAnyRun?.status === "incomplete";
-  const accountsRemaining =
-    lastAnyRun?.status === "incomplete"
-      ? Math.max(0, lastAnyRun.accountsRemaining ?? 0)
-      : 0;
+  const retainsRemaining =
+    lastAnyRun?.status === "incomplete" ||
+    lastAnyRun?.status === "partial" ||
+    lastAnyRun?.status === "failed";
+  const accountsRemaining = retainsRemaining
+    ? Math.max(0, lastAnyRun?.accountsRemaining ?? 0)
+    : 0;
+  const hasIncompleteRun =
+    lastAnyRun?.status === "incomplete" || accountsRemaining > 0;
 
   return {
     lastAutoRun,
     lastManualRun,
+    lastUnknownTriggerRun,
     lastSuccessfulRun,
     lastAnyRun,
     isOverdue,
