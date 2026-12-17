@@ -204,4 +204,74 @@ describe("FolkRestClient", () => {
       snippet: "Hi Patricia, would love to invite you...",
     });
   });
+
+  it("blocks non-GET Folk CRM mutations in Preview / read-only mode while allowing reads", async () => {
+    const prevVercelEnv = process.env.VERCEL_ENV;
+    const prevReadOnly = process.env.FOLK_READ_ONLY;
+    const prevAllowPreview = process.env.FOLK_ALLOW_PREVIEW_WRITES;
+
+    process.env.VERCEL_ENV = "preview";
+    delete process.env.FOLK_READ_ONLY;
+    delete process.env.FOLK_ALLOW_PREVIEW_WRITES;
+
+    const fetchMock = vi.fn(async () =>
+      new Response(JSON.stringify({ data: { items: [], pagination: {} } }), {
+        status: 200,
+      }),
+    );
+
+    const client = new FolkRestClient({
+      apiKey: "test-secret",
+      fetchFn: fetchMock as unknown as typeof fetch,
+      baseDelayMs: 1,
+    });
+
+    try {
+      await client.listPeople({ limit: 5 });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+
+      await expect(
+        client.createPerson({ fullName: "Preview Test" }),
+      ).rejects.toThrow(/Preview \/ read-only mode/i);
+      await expect(
+        client.updatePerson("per_1", { jobTitle: "CMO" }),
+      ).rejects.toThrow(/Preview \/ read-only mode/i);
+      await expect(
+        client.updateCompany("cmp_1", { name: "Acme" }),
+      ).rejects.toThrow(/Preview \/ read-only mode/i);
+      await expect(
+        client.createNote({
+          entityId: "per_1",
+          entityType: "person",
+          content: "Note",
+        }),
+      ).rejects.toThrow(/Preview \/ read-only mode/i);
+      await expect(
+        client.createInteraction({
+          entity: { id: "per_1", object: "person" },
+          datetime: "2026-12-17T12:00:00Z",
+          title: "Email",
+          content: "Hi",
+          activityType: "email",
+        }),
+      ).rejects.toThrow(/Preview \/ read-only mode/i);
+
+      // No POST/PATCH calls ever reached fetch
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+
+      process.env.VERCEL_ENV = "production";
+      process.env.FOLK_READ_ONLY = "true";
+      await expect(
+        client.updatePerson("per_1", { jobTitle: "CMO" }),
+      ).rejects.toThrow(/Preview \/ read-only mode/i);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    } finally {
+      if (prevVercelEnv === undefined) delete process.env.VERCEL_ENV;
+      else process.env.VERCEL_ENV = prevVercelEnv;
+      if (prevReadOnly === undefined) delete process.env.FOLK_READ_ONLY;
+      else process.env.FOLK_READ_ONLY = prevReadOnly;
+      if (prevAllowPreview === undefined) delete process.env.FOLK_ALLOW_PREVIEW_WRITES;
+      else process.env.FOLK_ALLOW_PREVIEW_WRITES = prevAllowPreview;
+    }
+  });
 });

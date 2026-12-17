@@ -23,6 +23,9 @@ export interface ParsedWarmCsvRow {
   relationshipType: WarmRelationshipType;
   temperature: WarmTemperature;
   status: WarmStatus;
+  providedRelationshipType: WarmRelationshipType | null;
+  providedTemperature: WarmTemperature | null;
+  providedStatus: WarmStatus | null;
   nextFollowUpDate: string | null;
   nextAction: string | null;
   lastTouchpointSummary: string | null;
@@ -227,15 +230,38 @@ function resolveOwnerFromCsv(
   };
 }
 
-function parseRelationshipType(raw: string): WarmRelationshipType {
-  return raw.trim().toLowerCase().includes("partner") ? "partner" : "lead";
+function parseExplicitRelationshipType(
+  raw: string,
+): WarmRelationshipType | null {
+  const lower = raw.trim().toLowerCase();
+  if (!lower) return null;
+  if (lower.includes("partner")) return "partner";
+  if (lower.includes("lead")) return "lead";
+  return null;
 }
 
-function parseTemperature(raw: string): WarmTemperature {
+function parseExplicitTemperature(raw: string): WarmTemperature | null {
   const lower = raw.trim().toLowerCase();
   if (lower === "hot") return "hot";
+  if (lower === "warm") return "warm";
   if (lower === "cold") return "cold";
-  return "warm";
+  return null;
+}
+
+function parseExplicitStatus(raw: string): WarmStatus | null {
+  const normalized = raw.trim().toLowerCase().replace(/\s+/g, " ");
+  if (!normalized) return null;
+  if (normalized === "park" || normalized === "parked") return "parked";
+  if (
+    normalized === "active" ||
+    normalized === "keep intouch" ||
+    normalized === "keep in touch"
+  ) {
+    return "active";
+  }
+  if (normalized === "waiting") return "waiting";
+  if (normalized === "converted") return "converted";
+  return null;
 }
 
 export function parseWarmListCsv(
@@ -288,28 +314,30 @@ export function parseWarmListCsv(
 
     const companyOrRole = (cols[1] ?? "").trim() || null;
     const ownerInfo = resolveOwnerFromCsv(cols[2] ?? "", founders);
-    const relationshipType = parseRelationshipType(cols[3] ?? "");
-    const temperature = parseTemperature(cols[4] ?? "");
+    const providedRelationshipType = parseExplicitRelationshipType(
+      cols[3] ?? "",
+    );
+    const providedTemperature = parseExplicitTemperature(cols[4] ?? "");
     const col5 = (cols[5] ?? "").trim();
     const col6 = (cols[6] ?? "").trim();
     const col7 = (cols[7] ?? "").trim();
 
-    let status: WarmStatus = "active";
+    const providedStatus = parseExplicitStatus(col5);
+    const relationshipType: WarmRelationshipType =
+      providedRelationshipType ?? "lead";
+    const temperature: WarmTemperature = providedTemperature ?? "warm";
+    const status: WarmStatus = providedStatus ?? "active";
     let nextFollowUpDate: Date | null = null;
     const nextActions: string[] = [];
     let lastTouchpointSummary: string | null = null;
     const notesParts: string[] = [];
 
-    if (col5.toUpperCase() === "PARK") {
-      status = "parked";
-    } else if (col5) {
+    if (col5 && !providedStatus) {
       const normalizedCol5 = col5.toLowerCase().replace(/\s+/g, " ");
-      if (normalizedCol5 !== "keep intouch" && normalizedCol5 !== "keep in touch") {
-        if (normalizedCol5.startsWith("intro to")) {
-          nextActions.push(col5);
-        } else {
-          lastTouchpointSummary = col5;
-        }
+      if (normalizedCol5.startsWith("intro to")) {
+        nextActions.push(col5);
+      } else {
+        lastTouchpointSummary = col5;
       }
     }
 
@@ -380,6 +408,9 @@ export function parseWarmListCsv(
       relationshipType,
       temperature,
       status,
+      providedRelationshipType,
+      providedTemperature,
+      providedStatus,
       nextFollowUpDate: nextFollowUpDate ? nextFollowUpDate.toISOString() : null,
       nextAction: nextActions.length > 0 ? nextActions.join(" · ") : null,
       lastTouchpointSummary,

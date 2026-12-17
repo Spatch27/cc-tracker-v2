@@ -10,6 +10,7 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "db:generate": "npx drizzle-kit generate",
+    "db:migrate": "tsx scripts/migrate.ts",
     "db:push": "node -e \"require('dotenv').config({ path: '.env.local' });\" && npx dotenv -e .env.local -- npx drizzle-kit push",
     "folk:probe": "tsx scripts/folk-probe.ts"
   },

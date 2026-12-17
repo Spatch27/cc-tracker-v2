@@ -11,7 +11,12 @@ import {
   type WarmMatchCandidate,
   type WarmMatchStatus,
 } from "@/lib/warm-list/matching";
-import { normalizeWarmName } from "@/lib/warm-list/rules";
+import {
+  normalizeWarmName,
+  type WarmRelationshipType,
+  type WarmStatus,
+  type WarmTemperature,
+} from "@/lib/warm-list/rules";
 
 export interface WarmExistingRowCandidate {
   id: string;
@@ -31,9 +36,12 @@ export interface WarmImportPreviewRow {
   ownerUserId: string | null;
   ownerLabel: string;
   sharedWithBothFounders: boolean;
-  relationshipType: "lead" | "partner";
-  temperature: "hot" | "warm" | "cold";
-  status: "active" | "waiting" | "parked" | "converted";
+  relationshipType: WarmRelationshipType;
+  temperature: WarmTemperature;
+  status: WarmStatus;
+  providedRelationshipType: WarmRelationshipType | null;
+  providedTemperature: WarmTemperature | null;
+  providedStatus: WarmStatus | null;
   nextFollowUpDate: string | null;
   nextAction: string | null;
   lastTouchpointSummary: string | null;
@@ -55,6 +63,9 @@ export interface WarmImportPreviewRow {
 interface ExistingWarmRowRecord extends WarmExistingRowCandidate {
   ownerUserId?: string | null;
   sharedWithBothFounders?: boolean;
+  relationshipType?: WarmRelationshipType;
+  temperature?: WarmTemperature;
+  status?: WarmStatus;
   nextFollowUpDate?: Date | null;
   nextAction?: string | null;
   lastTouchpointSummary?: string | null;
@@ -108,6 +119,9 @@ export async function runWarmListImport(
         folkPersonLinkId: schema.warmListItems.folkPersonLinkId,
         ownerUserId: schema.warmListItems.ownerUserId,
         sharedWithBothFounders: schema.warmListItems.sharedWithBothFounders,
+        relationshipType: schema.warmListItems.relationshipType,
+        temperature: schema.warmListItems.temperature,
+        status: schema.warmListItems.status,
         nextFollowUpDate: schema.warmListItems.nextFollowUpDate,
         nextAction: schema.warmListItems.nextAction,
         lastTouchpointSummary: schema.warmListItems.lastTouchpointSummary,
@@ -286,8 +300,28 @@ export async function runWarmListImport(
       }
     }
 
+    const effectiveRelationshipType =
+      existingMatch && params.overwriteExisting
+        ? row.providedRelationshipType ??
+          existingMatch.relationshipType ??
+          row.relationshipType
+        : row.relationshipType;
+    const effectiveTemperature =
+      existingMatch && params.overwriteExisting
+        ? row.providedTemperature ??
+          existingMatch.temperature ??
+          row.temperature
+        : row.temperature;
+    const effectiveStatus =
+      existingMatch && params.overwriteExisting
+        ? row.providedStatus ?? existingMatch.status ?? row.status
+        : row.status;
+
     return {
       ...row,
+      relationshipType: effectiveRelationshipType,
+      temperature: effectiveTemperature,
+      status: effectiveStatus,
       rowIndex: idx,
       matchStatus:
         hasExplicitSelection && chosenPersonId ? "confirmed" : match.status,
@@ -419,9 +453,16 @@ export async function runWarmListImport(
           companyOrRole: row.companyOrRole ?? existingRecord?.companyOrRole ?? null,
           ownerUserId: preservedOwnerUserId,
           sharedWithBothFounders: preservedSharedOwner,
-          relationshipType: row.relationshipType,
-          temperature: row.temperature,
-          status: row.status,
+          relationshipType:
+            row.providedRelationshipType ??
+            existingRecord?.relationshipType ??
+            row.relationshipType,
+          temperature:
+            row.providedTemperature ??
+            existingRecord?.temperature ??
+            row.temperature,
+          status:
+            row.providedStatus ?? existingRecord?.status ?? row.status,
           nextFollowUpDate:
             parsedDate ?? existingRecord?.nextFollowUpDate ?? null,
           nextAction: row.nextAction ?? existingRecord?.nextAction ?? null,

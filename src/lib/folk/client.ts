@@ -40,6 +40,23 @@ export class FolkApiError extends Error {
   }
 }
 
+/**
+ * Prevents live Folk CRM mutations from Vercel Preview deployments or explicit
+ * read-only mode unless `FOLK_ALLOW_PREVIEW_WRITES="true"` is deliberately set.
+ */
+export function isFolkWriteBlocked(): boolean {
+  if (process.env.FOLK_READ_ONLY === "true") {
+    return true;
+  }
+  if (
+    process.env.VERCEL_ENV === "preview" &&
+    process.env.FOLK_ALLOW_PREVIEW_WRITES !== "true"
+  ) {
+    return true;
+  }
+  return false;
+}
+
 export interface FolkClientOptions {
   apiKey: string;
   baseUrl?: string;
@@ -168,6 +185,14 @@ export class FolkRestClient implements FolkClientInterface {
     query?: Record<string, string | number | undefined>,
     body?: unknown,
   ): Promise<T> {
+    if (method !== "GET" && isFolkWriteBlocked()) {
+      throw new FolkApiError(
+        "Folk CRM writes are blocked in Preview / read-only mode to protect live CRM data.",
+        403,
+        path,
+      );
+    }
+
     const normalizedPath = path.startsWith("/") ? path : `/${path}`;
     const url = new URL(`${this.baseUrl}${normalizedPath}`);
     if (query) {

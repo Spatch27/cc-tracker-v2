@@ -487,4 +487,115 @@ describe("Warm List rules & CSV parser", () => {
     expect(applyResolved.created).toBe(1);
     expect(inserts[0]?.folkPersonLinkId).toBe("22222222-2222-4222-8222-222222222222");
   });
+
+  it("preserves relationshipType, temperature, and status when CSV cells are blank, while applying explicit updates and new-row defaults", async () => {
+    const existingFollowUp = new Date("2027-01-12T09:00:00.000Z");
+    const existingWarmRows = [
+      {
+        id: "warm_alex",
+        fullName: "Alex Taylor",
+        companyOrRole: "River Media",
+        folkPersonLinkId: null,
+        ownerUserId: "user_ben",
+        sharedWithBothFounders: false,
+        relationshipType: "partner" as const,
+        temperature: "hot" as const,
+        status: "parked" as const,
+        nextFollowUpDate: existingFollowUp,
+        nextAction: "Check Q1 budget",
+        lastTouchpointSummary: "Call 3 Dec",
+        notes: "Preserved partner note",
+      },
+    ];
+
+    const updates: Array<Record<string, unknown>> = [];
+    const inserts: Array<Record<string, unknown>> = [];
+    const db = {
+      select: () => ({
+        from: (table: unknown) => {
+          if (table === schema.warmListItems) return Promise.resolve(existingWarmRows);
+          return Promise.resolve([]);
+        },
+      }),
+      update: () => ({
+        set: (patch: Record<string, unknown>) => ({
+          where: async () => {
+            updates.push(patch);
+            return [];
+          },
+        }),
+      }),
+      insert: () => ({
+        values: async (val: Record<string, unknown>) => {
+          inserts.push(val);
+          return [];
+        },
+      }),
+    } as unknown as AppDatabase;
+
+    const blankOverwriteCsv = [
+      "Name,Company / role,Owner,Lead / Partner,Temperature,Status,Follow-up,Notes",
+      "Alex Taylor,River Media,,,,,,,",
+      "Jordan New,Fresh Co,,,,,,,",
+    ].join("\n");
+
+    const preview = await runWarmListImport(db, {
+      csvText: blankOverwriteCsv,
+      mode: "preview",
+      overwriteExisting: true,
+      founders: FOUNDERS,
+      founderUserId: "user_tim",
+      now: fixedNow,
+    });
+    expect(preview.mode).toBe("preview");
+    if (preview.mode !== "preview") throw new Error("Expected preview");
+    expect(preview.rows[0]?.relationshipType).toBe("partner");
+    expect(preview.rows[0]?.temperature).toBe("hot");
+    expect(preview.rows[0]?.status).toBe("parked");
+
+    const blankApply = await runWarmListImport(db, {
+      csvText: blankOverwriteCsv,
+      mode: "apply",
+      overwriteExisting: true,
+      founders: FOUNDERS,
+      founderUserId: "user_tim",
+      now: fixedNow,
+    });
+    expect(blankApply.updated).toBe(1);
+    expect(blankApply.created).toBe(1);
+
+    // Existing row preserved Partner / Hot / Parked + metadata
+    expect(updates[0]?.relationshipType).toBe("partner");
+    expect(updates[0]?.temperature).toBe("hot");
+    expect(updates[0]?.status).toBe("parked");
+    expect(updates[0]?.ownerUserId).toBe("user_ben");
+    expect(updates[0]?.nextFollowUpDate).toEqual(existingFollowUp);
+    expect(updates[0]?.notes).toBe("Preserved partner note");
+
+    // Brand new contact receives defaults when omitted
+    expect(inserts[0]?.fullName).toBe("Jordan New");
+    expect(inserts[0]?.relationshipType).toBe("lead");
+    expect(inserts[0]?.temperature).toBe("warm");
+    expect(inserts[0]?.status).toBe("active");
+
+    // Explicitly supplied changes still overwrite properly
+    const explicitCsv = [
+      "Name,Company / role,Owner,Lead / Partner,Temperature,Status,Follow-up,Notes",
+      "Alex Taylor,River Media,,Lead,Cold,Active,,Updated status explicitly",
+    ].join("\n");
+
+    const explicitApply = await runWarmListImport(db, {
+      csvText: explicitCsv,
+      mode: "apply",
+      overwriteExisting: true,
+      founders: FOUNDERS,
+      founderUserId: "user_tim",
+      now: fixedNow,
+    });
+    expect(explicitApply.updated).toBe(1);
+    expect(updates[1]?.relationshipType).toBe("lead");
+    expect(updates[1]?.temperature).toBe("cold");
+    expect(updates[1]?.status).toBe("active");
+    expect(updates[1]?.notes).toBe("Updated status explicitly");
+  });
 });
