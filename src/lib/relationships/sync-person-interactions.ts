@@ -177,6 +177,9 @@ export async function syncSinglePersonInteractions(
 
       for (const item of res.items) {
         const matchedOwnerId = extractFolkInteractionFounderId(item, founderCtx);
+        const folkFounderUserIds = Array.from(
+          founderCtx.folkUserIdToFounderId.keys(),
+        );
         const normalized = normalizeFolkInteraction(item, {
           goldAccountId: resolvedGoldId,
           warmListItemId: resolvedWarmId,
@@ -184,6 +187,7 @@ export async function syncSinglePersonInteractions(
           folkPersonLinkId: person.id,
           ownerUserId: matchedOwnerId,
           founderEmails: founderCtx.founderEmails,
+          folkFounderUserIds,
         });
 
         if (normalized.visibilityRestricted) restrictedCount += 1;

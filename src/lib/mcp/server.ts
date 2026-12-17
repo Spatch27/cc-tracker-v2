@@ -40,9 +40,12 @@ import {
 } from "@/lib/gold-lists/mutations";
 import { recordAuditEvent } from "@/lib/governance/audit";
 import {
+  findBouncedEmailBlock,
   findSuppressedRecipient,
+  formatBouncedEmailError,
   formatDoNotContactError,
 } from "@/lib/governance/do-not-contact";
+import { ensureActivityParticipant } from "@/lib/gold-lists/sync-interactions";
 import {
   createDrizzleMessageStore,
   MessageGovernanceService,
@@ -1859,6 +1862,16 @@ export function createDefaultMcpHandlers(agent: AgentIdentityRecord): McpToolHan
       if (suppressed) {
         throw new Error(formatDoNotContactError(suppressed.fullName, "draft"));
       }
+      const bounced = await findBouncedEmailBlock(getDb(), {
+        folkPersonLinkId: input.folkPersonLinkId ?? null,
+        recipientAddress: input.recipientAddress,
+        channel: input.channel,
+      });
+      if (bounced) {
+        throw new Error(
+          formatBouncedEmailError(bounced.fullName, bounced.bouncedEmail),
+        );
+      }
       const service = new MessageGovernanceService(createDrizzleMessageStore());
       const message = await service.createDraft({
         goldAccountId: input.goldAccountId ?? null,
@@ -1935,6 +1948,13 @@ export function createDefaultMcpHandlers(agent: AgentIdentityRecord): McpToolHan
 
         if (activity) {
           linkedActivityId = activity.id;
+          if (result.message.folkPersonLinkId) {
+            await ensureActivityParticipant(
+              db,
+              activity.id,
+              result.message.folkPersonLinkId,
+            );
+          }
           await store.update(result.message.id, { linkedActivityId });
         }
       }

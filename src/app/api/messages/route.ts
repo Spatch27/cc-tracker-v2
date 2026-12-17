@@ -4,7 +4,9 @@ import { getDb, isDatabaseConfigured, schema } from "@/db";
 import { authenticateFounderOrAgent, errorResponse } from "@/lib/api-auth";
 import { recordAuditEvent } from "@/lib/governance/audit";
 import {
+  findBouncedEmailBlock,
   findSuppressedRecipient,
+  formatBouncedEmailError,
   formatDoNotContactError,
   getSuppressedPersonSet,
   matchesSuppressedSet,
@@ -80,6 +82,18 @@ export async function POST(request: Request) {
     if (suppressed) {
       return Response.json(
         { error: formatDoNotContactError(suppressed.fullName, "draft") },
+        { status: 409 },
+      );
+    }
+
+    const bounced = await findBouncedEmailBlock(db, {
+      folkPersonLinkId: body.folkPersonLinkId ?? null,
+      recipientAddress: body.recipientAddress,
+      channel: body.channel,
+    });
+    if (bounced) {
+      return Response.json(
+        { error: formatBouncedEmailError(bounced.fullName, bounced.bouncedEmail) },
         { status: 409 },
       );
     }

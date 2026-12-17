@@ -113,6 +113,7 @@ export const folkInteractionContentSchema = z.union([
       text: z.string().nullable().optional(),
       body: z.string().nullable().optional(),
       description: z.string().nullable().optional(),
+      location: z.string().nullable().optional(),
     })
     .passthrough(),
 ]);
@@ -129,7 +130,10 @@ export const folkInteractionSchema = z
     content: folkInteractionContentSchema.nullable().optional(),
     type: z.string().nullable().optional(),
     activityType: z.string().nullable().optional(),
+    interactionType: z.string().nullable().optional(),
     importedType: z.string().nullable().optional(),
+    privacyLevel: z.string().nullable().optional(),
+    url: z.string().nullable().optional(),
     user: folkUserSchema.nullable().optional(),
     userId: z.string().nullable().optional(),
     createdBy: folkUserSchema.nullable().optional(),

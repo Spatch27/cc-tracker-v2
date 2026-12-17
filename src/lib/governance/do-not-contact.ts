@@ -136,3 +136,114 @@ export function formatDoNotContactError(
       return `${fullName} is marked Do Not Contact and cannot receive message drafts.`;
   }
 }
+
+export interface BouncedEmailBlockMatch {
+  id: string;
+  fullName: string;
+  bouncedEmail: string;
+}
+
+/**
+ * Checks whether sending via `channel === "email"` targets a known bounced email
+ * address (`folk_people_link.bounced_email_address` or an active
+ * `breakfast_invitations.email_bounced = true` record). Never blocks LinkedIn,
+ * phone, or postcard channels.
+ */
+export async function findBouncedEmailBlock(
+  db: AppDatabase,
+  input: {
+    folkPersonLinkId?: string | null;
+    recipientAddress?: string | null;
+    channel?: string | null;
+  },
+): Promise<BouncedEmailBlockMatch | null> {
+  if (input.channel?.trim().toLowerCase() !== "email") {
+    return null;
+  }
+
+  const normalizedAddress = input.recipientAddress?.trim().toLowerCase() ?? "";
+
+  if (input.folkPersonLinkId) {
+    const [person] = await db
+      .select({
+        id: schema.folkPeopleLink.id,
+        fullName: schema.folkPeopleLink.fullName,
+        email: schema.folkPeopleLink.email,
+        bouncedEmailAddress: schema.folkPeopleLink.bouncedEmailAddress,
+      })
+      .from(schema.folkPeopleLink)
+      .where(eq(schema.folkPeopleLink.id, input.folkPersonLinkId))
+      .limit(1);
+
+    const bouncedOnPerson = person?.bouncedEmailAddress?.trim().toLowerCase() ?? "";
+    if (
+      bouncedOnPerson &&
+      (!normalizedAddress || bouncedOnPerson === normalizedAddress)
+    ) {
+      return {
+        id: person.id,
+        fullName: person.fullName,
+        bouncedEmail: bouncedOnPerson,
+      };
+    }
+
+    if (person) {
+      const personEmail = person.email?.trim().toLowerCase() ?? "";
+      const emailMatchesPerson =
+        !normalizedAddress || (personEmail && personEmail === normalizedAddress);
+      if (emailMatchesPerson && personEmail) {
+        const [bouncedInvite] = await db
+          .select({
+            id: schema.breakfastInvitations.id,
+            emailBounced: schema.breakfastInvitations.emailBounced,
+          })
+          .from(schema.breakfastInvitations)
+          .where(
+            and(
+              eq(schema.breakfastInvitations.folkPersonLinkId, person.id),
+              eq(schema.breakfastInvitations.emailBounced, true),
+            ),
+          )
+          .limit(1);
+        if (bouncedInvite?.emailBounced === true) {
+          return {
+            id: person.id,
+            fullName: person.fullName,
+            bouncedEmail: personEmail,
+          };
+        }
+      }
+    }
+  }
+
+  if (normalizedAddress) {
+    const [matchedByAddress] = await db
+      .select({
+        id: schema.folkPeopleLink.id,
+        fullName: schema.folkPeopleLink.fullName,
+        bouncedEmailAddress: schema.folkPeopleLink.bouncedEmailAddress,
+      })
+      .from(schema.folkPeopleLink)
+      .where(
+        sql`lower(trim(${schema.folkPeopleLink.bouncedEmailAddress})) = ${normalizedAddress}`,
+      )
+      .limit(1);
+
+    if (matchedByAddress?.bouncedEmailAddress) {
+      return {
+        id: matchedByAddress.id,
+        fullName: matchedByAddress.fullName,
+        bouncedEmail: matchedByAddress.bouncedEmailAddress.trim().toLowerCase(),
+      };
+    }
+  }
+
+  return null;
+}
+
+export function formatBouncedEmailError(
+  fullName: string,
+  bouncedEmail: string,
+): string {
+  return `${bouncedEmail} for ${fullName} previously bounced. Update the email in Folk first or use LinkedIn / postcard / phone instead.`;
+}

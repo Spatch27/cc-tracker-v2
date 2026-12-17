@@ -368,6 +368,7 @@ export async function syncGoldAccountInteractions(
   ]);
 
   const { founderByEmail, founderEmails, folkUserIdToFounderId } = founderCtx;
+  const folkFounderUserIds = Array.from(folkUserIdToFounderId.keys());
   const maxPages = params.maxPagesPerContact ?? 5;
   const startedAt = new Date();
 
@@ -413,6 +414,7 @@ export async function syncGoldAccountInteractions(
             folkPersonLinkId: person.id,
             ownerUserId: matchedOwnerId,
             founderEmails,
+            folkFounderUserIds,
           });
           if (normalized.visibilityRestricted) restrictedCount += 1;
 

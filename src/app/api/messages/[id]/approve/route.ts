@@ -4,7 +4,9 @@ import { errorResponse } from "@/lib/api-auth";
 import { requireFounderSession } from "@/lib/auth";
 import { recordAuditEvent } from "@/lib/governance/audit";
 import {
+  findBouncedEmailBlock,
   findSuppressedRecipient,
+  formatBouncedEmailError,
   formatDoNotContactError,
 } from "@/lib/governance/do-not-contact";
 import {
@@ -74,6 +76,17 @@ export async function POST(
       if (suppressed) {
         return Response.json(
           { error: formatDoNotContactError(suppressed.fullName, "approve") },
+          { status: 409 },
+        );
+      }
+      const bounced = await findBouncedEmailBlock(getDb(), {
+        folkPersonLinkId: existing.folkPersonLinkId,
+        recipientAddress: existing.recipientAddress,
+        channel: existing.channel,
+      });
+      if (bounced) {
+        return Response.json(
+          { error: formatBouncedEmailError(bounced.fullName, bounced.bouncedEmail) },
           { status: 409 },
         );
       }

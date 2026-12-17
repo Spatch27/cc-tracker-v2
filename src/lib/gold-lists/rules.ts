@@ -298,6 +298,7 @@ export function inferFolkInteractionChannel(
 ): ActivityChannel {
   const raw = [
     interaction.importedType,
+    interaction.interactionType,
     interaction.activityType,
     interaction.type,
   ]
@@ -319,14 +320,19 @@ export function inferFolkInteractionChannel(
 
   if (textHints.includes("postcard")) return "postcard";
 
+  const isEmailReplySubject = /^(re|fw|fwd):\s/i.test(parts.subject ?? "");
+  const hasCalendarLocation =
+    typeof parts.contentRecord?.location === "string" &&
+    parts.contentRecord.location.trim().length > 0;
+  if (hasCalendarLocation && !isEmailReplySubject) {
+    return "meeting";
+  }
+
   // Synced Gmail emails in Folk often arrive as `type: "message"` with
   // `content: { subject, snippet }`. Recognise those as email BEFORE checking
   // free-text keywords like "breakfast" so breakfast invite emails are not
   // misclassified as meetings.
-  if (
-    isStructuredEmailRecord(parts.contentRecord) ||
-    /^(re|fw|fwd):\s/i.test(parts.subject ?? "")
-  ) {
+  if (isStructuredEmailRecord(parts.contentRecord) || isEmailReplySubject) {
     return "email";
   }
 
@@ -368,7 +374,36 @@ function collectEmailsFromField(val: unknown, out: Set<string>): void {
         collectEmailsFromField(rec[key], out);
       }
     }
+    if (rec.user) collectEmailsFromField(rec.user, out);
+    if (rec.entity) collectEmailsFromField(rec.entity, out);
     if (rec.emails) collectEmailsFromField(rec.emails, out);
+  }
+}
+
+function collectEntityIdsFromField(val: unknown, out: Set<string>): void {
+  if (!val) return;
+  if (typeof val === "string") {
+    const trimmed = val.trim();
+    if (/^(usr|per|user)_[a-z0-9-]+$/i.test(trimmed)) {
+      out.add(trimmed);
+    }
+    return;
+  }
+  if (Array.isArray(val)) {
+    for (const item of val) {
+      collectEntityIdsFromField(item, out);
+    }
+    return;
+  }
+  if (typeof val === "object") {
+    const rec = val as Record<string, unknown>;
+    for (const key of ["id", "userId", "entityId"]) {
+      if (typeof rec[key] === "string" && rec[key].trim().length > 0) {
+        out.add((rec[key] as string).trim());
+      }
+    }
+    if (rec.user) collectEntityIdsFromField(rec.user, out);
+    if (rec.entity) collectEntityIdsFromField(rec.entity, out);
   }
 }
 
@@ -380,7 +415,8 @@ function extractFirstEmailFromField(val: unknown): string | null {
 
 /**
  * Resolves a single committed founder UUID from a Folk interaction when exposed
- * unambiguously via Folk's user/author/sender/recipient/participant metadata.
+ * unambiguously via Folk's user/author/sender/recipient/participant metadata
+ * (supporting both email addresses and Folk `usr_...` entity IDs on `from`/`to`).
  * Returns null honestly when Folk omits attribution or matches both founders.
  */
 export function extractFolkInteractionFounderId(
@@ -415,28 +451,48 @@ export function extractFolkInteractionFounderId(
     return ctx.folkUserIdToFounderId.get(interaction.userId)!;
   }
 
-  const fromEmail =
-    extractFirstEmailFromField(extra.from) ??
-    extractFirstEmailFromField(extra.sender) ??
-    extractFirstEmailFromField(extra.fromEmail) ??
-    extractFirstEmailFromField(extra.senderEmail) ??
-    extractFirstEmailFromField(contentRecord?.from) ??
-    extractFirstEmailFromField(contentRecord?.sender) ??
-    extractFirstEmailFromField(contentRecord?.fromEmail) ??
-    extractFirstEmailFromField(contentRecord?.senderEmail);
-  if (fromEmail && ctx.founderByEmail.has(fromEmail)) {
-    return ctx.founderByEmail.get(fromEmail)!;
+  const fromFields = [
+    extra.from,
+    extra.sender,
+    extra.fromEmail,
+    extra.senderEmail,
+    contentRecord?.from,
+    contentRecord?.sender,
+    contentRecord?.fromEmail,
+    contentRecord?.senderEmail,
+  ];
+  const fromEmails = new Set<string>();
+  const fromIds = new Set<string>();
+  for (const f of fromFields) {
+    collectEmailsFromField(f, fromEmails);
+    collectEntityIdsFromField(f, fromIds);
+  }
+  for (const em of fromEmails) {
+    if (ctx.founderByEmail.has(em)) return ctx.founderByEmail.get(em)!;
+  }
+  for (const id of fromIds) {
+    if (ctx.folkUserIdToFounderId.has(id)) return ctx.folkUserIdToFounderId.get(id)!;
   }
 
   const matchedFounders = new Set<string>();
   const otherEmails = new Set<string>();
-  collectEmailsFromField(extra.to, otherEmails);
-  collectEmailsFromField(extra.recipients, otherEmails);
-  collectEmailsFromField(extra.participants, otherEmails);
-  collectEmailsFromField(contentRecord?.to, otherEmails);
-  collectEmailsFromField(contentRecord?.recipients, otherEmails);
+  const otherIds = new Set<string>();
+  for (const f of [
+    extra.to,
+    extra.recipients,
+    extra.participants,
+    contentRecord?.to,
+    contentRecord?.recipients,
+  ]) {
+    collectEmailsFromField(f, otherEmails);
+    collectEntityIdsFromField(f, otherIds);
+  }
   for (const em of otherEmails) {
     const fId = ctx.founderByEmail.get(em);
+    if (fId) matchedFounders.add(fId);
+  }
+  for (const id of otherIds) {
+    const fId = ctx.folkUserIdToFounderId.get(id);
     if (fId) matchedFounders.add(fId);
   }
   if (matchedFounders.size === 1) {
@@ -449,6 +505,7 @@ export function extractFolkInteractionFounderId(
 export function inferFolkInteractionDirection(
   interaction: FolkInteraction,
   founderEmails: readonly string[] = [],
+  folkFounderUserIds: readonly string[] = [],
 ): ActivityDirection {
   const extra = interaction as Record<string, unknown>;
   const parts = extractFolkInteractionParts(interaction);
@@ -471,6 +528,9 @@ export function inferFolkInteractionDirection(
   const normalizedFounderEmails = new Set(
     founderEmails.map((e) => e.trim().toLowerCase()).filter(Boolean),
   );
+  const normalizedFounderIds = new Set(
+    folkFounderUserIds.map((id) => id.trim()).filter(Boolean),
+  );
 
   const fromEmail =
     extractFirstEmailFromField(extra.from) ??
@@ -481,6 +541,16 @@ export function inferFolkInteractionDirection(
     extractFirstEmailFromField(contentRecord?.sender) ??
     extractFirstEmailFromField(contentRecord?.fromEmail) ??
     extractFirstEmailFromField(contentRecord?.senderEmail);
+
+  const fromIds = new Set<string>();
+  for (const f of [
+    extra.from,
+    extra.sender,
+    contentRecord?.from,
+    contentRecord?.sender,
+  ]) {
+    collectEntityIdsFromField(f, fromIds);
+  }
 
   const channel = inferFolkInteractionChannel(interaction);
   const isEmail =
@@ -493,6 +563,17 @@ export function inferFolkInteractionDirection(
       return "outbound";
     }
     if (normalizedFounderEmails.size > 0 || isEmail) {
+      return "inbound";
+    }
+  }
+
+  if (fromIds.size > 0) {
+    for (const id of fromIds) {
+      if (normalizedFounderIds.has(id)) {
+        return "outbound";
+      }
+    }
+    if (normalizedFounderIds.size > 0 || isEmail) {
       return "inbound";
     }
   }
@@ -519,6 +600,7 @@ export function inferFolkInteractionDirection(
 
   const rawType = [
     interaction.importedType,
+    interaction.interactionType,
     interaction.activityType,
     interaction.type,
   ]
@@ -590,6 +672,7 @@ export function normalizeFolkInteraction(
     folkPersonLinkId: string;
     ownerUserId?: string | null;
     founderEmails?: readonly string[];
+    folkFounderUserIds?: readonly string[];
     direction?: ActivityDirection;
   },
 ) {
@@ -604,13 +687,21 @@ export function normalizeFolkInteraction(
     channel === "email" &&
     ((interaction.importedType ?? "").toLowerCase().includes("email") ||
       (interaction.importedType ?? "").toLowerCase().includes("gmail") ||
+      (interaction.interactionType ?? "").toLowerCase().includes("email") ||
       (interaction.type ?? "").toLowerCase().includes("email") ||
       isStructuredEmailRecord(parts.contentRecord) ||
       /^(re|fw|fwd):\s/i.test(parts.subject ?? ""));
   const direction =
     ctx.direction ??
-    inferFolkInteractionDirection(interaction, ctx.founderEmails ?? []);
-  const visibilityRestricted = Boolean(interaction.privacyRestricted);
+    inferFolkInteractionDirection(
+      interaction,
+      ctx.founderEmails ?? [],
+      ctx.folkFounderUserIds ?? [],
+    );
+  const privacyLevel = interaction.privacyLevel?.trim() ?? "";
+  const visibilityRestricted =
+    Boolean(interaction.privacyRestricted) ||
+    /^(private|restricted|personal|only_me|onlyme)$/i.test(privacyLevel);
 
   const previewSource = visibilityRestricted
     ? "[Visibility restricted by Folk privacy settings]"

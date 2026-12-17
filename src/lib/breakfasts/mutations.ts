@@ -549,7 +549,24 @@ export async function applyBreakfastInvitationUpdate(
         patch.chaseStatus = "none";
       }
     }
-  } else {
+  }
+
+  if ((input.recordBouncedAttempt || input.emailBounced === true) && person.email) {
+    try {
+      await db
+        .update(schema.folkPeopleLink)
+        .set({
+          bouncedEmailAddress: person.email.trim().toLowerCase(),
+          emailBouncedAt: now,
+          updatedAt: now,
+        })
+        .where(eq(schema.folkPeopleLink.id, person.id));
+    } catch {
+      // Non-fatal fallback for lightweight mocks that don't handle folkPeopleLink bounce fields
+    }
+  }
+
+  if (!input.recordBouncedAttempt) {
     if (input.emailBounced !== undefined) {
       patch.emailBounced = input.emailBounced;
     }

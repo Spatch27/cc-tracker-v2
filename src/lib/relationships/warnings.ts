@@ -1,0 +1,949 @@
+import { createHash } from "node:crypto";
+import { and, desc, eq, inArray, or } from "drizzle-orm";
+import type { AppDatabase } from "@/db";
+import { schema } from "@/db";
+import {
+  evaluateBreakfastChaseSchedule,
+  type BreakfastInviteChannel,
+} from "@/lib/breakfasts/rules";
+import { ensureAllowlistedFounders } from "@/lib/founders";
+import {
+  classifyOutreachActivityMeaning,
+  type OutreachActivityLike,
+} from "@/lib/relationships/meaningful-activity";
+
+export const RECENT_INBOUND_REPLY_DAYS = 14;
+export const OTHER_FOUNDER_RECENT_CONTACT_DAYS = 14;
+export const COMPANY_RECENT_ACTIVITY_DAYS = 21;
+export const SYNC_STALE_HOURS = 36;
+
+export type WarningLevel = "block" | "review" | "info";
+
+export type RelationshipWarningCode =
+  | "CONTACT_SUPPRESSED"
+  | "EMAIL_BOUNCED"
+  | "APPROVAL_REQUIRED"
+  | "SUBSTANTIVE_INBOUND_REPLY"
+  | "OTHER_FOUNDER_RECENT_CONTACT"
+  | "OTHER_FOUNDER_OPEN_ACTION"
+  | "STALE_CHASE_AFTER_CONVERSATION"
+  | "IDENTITY_CONFLICT"
+  | "BREAKFAST_RESPONSE_CONFLICT"
+  | "CROSS_LIST_MEMBERSHIP"
+  | "UPCOMING_BREAKFAST"
+  | "COMPANY_RECENT_ACTIVITY"
+  | "WARM_INTRO_ROUTE"
+  | "RECENT_ROLE_OR_COMPANY_CHANGE"
+  | "SYNC_STALE_OR_INCOMPLETE";
+
+export interface RelationshipWarning {
+  level: WarningLevel;
+  code: RelationshipWarningCode;
+  fingerprint: string;
+  dismissible: boolean;
+  summary: string;
+  who: string | null;
+  when: string | null;
+  why: string;
+  evidenceUrl: string | null;
+}
+
+export interface EvaluateWarningsInput {
+  now?: Date;
+  viewingFounderId?: string | null;
+  intendedChannel?: string | null;
+  intendedRecipientAddress?: string | null;
+  intendedBreakfastEventId?: string | null;
+  requiresApprovalGate?: boolean;
+  person: {
+    id: string;
+    folkPersonId?: string | null;
+    fullName: string;
+    email?: string | null;
+    folkCompanyLinkId?: string | null;
+    companyName?: string | null;
+    contactSuppressed: boolean;
+    suppressionReason?: string | null;
+    bouncedEmailAddress?: string | null;
+    emailBouncedAt?: Date | null;
+    lastInteractionsSyncAt?: Date | null;
+    lastInteractionsSyncNote?: string | null;
+    lastSyncedAt?: Date | null;
+  };
+  activities: readonly OutreachActivityLike[];
+  invitations?: ReadonlyArray<{
+    id: string;
+    eventId: string;
+    eventTitle: string;
+    eventDate: Date;
+    responseStatus: string;
+    attendanceOutcome: string;
+    chaseStatus: string;
+    inviteChannel?: BreakfastInviteChannel | null;
+    emailBounced?: boolean;
+    invitedAt?: Date | null;
+    lastChasedAt?: Date | null;
+    updatedAt: Date;
+  }>;
+  goldMemberships?: ReadonlyArray<{
+    goldAccountId: string;
+    companyName: string;
+    accountStatus: string;
+    ownerUserId?: string | null;
+    ownerName?: string | null;
+    coverageStatus?: string | null;
+  }>;
+  warmEntries?: ReadonlyArray<{
+    id: string;
+    status: string;
+    temperature: string;
+    relationshipType: string;
+    ownerUserId?: string | null;
+    sharedWithBothFounders?: boolean;
+    ownerName?: string | null;
+    nextFollowUpDate?: Date | null;
+    nextAction?: string | null;
+  }>;
+  followUpActions?: ReadonlyArray<{
+    id: string;
+    title: string;
+    dueDate: Date;
+    status: string;
+    ownerUserId: string;
+    ownerName?: string | null;
+    createdAt?: Date;
+  }>;
+  companyColleagueActivities?: ReadonlyArray<{
+    activityId: string;
+    personLinkId: string;
+    personName: string;
+    ownerUserId?: string | null;
+    ownerName?: string | null;
+    channel: string;
+    occurredAt: Date;
+  }>;
+  companyWarmIntros?: ReadonlyArray<{
+    warmItemId: string;
+    personLinkId: string;
+    fullName: string;
+    jobTitle?: string | null;
+    ownerName?: string | null;
+    temperature: string;
+    relationshipType: string;
+  }>;
+  openConflictCount?: number;
+}
+
+function buildFingerprint(code: string, parts: Array<string | null | undefined>): string {
+  const normalized = [code, ...parts.map((p) => p ?? "")].join("|");
+  return createHash("sha256").update(normalized).digest("hex").slice(0, 24);
+}
+
+function formatDaysAgoLabel(date: Date, now: Date): string {
+  const diffDays = Math.max(
+    0,
+    Math.floor((now.getTime() - date.getTime()) / (24 * 60 * 60 * 1000)),
+  );
+  if (diffDays === 0) return "today";
+  if (diffDays === 1) return "yesterday";
+  return `${diffDays} days ago`;
+}
+
+/**
+ * Pure deterministic evaluator for cross-list and cross-founder warnings across
+ * Gold Lists, CMO Breakfasts, and Warm List.
+ */
+export function evaluateRelationshipWarnings(
+  input: EvaluateWarningsInput,
+): RelationshipWarning[] {
+  const now = input.now ?? new Date();
+  const warnings: RelationshipWarning[] = [];
+  const p = input.person;
+  const contactUrl = `/contacts/${p.id}`;
+  const intendedChannel = input.intendedChannel?.trim().toLowerCase() ?? null;
+  const intendedEmail =
+    (input.intendedRecipientAddress ?? p.email ?? "").trim().toLowerCase() || null;
+
+  // -------------------------------------------------------------------------
+  // LEVEL 1 — BLOCK (never dismissible)
+  // -------------------------------------------------------------------------
+  if (p.contactSuppressed) {
+    warnings.push({
+      level: "block",
+      code: "CONTACT_SUPPRESSED",
+      fingerprint: buildFingerprint("CONTACT_SUPPRESSED", [
+        p.id,
+        p.suppressionReason,
+      ]),
+      dismissible: false,
+      summary: `${p.fullName} is marked Do Not Contact`,
+      who: p.fullName,
+      when: null,
+      why: p.suppressionReason?.trim()
+        ? `Suppressed (${p.suppressionReason.trim()}). All outbound drafts and approvals are blocked.`
+        : "Suppressed in tracker governance. All outbound outreach is blocked.",
+      evidenceUrl: contactUrl,
+    });
+  }
+
+  const bouncedAddress = p.bouncedEmailAddress?.trim().toLowerCase() || null;
+  const hasBouncedInvitation = (input.invitations ?? []).some(
+    (inv) => Boolean(inv.emailBounced),
+  );
+  if (
+    intendedChannel === "email" &&
+    ((bouncedAddress && intendedEmail && bouncedAddress === intendedEmail) ||
+      hasBouncedInvitation)
+  ) {
+    const failedAddress = bouncedAddress ?? intendedEmail ?? "recorded email";
+    warnings.push({
+      level: "block",
+      code: "EMAIL_BOUNCED",
+      fingerprint: buildFingerprint("EMAIL_BOUNCED", [p.id, failedAddress]),
+      dismissible: false,
+      summary: `Known bounced email address (${failedAddress})`,
+      who: p.fullName,
+      when: p.emailBouncedAt ? p.emailBouncedAt.toISOString() : null,
+      why: `Previous delivery failed to ${failedAddress}. Choose LinkedIn, phone, postcard, or update the email in Folk first.`,
+      evidenceUrl: contactUrl,
+    });
+  }
+
+  if (input.requiresApprovalGate) {
+    warnings.push({
+      level: "block",
+      code: "APPROVAL_REQUIRED",
+      fingerprint: buildFingerprint("APPROVAL_REQUIRED", [p.id]),
+      dismissible: false,
+      summary: "Human approval required before external sending",
+      who: p.fullName,
+      when: null,
+      why: "Agent-proposed messages remain blocked from execution until explicitly approved by a founder.",
+      evidenceUrl: "/approvals",
+    });
+  }
+
+  // Sort activities newest-first once
+  const sortedActivities = [...input.activities].sort(
+    (a, b) => b.occurredAt.getTime() - a.occurredAt.getTime(),
+  );
+
+  // -------------------------------------------------------------------------
+  // LEVEL 2 — REVIEW (dismissible per founder until evidence changes)
+  // -------------------------------------------------------------------------
+  const recentInboundCutoff = new Date(
+    now.getTime() - RECENT_INBOUND_REPLY_DAYS * 24 * 60 * 60 * 1000,
+  );
+  const latestInbound = sortedActivities.find((act) => {
+    const meaning = classifyOutreachActivityMeaning(act);
+    return (
+      meaning === "inbound_substantive" &&
+      act.occurredAt >= recentInboundCutoff
+    );
+  });
+
+  if (latestInbound) {
+    warnings.push({
+      level: "review",
+      code: "SUBSTANTIVE_INBOUND_REPLY",
+      fingerprint: buildFingerprint("SUBSTANTIVE_INBOUND_REPLY", [
+        p.id,
+        latestInbound.id,
+        latestInbound.occurredAt.toISOString(),
+      ]),
+      dismissible: true,
+      summary: `${p.fullName} replied ${formatDaysAgoLabel(latestInbound.occurredAt, now)}`,
+      who: latestInbound.ownerName ?? p.fullName,
+      when: latestInbound.occurredAt.toISOString(),
+      why: latestInbound.subject?.trim()
+        ? `Substantive inbound reply ("${latestInbound.subject.trim()}") should be reviewed before sending automated or routine follow-ups.`
+        : "Substantive inbound reply recorded recently — review conversation before sending another outreach.",
+      evidenceUrl: contactUrl,
+    });
+  }
+
+  if (input.viewingFounderId) {
+    const otherFounderCutoff = new Date(
+      now.getTime() - OTHER_FOUNDER_RECENT_CONTACT_DAYS * 24 * 60 * 60 * 1000,
+    );
+    const otherRecent = sortedActivities.find((act) => {
+      if (!act.ownerUserId || act.ownerUserId === input.viewingFounderId) {
+        return false;
+      }
+      if (act.occurredAt < otherFounderCutoff) return false;
+      const meaning = classifyOutreachActivityMeaning(act);
+      return (
+        meaning === "outbound_sent" ||
+        meaning === "outbound_attempted" ||
+        meaning === "meeting"
+      );
+    });
+
+    if (otherRecent) {
+      const actorLabel = otherRecent.ownerName?.trim() || "The other founder";
+      warnings.push({
+        level: "review",
+        code: "OTHER_FOUNDER_RECENT_CONTACT",
+        fingerprint: buildFingerprint("OTHER_FOUNDER_RECENT_CONTACT", [
+          p.id,
+          otherRecent.id,
+          otherRecent.ownerUserId,
+        ]),
+        dismissible: true,
+        summary: `${actorLabel} contacted ${p.fullName} ${formatDaysAgoLabel(otherRecent.occurredAt, now)} via ${otherRecent.channel}`,
+        who: actorLabel,
+        when: otherRecent.occurredAt.toISOString(),
+        why: "Coordinate with the other founder before sending separate outreach to avoid overlapping messages.",
+        evidenceUrl: contactUrl,
+      });
+    }
+
+    const otherOpenAction = (input.followUpActions ?? []).find(
+      (a) =>
+        (a.status === "open" || a.status === "needs_review") &&
+        a.ownerUserId !== input.viewingFounderId,
+    );
+    if (otherOpenAction) {
+      const ownerLabel = otherOpenAction.ownerName?.trim() || "The other founder";
+      warnings.push({
+        level: "review",
+        code: "OTHER_FOUNDER_OPEN_ACTION",
+        fingerprint: buildFingerprint("OTHER_FOUNDER_OPEN_ACTION", [
+          p.id,
+          otherOpenAction.id,
+          otherOpenAction.dueDate.toISOString(),
+        ]),
+        dismissible: true,
+        summary: `${ownerLabel} already owns an open action ("${otherOpenAction.title}")`,
+        who: ownerLabel,
+        when: otherOpenAction.dueDate.toISOString(),
+        why: "Check existing action ownership before scheduling or sending competing outreach.",
+        evidenceUrl: "/actions",
+      });
+    }
+  }
+
+  // Detect stale planned chase or open action that predates a newer substantive conversation
+  const latestMeaningful = sortedActivities.find((act) => {
+    const meaning = classifyOutreachActivityMeaning(act);
+    return (
+      meaning === "inbound_substantive" ||
+      meaning === "meeting" ||
+      meaning === "outbound_sent"
+    );
+  });
+  if (latestMeaningful) {
+    const activeBreakfastChase = (input.invitations ?? []).find((inv) => {
+      if (inv.responseStatus !== "no_response") return false;
+      const sched = evaluateBreakfastChaseSchedule(inv, now);
+      if (!sched.eligible || sched.chaseComplete) return false;
+      const anchor = inv.lastChasedAt ?? inv.invitedAt ?? inv.updatedAt;
+      return latestMeaningful.occurredAt.getTime() > anchor.getTime();
+    });
+    const staleOpenFollowUp = (input.followUpActions ?? []).find(
+      (fu) =>
+        fu.status === "open" &&
+        fu.createdAt &&
+        latestMeaningful.occurredAt.getTime() > fu.createdAt.getTime(),
+    );
+    if (activeBreakfastChase) {
+      warnings.push({
+        level: "review",
+        code: "STALE_CHASE_AFTER_CONVERSATION",
+        fingerprint: buildFingerprint("STALE_CHASE_AFTER_CONVERSATION", [
+          p.id,
+          activeBreakfastChase.id,
+          latestMeaningful.id,
+        ]),
+        dismissible: true,
+        summary: `Breakfast chase on "${activeBreakfastChase.eventTitle}" may be stale after newer activity`,
+        who: latestMeaningful.ownerName ?? p.fullName,
+        when: latestMeaningful.occurredAt.toISOString(),
+        why: `A newer ${latestMeaningful.channel} ${latestMeaningful.direction} interaction occurred after the last breakfast invite/chase.`,
+        evidenceUrl: `/breakfasts/${activeBreakfastChase.eventId}`,
+      });
+    } else if (staleOpenFollowUp) {
+      warnings.push({
+        level: "review",
+        code: "STALE_CHASE_AFTER_CONVERSATION",
+        fingerprint: buildFingerprint("STALE_CHASE_AFTER_CONVERSATION", [
+          p.id,
+          staleOpenFollowUp.id,
+          latestMeaningful.id,
+        ]),
+        dismissible: true,
+        summary: `Follow-up "${staleOpenFollowUp.title}" predates newer conversation`,
+        who: staleOpenFollowUp.ownerName ?? p.fullName,
+        when: latestMeaningful.occurredAt.toISOString(),
+        why: "Review whether this follow-up is still appropriate following more recent contact.",
+        evidenceUrl: contactUrl,
+      });
+    }
+  }
+
+  if ((input.openConflictCount ?? 0) > 0) {
+    warnings.push({
+      level: "review",
+      code: "IDENTITY_CONFLICT",
+      fingerprint: buildFingerprint("IDENTITY_CONFLICT", [
+        p.id,
+        String(input.openConflictCount),
+      ]),
+      dismissible: true,
+      summary: `${input.openConflictCount} unresolved identity or CRM conflict(s) in Review Queue`,
+      who: p.fullName,
+      when: null,
+      why: "Role, email, or company details may have changed in Folk; verify before outreach.",
+      evidenceUrl: "/reviews",
+    });
+  }
+
+  if (input.intendedBreakfastEventId) {
+    const conflictingInvite = (input.invitations ?? []).find(
+      (inv) =>
+        inv.eventId === input.intendedBreakfastEventId &&
+        (inv.responseStatus === "accepted" || inv.responseStatus === "declined"),
+    );
+    if (conflictingInvite) {
+      warnings.push({
+        level: "review",
+        code: "BREAKFAST_RESPONSE_CONFLICT",
+        fingerprint: buildFingerprint("BREAKFAST_RESPONSE_CONFLICT", [
+          p.id,
+          conflictingInvite.eventId,
+          conflictingInvite.responseStatus,
+        ]),
+        dismissible: true,
+        summary: `Already marked "${conflictingInvite.responseStatus}" for ${conflictingInvite.eventTitle}`,
+        who: p.fullName,
+        when: conflictingInvite.updatedAt.toISOString(),
+        why: "Check breakfast response before sending another invitation or chase for the same event.",
+        evidenceUrl: `/breakfasts/${conflictingInvite.eventId}`,
+      });
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // LEVEL 3 — INFORMATION (helpful commercial context, dismissible)
+  // -------------------------------------------------------------------------
+  const goldCount = (input.goldMemberships ?? []).filter(
+    (g) => g.accountStatus === "active",
+  ).length;
+  const breakfastCount = (input.invitations ?? []).length;
+  const warmCount = (input.warmEntries ?? []).filter(
+    (w) => w.status === "active" || w.status === "waiting",
+  ).length;
+
+  const activeSections: string[] = [];
+  if (goldCount > 0) activeSections.push("Gold List");
+  if (breakfastCount > 0) activeSections.push("CMO Breakfasts");
+  if (warmCount > 0) activeSections.push("Warm List");
+
+  if (activeSections.length >= 2) {
+    warnings.push({
+      level: "info",
+      code: "CROSS_LIST_MEMBERSHIP",
+      fingerprint: buildFingerprint("CROSS_LIST_MEMBERSHIP", [
+        p.id,
+        activeSections.join(","),
+      ]),
+      dismissible: true,
+      summary: `Active across ${activeSections.join(" · ")}`,
+      who: p.fullName,
+      when: null,
+      why: "This contact spans multiple commercial workflows — review combined history before drafting outreach.",
+      evidenceUrl: contactUrl,
+    });
+  }
+
+  const upcomingInvites = (input.invitations ?? []).filter(
+    (inv) =>
+      inv.eventDate.getTime() >= now.getTime() - 24 * 60 * 60 * 1000 &&
+      (inv.responseStatus === "accepted" ||
+        inv.responseStatus === "no_response" ||
+        inv.responseStatus === "maybe"),
+  );
+  if (upcomingInvites.length > 0) {
+    const nextInv = upcomingInvites[0];
+    warnings.push({
+      level: "info",
+      code: "UPCOMING_BREAKFAST",
+      fingerprint: buildFingerprint("UPCOMING_BREAKFAST", [
+        p.id,
+        nextInv.eventId,
+        nextInv.responseStatus,
+      ]),
+      dismissible: true,
+      summary: `${nextInv.responseStatus === "accepted" ? "Attending" : "Invited to"} ${nextInv.eventTitle}`,
+      who: p.fullName,
+      when: nextInv.eventDate.toISOString(),
+      why: "Useful event context for upcoming outreach (does not block Gold or Warm outreach).",
+      evidenceUrl: `/breakfasts/${nextInv.eventId}`,
+    });
+  }
+
+  const hasFormerGold = (input.goldMemberships ?? []).some(
+    (g) => g.coverageStatus === "former",
+  );
+  if (hasFormerGold) {
+    warnings.push({
+      level: "info",
+      code: "RECENT_ROLE_OR_COMPANY_CHANGE",
+      fingerprint: buildFingerprint("RECENT_ROLE_OR_COMPANY_CHANGE", [p.id]),
+      dismissible: true,
+      summary: "Marked as former contact on a Gold account",
+      who: p.fullName,
+      when: null,
+      why: "Historical activity at their previous employer stays isolated from any new company.",
+      evidenceUrl: contactUrl,
+    });
+  }
+
+  const companyCutoff = new Date(
+    now.getTime() - COMPANY_RECENT_ACTIVITY_DAYS * 24 * 60 * 60 * 1000,
+  );
+  const recentColleague = (input.companyColleagueActivities ?? [])
+    .filter((a) => a.personLinkId !== p.id && a.occurredAt >= companyCutoff)
+    .sort((a, b) => b.occurredAt.getTime() - a.occurredAt.getTime())[0];
+  if (recentColleague) {
+    const whoLabel = recentColleague.ownerName?.trim() || "A founder";
+    warnings.push({
+      level: "info",
+      code: "COMPANY_RECENT_ACTIVITY",
+      fingerprint: buildFingerprint("COMPANY_RECENT_ACTIVITY", [
+        p.id,
+        recentColleague.activityId,
+      ]),
+      dismissible: true,
+      summary: `${whoLabel} contacted colleague ${recentColleague.personName} at ${p.companyName ?? "this company"} ${formatDaysAgoLabel(recentColleague.occurredAt, now)}`,
+      who: whoLabel,
+      when: recentColleague.occurredAt.toISOString(),
+      why: "Awareness of parallel outreach within the same organisation without blocking this contact.",
+      evidenceUrl: `/contacts/${recentColleague.personLinkId}`,
+    });
+  }
+
+  const warmIntro = (input.companyWarmIntros ?? []).find(
+    (w) => w.personLinkId !== p.id,
+  );
+  if (warmIntro) {
+    const ownerLabel = warmIntro.ownerName?.trim() || "A founder";
+    warnings.push({
+      level: "info",
+      code: "WARM_INTRO_ROUTE",
+      fingerprint: buildFingerprint("WARM_INTRO_ROUTE", [
+        p.id,
+        warmIntro.warmItemId,
+      ]),
+      dismissible: true,
+      summary: `${ownerLabel} has an existing warm relationship with ${warmIntro.fullName}${warmIntro.jobTitle ? ` (${warmIntro.jobTitle})` : ""} at ${p.companyName ?? "this organisation"}`,
+      who: warmIntro.fullName,
+      when: null,
+      why: "Confirmed Warm List relationship at the same organisation — may be worth checking before cold outreach.",
+      evidenceUrl: `/contacts/${warmIntro.personLinkId}`,
+    });
+  }
+
+  const staleSyncCutoff = new Date(
+    now.getTime() - SYNC_STALE_HOURS * 60 * 60 * 1000,
+  );
+  const syncNote = p.lastInteractionsSyncNote?.trim() ?? "";
+  const isSyncFailed =
+    syncNote.startsWith("Failed ") || syncNote.startsWith("Partial ");
+  if (
+    p.folkPersonId &&
+    (!p.lastInteractionsSyncAt ||
+      p.lastInteractionsSyncAt < staleSyncCutoff ||
+      isSyncFailed)
+  ) {
+    warnings.push({
+      level: "info",
+      code: "SYNC_STALE_OR_INCOMPLETE",
+      fingerprint: buildFingerprint("SYNC_STALE_OR_INCOMPLETE", [
+        p.id,
+        p.lastInteractionsSyncAt?.toISOString() ?? "never",
+        isSyncFailed ? "err" : "stale",
+      ]),
+      dismissible: true,
+      summary: isSyncFailed
+        ? "Last Folk interaction sync failed or was incomplete"
+        : p.lastInteractionsSyncAt
+          ? "Folk interaction sync is more than 36 hours old"
+          : "Folk interactions have not been synced for this contact yet",
+      who: p.fullName,
+      when: p.lastInteractionsSyncAt?.toISOString() ?? null,
+      why: "Absence of logged Folk interactions may reflect incomplete syncing rather than genuine inactivity.",
+      evidenceUrl: contactUrl,
+    });
+  }
+
+  // Always order: BLOCK -> REVIEW -> INFO
+  const rank: Record<WarningLevel, number> = { block: 0, review: 1, info: 2 };
+  return warnings.sort((a, b) => rank[a.level] - rank[b.level]);
+}
+
+export async function listAcknowledgedFingerprints(
+  db: AppDatabase,
+  params: { userId: string | null | undefined; scopeKey: string },
+): Promise<Set<string>> {
+  if (!params.userId) return new Set();
+  const rows = await db
+    .select({
+      warningCode: schema.warningAcknowledgements.warningCode,
+      fingerprint: schema.warningAcknowledgements.fingerprint,
+    })
+    .from(schema.warningAcknowledgements)
+    .where(
+      and(
+        eq(schema.warningAcknowledgements.userId, params.userId),
+        eq(schema.warningAcknowledgements.scopeKey, params.scopeKey),
+      ),
+    );
+  return new Set(rows.map((r) => `${r.warningCode}:${r.fingerprint}`));
+}
+
+export async function acknowledgeWarning(
+  db: AppDatabase,
+  params: {
+    userId: string;
+    scopeKey: string;
+    warningCode: string;
+    fingerprint: string;
+  },
+): Promise<void> {
+  await db
+    .insert(schema.warningAcknowledgements)
+    .values({
+      userId: params.userId,
+      scopeKey: params.scopeKey,
+      warningCode: params.warningCode,
+      fingerprint: params.fingerprint,
+    })
+    .onConflictDoNothing({
+      target: [
+        schema.warningAcknowledgements.userId,
+        schema.warningAcknowledgements.scopeKey,
+        schema.warningAcknowledgements.warningCode,
+        schema.warningAcknowledgements.fingerprint,
+      ],
+    });
+}
+
+export async function unacknowledgeWarning(
+  db: AppDatabase,
+  params: {
+    userId: string;
+    scopeKey: string;
+    warningCode: string;
+    fingerprint: string;
+  },
+): Promise<void> {
+  await db
+    .delete(schema.warningAcknowledgements)
+    .where(
+      and(
+        eq(schema.warningAcknowledgements.userId, params.userId),
+        eq(schema.warningAcknowledgements.scopeKey, params.scopeKey),
+        eq(schema.warningAcknowledgements.warningCode, params.warningCode),
+        eq(schema.warningAcknowledgements.fingerprint, params.fingerprint),
+      ),
+    );
+}
+
+/**
+ * Loads relationship warnings for any linked contact directly from the database,
+ * filtering out advisory warnings acknowledged by the viewing founder while preserving
+ * all Level 1 Block warnings.
+ */
+export async function loadContactRelationshipWarnings(
+  db: AppDatabase,
+  params: {
+    folkPersonLinkId: string;
+    viewingFounderId?: string | null;
+    intendedChannel?: string | null;
+    intendedRecipientAddress?: string | null;
+    intendedBreakfastEventId?: string | null;
+    includeDismissed?: boolean;
+  },
+): Promise<{
+  warnings: RelationshipWarning[];
+  dismissedCount: number;
+}> {
+  const [person] = await db
+    .select()
+    .from(schema.folkPeopleLink)
+    .where(eq(schema.folkPeopleLink.id, params.folkPersonLinkId))
+    .limit(1);
+
+  if (!person) {
+    return { warnings: [], dismissedCount: 0 };
+  }
+
+  const [
+    founders,
+    companyRows,
+    directActivities,
+    participantRows,
+    invitations,
+    goldContactRows,
+    warmRows,
+    followUps,
+    openProposals,
+    acknowledgedKeys,
+  ] = await Promise.all([
+    ensureAllowlistedFounders(db),
+    person.folkCompanyLinkId
+      ? db
+          .select()
+          .from(schema.folkCompaniesLink)
+          .where(eq(schema.folkCompaniesLink.id, person.folkCompanyLinkId))
+          .limit(1)
+      : Promise.resolve([]),
+    db
+      .select()
+      .from(schema.outreachActivities)
+      .where(eq(schema.outreachActivities.folkPersonLinkId, person.id))
+      .orderBy(desc(schema.outreachActivities.occurredAt))
+      .limit(40),
+    db
+      .select({ activityId: schema.outreachActivityParticipants.activityId })
+      .from(schema.outreachActivityParticipants)
+      .where(eq(schema.outreachActivityParticipants.folkPersonLinkId, person.id))
+      .limit(40)
+      .catch(() => []),
+    db
+      .select()
+      .from(schema.breakfastInvitations)
+      .where(eq(schema.breakfastInvitations.folkPersonLinkId, person.id)),
+    db
+      .select({
+        goldAccountId: schema.goldAccounts.id,
+        companyName: schema.folkCompaniesLink.name,
+        accountStatus: schema.goldAccounts.status,
+        ownerUserId: schema.goldAccounts.ownerUserId,
+        coverageStatus: schema.goldAccountContacts.coverageStatus,
+      })
+      .from(schema.goldAccountContacts)
+      .innerJoin(
+        schema.goldAccounts,
+        eq(schema.goldAccountContacts.goldAccountId, schema.goldAccounts.id),
+      )
+      .innerJoin(
+        schema.folkCompaniesLink,
+        eq(schema.goldAccounts.folkCompanyLinkId, schema.folkCompaniesLink.id),
+      )
+      .where(eq(schema.goldAccountContacts.folkPersonLinkId, person.id)),
+    db
+      .select()
+      .from(schema.warmListItems)
+      .where(eq(schema.warmListItems.folkPersonLinkId, person.id)),
+    db
+      .select()
+      .from(schema.followUpActions)
+      .where(eq(schema.followUpActions.folkPersonLinkId, person.id)),
+    db
+      .select({ id: schema.changeProposals.id })
+      .from(schema.changeProposals)
+      .where(
+        and(
+          eq(schema.changeProposals.folkRecordId, person.folkPersonId),
+          inArray(schema.changeProposals.status, ["pending_review", "conflict"]),
+        ),
+      ),
+    listAcknowledgedFingerprints(db, {
+      userId: params.viewingFounderId,
+      scopeKey: `contact:${person.id}`,
+    }),
+  ]);
+
+  const founderNameById = new Map(
+    founders.map((f) => [f.id, f.name ?? f.email]),
+  );
+
+  // Merge direct + participant-table activities (deduped by id)
+  const extraActIds = participantRows
+    .map((r) => r.activityId)
+    .filter((id) => !directActivities.some((a) => a.id === id));
+  const extraActs =
+    extraActIds.length > 0
+      ? await db
+          .select()
+          .from(schema.outreachActivities)
+          .where(inArray(schema.outreachActivities.id, extraActIds))
+      : [];
+  const mergedActivities = [...directActivities, ...extraActs];
+
+  const eventIds = Array.from(new Set(invitations.map((i) => i.eventId)));
+  const events =
+    eventIds.length > 0
+      ? await db
+          .select()
+          .from(schema.breakfastEvents)
+          .where(inArray(schema.breakfastEvents.id, eventIds))
+      : [];
+  const eventMap = new Map(events.map((e) => [e.id, e]));
+
+  // Company-level colleagues & warm intro routes (confirmed company only)
+  const company = companyRows[0] ?? null;
+  let colleagueActs: EvaluateWarningsInput["companyColleagueActivities"] = [];
+  let companyWarmIntros: EvaluateWarningsInput["companyWarmIntros"] = [];
+
+  if (person.folkCompanyLinkId) {
+    const companyPeople = await db
+      .select({
+        id: schema.folkPeopleLink.id,
+        fullName: schema.folkPeopleLink.fullName,
+        jobTitle: schema.folkPeopleLink.jobTitle,
+      })
+      .from(schema.folkPeopleLink)
+      .where(eq(schema.folkPeopleLink.folkCompanyLinkId, person.folkCompanyLinkId));
+
+    const otherIds = companyPeople
+      .map((cp) => cp.id)
+      .filter((id) => id !== person.id);
+    const otherNameMap = new Map(companyPeople.map((cp) => [cp.id, cp]));
+
+    if (otherIds.length > 0) {
+      const [colActs, colWarms] = await Promise.all([
+        db
+          .select()
+          .from(schema.outreachActivities)
+          .where(
+            and(
+              inArray(schema.outreachActivities.folkPersonLinkId, otherIds),
+              or(
+                eq(schema.outreachActivities.companyLinkIdAtTime, person.folkCompanyLinkId),
+                eq(schema.outreachActivities.direction, "outbound"),
+                eq(schema.outreachActivities.direction, "inbound"),
+              ),
+            ),
+          )
+          .orderBy(desc(schema.outreachActivities.occurredAt))
+          .limit(20),
+        db
+          .select()
+          .from(schema.warmListItems)
+          .where(
+            and(
+              inArray(schema.warmListItems.folkPersonLinkId, otherIds),
+              inArray(schema.warmListItems.status, ["active", "waiting"]),
+            ),
+          ),
+      ]);
+
+      colleagueActs = colActs
+        .filter((a) => Boolean(a.folkPersonLinkId))
+        .map((a) => ({
+          activityId: a.id,
+          personLinkId: a.folkPersonLinkId!,
+          personName: otherNameMap.get(a.folkPersonLinkId!)?.fullName ?? "Colleague",
+          ownerUserId: a.ownerUserId,
+          ownerName: a.ownerUserId
+            ? founderNameById.get(a.ownerUserId) ?? null
+            : null,
+          channel: a.channel,
+          occurredAt: a.occurredAt,
+        }));
+
+      companyWarmIntros = colWarms
+        .filter((w) => Boolean(w.folkPersonLinkId))
+        .map((w) => ({
+          warmItemId: w.id,
+          personLinkId: w.folkPersonLinkId!,
+          fullName: w.fullName,
+          jobTitle: otherNameMap.get(w.folkPersonLinkId!)?.jobTitle ?? null,
+          ownerName: w.sharedWithBothFounders
+            ? "Tim & Ben"
+            : w.ownerUserId
+              ? founderNameById.get(w.ownerUserId) ?? null
+              : null,
+          temperature: w.temperature,
+          relationshipType: w.relationshipType,
+        }));
+    }
+  }
+
+  const allWarnings = evaluateRelationshipWarnings({
+    viewingFounderId: params.viewingFounderId,
+    intendedChannel: params.intendedChannel,
+    intendedRecipientAddress: params.intendedRecipientAddress,
+    intendedBreakfastEventId: params.intendedBreakfastEventId,
+    person: {
+      id: person.id,
+      folkPersonId: person.folkPersonId,
+      fullName: person.fullName,
+      email: person.email,
+      folkCompanyLinkId: person.folkCompanyLinkId,
+      companyName: company?.name ?? null,
+      contactSuppressed: person.contactSuppressed,
+      suppressionReason: person.suppressionReason,
+      bouncedEmailAddress: person.bouncedEmailAddress,
+      emailBouncedAt: person.emailBouncedAt,
+      lastInteractionsSyncAt: person.lastInteractionsSyncAt,
+      lastInteractionsSyncNote: person.lastInteractionsSyncNote,
+      lastSyncedAt: person.lastSyncedAt,
+    },
+    activities: mergedActivities.map((a) => ({
+      ...a,
+      ownerName: a.ownerUserId
+        ? founderNameById.get(a.ownerUserId) ?? null
+        : null,
+    })),
+    invitations: invitations
+      .map((inv) => {
+        const ev = eventMap.get(inv.eventId);
+        if (!ev) return null;
+        return {
+          id: inv.id,
+          eventId: ev.id,
+          eventTitle: ev.title,
+          eventDate: ev.eventDate,
+          responseStatus: inv.responseStatus,
+          attendanceOutcome: inv.attendanceOutcome,
+          chaseStatus: inv.chaseStatus,
+          inviteChannel: inv.inviteChannel,
+          emailBounced: inv.emailBounced,
+          invitedAt: inv.invitedAt,
+          lastChasedAt: inv.lastChasedAt,
+          updatedAt: inv.updatedAt,
+        };
+      })
+      .filter((x): x is NonNullable<typeof x> => x !== null),
+    goldMemberships: goldContactRows.map((g) => ({
+      ...g,
+      ownerName: founderNameById.get(g.ownerUserId) ?? null,
+    })),
+    warmEntries: warmRows.map((w) => ({
+      ...w,
+      ownerName: w.sharedWithBothFounders
+        ? "Tim & Ben"
+        : w.ownerUserId
+          ? founderNameById.get(w.ownerUserId) ?? null
+          : null,
+    })),
+    followUpActions: followUps.map((f) => ({
+      ...f,
+      ownerName: founderNameById.get(f.ownerUserId) ?? null,
+    })),
+    companyColleagueActivities: colleagueActs,
+    companyWarmIntros,
+    openConflictCount: openProposals.length,
+  });
+
+  if (params.includeDismissed) {
+    return { warnings: allWarnings, dismissedCount: 0 };
+  }
+
+  let dismissedCount = 0;
+  const visible = allWarnings.filter((w) => {
+    if (!w.dismissible) return true;
+    const isAck = acknowledgedKeys.has(`${w.code}:${w.fingerprint}`);
+    if (isAck) {
+      dismissedCount += 1;
+      return false;
+    }
+    return true;
+  });
+
+  return { warnings: visible, dismissedCount };
+}

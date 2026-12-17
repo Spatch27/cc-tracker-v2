@@ -3,9 +3,12 @@ import { getDb, isDatabaseConfigured, schema } from "@/db";
 import { authenticateFounderOrAgent, errorResponse } from "@/lib/api-auth";
 import { advanceBreakfastInvitationForSentMessage } from "@/lib/breakfasts/mutations";
 import {
+  findBouncedEmailBlock,
   findSuppressedRecipient,
+  formatBouncedEmailError,
   formatDoNotContactError,
 } from "@/lib/governance/do-not-contact";
+import { ensureActivityParticipant } from "@/lib/gold-lists/sync-interactions";
 import { recordAuditEvent } from "@/lib/governance/audit";
 import {
   createDrizzleMessageStore,
@@ -63,6 +66,17 @@ export async function POST(
       if (suppressed) {
         return Response.json(
           { error: formatDoNotContactError(suppressed.fullName, "send") },
+          { status: 409 },
+        );
+      }
+      const bounced = await findBouncedEmailBlock(getDb(), {
+        folkPersonLinkId: existing.folkPersonLinkId,
+        recipientAddress: existing.recipientAddress,
+        channel: existing.channel,
+      });
+      if (bounced) {
+        return Response.json(
+          { error: formatBouncedEmailError(bounced.fullName, bounced.bouncedEmail) },
           { status: 409 },
         );
       }
@@ -128,6 +142,13 @@ export async function POST(
 
       if (activity) {
         linkedActivityId = activity.id;
+        if (result.message.folkPersonLinkId) {
+          await ensureActivityParticipant(
+            db,
+            activity.id,
+            result.message.folkPersonLinkId,
+          );
+        }
         await store.update(result.message.id, { linkedActivityId });
         result.message.linkedActivityId = linkedActivityId;
       }
