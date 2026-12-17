@@ -55,9 +55,11 @@ SELECT "id", "folk_person_link_id"
 FROM "outreach_activities"
 WHERE "folk_person_link_id" IS NOT NULL
 ON CONFLICT DO NOTHING;--> statement-breakpoint
+-- A person's current employer and a Folk import's account are not historical evidence.
+-- Only explicit Gold account logs carry an attribution we can trust before re-sync.
 UPDATE "outreach_activities" AS oa
-SET "company_link_id_at_time" = COALESCE(
-  (SELECT ga."folk_company_link_id" FROM "gold_accounts" ga WHERE ga."id" = oa."gold_account_id"),
-  (SELECT fp."folk_company_link_id" FROM "folk_people_link" fp WHERE fp."id" = oa."folk_person_link_id")
-)
-WHERE oa."company_link_id_at_time" IS NULL;
+SET "company_link_id_at_time" = ga."folk_company_link_id"
+FROM "gold_accounts" AS ga
+WHERE oa."company_link_id_at_time" IS NULL
+  AND oa."source_system" IN ('tracker_manual', 'agent')
+  AND oa."gold_account_id" = ga."id";

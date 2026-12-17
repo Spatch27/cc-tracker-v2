@@ -16,6 +16,7 @@ import {
 } from "@/lib/gold-lists/rules";
 import {
   ensureActivityParticipant,
+  fillMissingActivityCompany,
   loadFounderInteractionContext,
   type PreloadedFounderContext,
 } from "@/lib/gold-lists/sync-interactions";
@@ -315,6 +316,7 @@ export async function syncSinglePersonInteractions(
       await db
         .update(schema.outreachActivities)
         .set({
+          ...fillMissingActivityCompany(normalized.companyLinkIdAtTime),
           channel: normalized.channel,
           direction: normalized.direction,
           ...(matchedOwnerId && !existingRow?.ownerUserId

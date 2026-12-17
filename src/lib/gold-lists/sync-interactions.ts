@@ -1,4 +1,4 @@
-import { eq, inArray } from "drizzle-orm";
+import { eq, inArray, sql } from "drizzle-orm";
 import type { AppDatabase } from "@/db";
 import { schema } from "@/db";
 import { flagActionsForInboundReply } from "@/lib/actions/follow-ups";
@@ -58,6 +58,13 @@ export async function loadFounderInteractionContext(
     founderEmails,
     folkUserIdToFounderId,
   };
+}
+
+// Check the persisted value at update time so concurrent syncs cannot overwrite history.
+export function fillMissingActivityCompany(companyId: string | null | undefined) {
+  return companyId
+    ? { companyLinkIdAtTime: sql`coalesce(${schema.outreachActivities.companyLinkIdAtTime}, ${companyId}::uuid)` }
+    : {};
 }
 
 /**
@@ -525,6 +532,7 @@ export async function syncGoldAccountInteractions(
         await db
           .update(schema.outreachActivities)
           .set({
+            ...fillMissingActivityCompany(normalized.companyLinkIdAtTime),
             channel: normalized.channel,
             direction: normalized.direction,
             ...(matchedOwnerId && !existingRow?.ownerUserId
