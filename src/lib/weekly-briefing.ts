@@ -133,6 +133,7 @@ export async function getWeeklyBriefingData(
   params?: {
     ownerUserId?: string;
     now?: Date;
+    goldLimit?: number;
   },
 ): Promise<WeeklyBriefingPayload> {
   const now = params?.now ?? new Date();
@@ -205,7 +206,7 @@ export async function getWeeklyBriefingData(
     getGoldAccountsNextActions(db, {
       ownerUserId: ownerFilter === "all" ? undefined : ownerFilter,
       includeOnHold: false,
-      limit: 6,
+      limit: params?.goldLimit ?? 6,
       now,
     }),
   ]);

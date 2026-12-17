@@ -1,5 +1,6 @@
 "use client";
 
+import { WeeklyPlan } from "./weekly-plan";
 import { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -113,7 +114,7 @@ export function WeeklyBriefingClient({
   }
 
   async function loadOwnerBriefing(nextOwner: string) {
-    setSelectedOwner(nextOwner);
+
     setLoadingOwner(true);
     try {
       const res = await fetch(
@@ -122,7 +123,12 @@ export function WeeklyBriefingClient({
       if (res.ok) {
         const nextData = (await res.json()) as WeeklyBriefingPayload;
         setData(nextData);
+        setSelectedOwner(nextOwner);
+      } else {
+        throw new Error();
       }
+    } catch {
+      setNotice({kind:"error",text:"Could not refresh. Still showing the last loaded briefing."});
     } finally {
       setLoadingOwner(false);
     }
@@ -210,7 +216,7 @@ export function WeeklyBriefingClient({
         <div>
           <h1 className="text-2xl font-semibold tracking-tight">This Week</h1>
           <p className="text-sm text-muted mt-0.5">
-            Weekly task view across CMO Breakfasts, Warm List, and Gold Lists ·
+            Client momentum ·
             Week ending {weekEndingLabel}
           </p>
         </div>
@@ -231,7 +237,7 @@ export function WeeklyBriefingClient({
                       : "text-muted hover:text-foreground"
                   }`}
                 >
-                  {f.id === currentFounderUserId ? `My Week (${f.name})` : f.name}
+                  {f.id === currentFounderUserId ? `${f.name} (me)` : f.name}
                 </button>
               );
             })}
@@ -268,12 +274,14 @@ export function WeeklyBriefingClient({
               className="inline-flex items-center gap-1.5 rounded-lg border border-accent/40 bg-accent/10 px-3 py-1.5 text-xs font-medium text-accent hover:bg-accent/15"
             >
               <MailCheck className="h-3.5 w-3.5" />
-              {data.awaitingApprovalMessagesCount} Draft
+              {data.awaitingApprovalMessagesCount} team draft
               {data.awaitingApprovalMessagesCount === 1 ? "" : "s"} to approve
             </Link>
           )}
         </div>
       </div>
+
+      {currentFounderUserId && <WeeklyPlan data={data} founder={currentFounderUserId} />}
 
       {/* Quick contact history search */}
       <div className="rounded-xl border border-border bg-surface p-3.5">
@@ -299,6 +307,10 @@ export function WeeklyBriefingClient({
         </div>
       )}
 
+      <details className="group space-y-4">
+        <summary className="cursor-pointer rounded-lg border border-border bg-surface p-4 text-sm font-medium">
+          Source tasks · {data.goldFollowUpActions.length} Gold follow-ups · {data.warmListDue.length} Warm · {data.breakfastChasesDue.length} shared breakfast chases
+        </summary>
       {/* Section 1: CMO Breakfasts */}
       <section className="rounded-xl border border-border bg-surface p-5 space-y-4">
         <div className="flex items-center justify-between gap-2">
@@ -1068,6 +1080,7 @@ export function WeeklyBriefingClient({
           )}
         </div>
       </section>
+      </details>
     </div>
   );
 }

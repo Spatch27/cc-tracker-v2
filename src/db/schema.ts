@@ -701,3 +701,23 @@ export const warningAcknowledgements = pgTable(
     ),
   ],
 );
+
+export const weeklyCommitments = pgTable("weekly_commitments", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  week: text("week").notNull(),
+  ownerId: uuid("owner_id").notNull().references(() => users.id),
+  source: text("source").notNull(),
+  sourceId: uuid("source_id"),
+  subject: text("subject").notNull(),
+  action: text("action").notNull(),
+  outcome: text("outcome").notNull(),
+  status: text("status").notNull().default("open"),
+  evidence: text("evidence").notNull().default(""),
+  revision: integer("revision").notNull().default(1),
+  updatedBy: uuid("updated_by").notNull().references(() => users.id),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+}, t => [
+  uniqueIndex("weekly_source_once").on(t.week, t.source, t.sourceId),
+  index("weekly_by_owner").on(t.week, t.ownerId),
+]);

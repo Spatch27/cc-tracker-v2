@@ -45,13 +45,16 @@ export default async function HomePage() {
     goldPriorityAccounts: [],
   };
 
+  let loaded = false;
   if (summary.dbReady && isDatabaseConfigured()) {
     try {
       briefingData = await getWeeklyBriefingData(getDb(), {
         ownerUserId: founder?.userId ?? "all",
+        goldLimit: 100,
       });
+      loaded = true;
     } catch {
-      // Fallback to empty briefing if tables are not yet migrated.
+      // Keep a failed briefing distinct from an empty week.
     }
   }
 
@@ -81,11 +84,23 @@ export default async function HomePage() {
           </div>
         )}
 
-        <WeeklyBriefingClient
-          initialData={briefingData}
-          currentFounderUserId={founder?.userId ?? null}
-          dbReady={summary.dbReady}
-        />
+        {!loaded ? (
+          <div
+            role="alert"
+            className="rounded-xl border border-warning p-4 text-sm"
+          >
+            Weekly briefing unavailable.{" "}
+            <Link className="underline" href="/">
+              Try again
+            </Link>
+          </div>
+        ) : (
+          <WeeklyBriefingClient
+            initialData={briefingData}
+            currentFounderUserId={founder?.userId ?? null}
+            dbReady={summary.dbReady}
+          />
+        )}
       </div>
     </AppShell>
   );

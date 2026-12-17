@@ -1,0 +1,100 @@
+import { PGlite } from "@electric-sql/pglite";
+import { drizzle } from "drizzle-orm/pglite";
+import { readMigrationFiles } from "drizzle-orm/migrator";
+import { expect, it, vi } from "vitest";
+import { schema, type AppDatabase } from "@/db";
+import { readPlan, saveCommitment, planWeeks } from "@/lib/weekly-plan";
+
+it("keeps Sunday and Monday in separate plans across the year boundary", () => {
+  expect(planWeeks(new Date("2027-01-03T23:59:59Z")).current).toBe(
+    "2026-12-28",
+  );
+  expect(planWeeks(new Date("2027-01-04T00:00:00Z"))).toEqual({
+    current: "2027-01-04",
+    previous: "2026-12-28",
+  });
+});
+
+it("persists founder decisions, checks evidence, protects concurrent edits and keeps prior weeks intact", async () => {
+  const pg = new PGlite();
+  vi.stubEnv("ALLOWED_FOUNDER_EMAILS", "a@example.org,b@example.org");
+  try {
+    for (const migration of readMigrationFiles({
+      migrationsFolder: "drizzle",
+    })) {
+      for (const stmt of migration.sql) await pg.exec(stmt);
+    }
+    const db = drizzle(pg) as unknown as AppDatabase;
+    const [a, b, c] = await db
+      .insert(schema.users)
+      .values(["a", "b", "c"].map((n) => ({ email: n + "@example.org" })))
+      .returning();
+    const now = new Date("2026-12-17T13:00Z");
+    const create = {
+      week: "2026-12-14",
+      mode: "create",
+      source: "manual",
+      sourceId: null,
+      subject: "Sample",
+      action: "Ask for dates",
+      outcome: "Date agreed",
+      ownerId: a.id,
+      status: "open",
+      evidence: "",
+    };
+    const save = (v: unknown) => saveCommitment(db, a.id, v, now);
+    await expect(save({ ...create, ownerId: c.id })).rejects.toThrow(
+      "active founder",
+    );
+    await expect(
+      save({ ...create, source: "warm", sourceId: a.id }),
+    ).rejects.toThrow("Source");
+    await expect(save({ ...create, week: "2026-12-07" })).rejects.toThrow(
+      "week",
+    );
+    const row = await save(create);
+    const edit = {
+      week: create.week,
+      mode: "edit",
+      id: row!.id,
+      revision: 1,
+      subject: "Sample",
+      action: create.action,
+      outcome: create.outcome,
+      ownerId: b.id,
+      status: "waiting",
+      evidence: "Sent",
+    };
+    expect((await save(edit))?.status).toBe("waiting");
+    expect(await save(edit)).toBeNull();
+    await expect(
+      save({ ...edit, revision: 2, status: "moved", evidence: " " }),
+    ).rejects.toThrow("update");
+    await expect(
+      save({ ...edit, revision: 2, status: "moved" }),
+    ).rejects.toThrow("outcome");
+    const moved = await save({
+      ...edit,
+      revision: 2,
+      status: "moved",
+      evidence: "Client agreed Friday",
+    });
+    expect(moved).toMatchObject({
+      ownerId: b.id,
+      status: "moved",
+      revision: 3,
+    });
+    const late = await save(create);
+    const next = new Date("2026-12-21T13:00Z");
+    const carry = { ...create, week: "2026-12-21", sourceId: late!.id };
+    await saveCommitment(db, b.id, carry, next);
+    expect(await saveCommitment(db, a.id, carry, next)).toBeNull();
+    expect((await readPlan(db, next)).rows).toHaveLength(3);
+    expect(
+      (await readPlan(db, new Date("2026-12-28T13:00Z"))).rows,
+    ).toHaveLength(1);
+  } finally {
+    vi.unstubAllEnvs();
+    await pg.close();
+  }
+}, 30000);
