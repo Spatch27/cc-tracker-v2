@@ -105,4 +105,32 @@ describe("follow-up actions", () => {
     const awaiting = findAwaitingReplyActivities(outbound, inbound);
     expect(awaiting.map((a) => a.id)).toEqual(["out_commercial"]);
   });
+
+  it("does not flag newer follow-up tasks when an older historical inbound reply is synced", () => {
+    const newerFollowUp: FollowUpActionSnapshot = {
+      ...baseAction,
+      id: "act_newer",
+      createdAt: new Date("2026-12-10T12:00:00Z"),
+    };
+    const olderFollowUp: FollowUpActionSnapshot = {
+      ...baseAction,
+      id: "act_older",
+      createdAt: new Date("2026-12-01T09:00:00Z"),
+    };
+
+    const updated = flagActionsForInboundReply(
+      [newerFollowUp, olderFollowUp],
+      {
+        id: "reply_hist",
+        folkPersonLinkId: "person_1",
+        goldAccountId: "gold_1",
+        conversationKey: "thread_A",
+        occurredAt: new Date("2026-12-05T09:00:00Z"),
+      },
+    );
+
+    expect(updated[0]?.status).toBe("open");
+    expect(updated[1]?.status).toBe("needs_review");
+    expect(updated[1]?.flaggedByReplyActivityId).toBe("reply_hist");
+  });
 });

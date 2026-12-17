@@ -9,6 +9,10 @@ import {
 import { getDb, isDatabaseConfigured, schema } from "@/db";
 import { getFounderAccessState } from "@/lib/auth";
 import type { FounderOption } from "@/lib/founders";
+import {
+  summarizeSyncHealth,
+  type SyncHealthSummary,
+} from "@/lib/folk/sync-status";
 import { listGoldAccountsSummary } from "@/lib/gold-lists/queries";
 
 export const dynamic = "force-dynamic";
@@ -29,11 +33,12 @@ export default async function GoldListsPage({
   let ownerCounts: Record<string, number> = {};
   let accounts: GoldListItem[] = [];
   let lastBulkSync: SerializedBulkSyncRun | null = null;
+  let syncHealth: SyncHealthSummary | null = null;
 
   if (isDatabaseConfigured()) {
     try {
       const db = getDb();
-      const [summary, latestSyncRows] = await Promise.all([
+      const [summary, recentSyncRows] = await Promise.all([
         listGoldAccountsSummary(db),
         db
           .select()
@@ -45,21 +50,23 @@ export default async function GoldListsPage({
             ),
           )
           .orderBy(desc(schema.syncRuns.startedAt))
-          .limit(1),
+          .limit(25),
       ]);
-      const latestSync = latestSyncRows[0];
-      if (latestSync) {
-        lastBulkSync = {
-          status: latestSync.status,
-          recordsRead: latestSync.recordsRead,
-          startedAt: latestSync.startedAt.toISOString(),
-          finishedAt: latestSync.finishedAt
-            ? latestSync.finishedAt.toISOString()
-            : null,
-          visibilityGapNote: latestSync.visibilityGapNote,
-          errorSummary: latestSync.errorSummary,
-        };
-      }
+      const serializedRuns: SerializedBulkSyncRun[] = recentSyncRows.map(
+        (row) => ({
+          id: row.id,
+          status: row.status,
+          triggerMode: row.triggerMode,
+          recordsRead: row.recordsRead,
+          accountsRemaining: row.accountsRemaining,
+          startedAt: row.startedAt.toISOString(),
+          finishedAt: row.finishedAt ? row.finishedAt.toISOString() : null,
+          visibilityGapNote: row.visibilityGapNote,
+          errorSummary: row.errorSummary,
+        }),
+      );
+      lastBulkSync = serializedRuns[0] ?? null;
+      syncHealth = summarizeSyncHealth(serializedRuns);
       founders = summary.founders;
       ownerCounts = summary.ownerCounts;
       accounts = summary.accounts.map((a) => ({
@@ -121,6 +128,7 @@ export default async function GoldListsPage({
         currentFounderUserId={founder?.userId ?? null}
         initialOwnerFilter={initialOwnerFilter}
         initialLastBulkSync={lastBulkSync}
+        initialSyncHealth={syncHealth}
         dbReady={dbReady}
         nowIso={new Date().toISOString()}
       />

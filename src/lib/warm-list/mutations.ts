@@ -2,9 +2,9 @@ import { eq } from "drizzle-orm";
 import type { AppDatabase } from "@/db";
 import { schema } from "@/db";
 import { recordAuditEvent } from "@/lib/governance/audit";
+import { matchWarmContactToFolk } from "@/lib/warm-list/matching";
 import {
   computePushDate,
-  normalizeWarmName,
   type WarmRelationshipType,
   type WarmStatus,
   type WarmTemperature,
@@ -12,6 +12,9 @@ import {
 
 export interface CreateWarmListInput {
   folkPersonLinkId?: string | null;
+  folkPersonId?: string | null;
+  email?: string | null;
+  linkedinUrl?: string | null;
   fullName: string;
   companyOrRole?: string | null;
   ownerUserId?: string | null;
@@ -56,20 +59,62 @@ function parseOptionalDate(val: Date | string | null | undefined): Date | null {
   return d;
 }
 
-async function resolveAutoFolkPersonLinkId(
+async function resolveSafeConfirmedFolkPersonLinkId(
   db: AppDatabase,
-  fullName: string,
+  input: Pick<
+    CreateWarmListInput,
+    "fullName" | "companyOrRole" | "folkPersonId" | "email" | "linkedinUrl"
+  >,
 ): Promise<string | null> {
-  const target = normalizeWarmName(fullName);
-  if (!target) return null;
-  const people = await db
-    .select({
-      id: schema.folkPeopleLink.id,
-      fullName: schema.folkPeopleLink.fullName,
-    })
-    .from(schema.folkPeopleLink);
-  const match = people.find((p) => normalizeWarmName(p.fullName) === target);
-  return match?.id ?? null;
+  // Name alone never auto-links: only invoke DB matching when strong unique
+  // identifiers (Folk person ID, email, or LinkedIn URL) were provided.
+  if (!input.folkPersonId && !input.email && !input.linkedinUrl) {
+    return null;
+  }
+
+  const [people, companies] = await Promise.all([
+    db
+      .select({
+        id: schema.folkPeopleLink.id,
+        folkPersonId: schema.folkPeopleLink.folkPersonId,
+        fullName: schema.folkPeopleLink.fullName,
+        email: schema.folkPeopleLink.email,
+        linkedinUrl: schema.folkPeopleLink.linkedinUrl,
+        jobTitle: schema.folkPeopleLink.jobTitle,
+        folkCompanyLinkId: schema.folkPeopleLink.folkCompanyLinkId,
+      })
+      .from(schema.folkPeopleLink),
+    db
+      .select({
+        id: schema.folkCompaniesLink.id,
+        name: schema.folkCompaniesLink.name,
+      })
+      .from(schema.folkCompaniesLink),
+  ]);
+
+  const companyNameById = new Map(companies.map((c) => [c.id, c.name]));
+  const result = matchWarmContactToFolk(
+    {
+      folkPersonId: input.folkPersonId,
+      fullName: input.fullName,
+      companyOrRole: input.companyOrRole,
+      email: input.email,
+      linkedinUrl: input.linkedinUrl,
+    },
+    people.map((p) => ({
+      folkPersonLinkId: p.id,
+      folkPersonId: p.folkPersonId,
+      fullName: p.fullName,
+      email: p.email,
+      linkedinUrl: p.linkedinUrl,
+      jobTitle: p.jobTitle,
+      companyName: p.folkCompanyLinkId
+        ? companyNameById.get(p.folkCompanyLinkId) ?? null
+        : null,
+    })),
+  );
+
+  return result.autoLinkPersonId;
 }
 
 export async function createWarmListItem(
@@ -89,7 +134,13 @@ export async function createWarmListItem(
   const folkPersonLinkId =
     input.folkPersonLinkId !== undefined
       ? input.folkPersonLinkId
-      : await resolveAutoFolkPersonLinkId(db, fullName);
+      : await resolveSafeConfirmedFolkPersonLinkId(db, {
+          fullName,
+          companyOrRole: input.companyOrRole,
+          folkPersonId: input.folkPersonId,
+          email: input.email,
+          linkedinUrl: input.linkedinUrl,
+        });
 
   const now = new Date();
   const agentNote = input.agentBriefingNote?.trim() || null;

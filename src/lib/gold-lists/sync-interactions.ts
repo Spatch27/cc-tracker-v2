@@ -9,7 +9,11 @@ import {
 } from "@/lib/folk/reconcile";
 import type { FolkClientInterface } from "@/lib/folk/types";
 import { ensureAllowlistedFounders } from "@/lib/founders";
-import { normalizeFolkInteraction } from "@/lib/gold-lists/rules";
+import {
+  isAutomatedOrBounceInteraction,
+  normalizeFolkInteraction,
+} from "@/lib/gold-lists/rules";
+import { classifyBulkSyncStatus } from "@/lib/folk/sync-status";
 import { recordAuditEvent } from "@/lib/governance/audit";
 import {
   createDrizzleProposalStore,
@@ -340,6 +344,7 @@ export async function syncGoldAccountInteractions(
     folkPersonLinkId: string | null;
     goldAccountId: string | null;
     conversationKey: string | null;
+    occurredAt: Date;
   }> = [];
 
   for (const person of people) {
@@ -393,10 +398,28 @@ export async function syncGoldAccountInteractions(
 
           if (inserted[0]) {
             insertedCount += 1;
-            if (inserted[0].direction === "inbound") {
-              newInboundActivities.push(inserted[0]);
+            if (
+              inserted[0].direction === "inbound" &&
+              !isAutomatedOrBounceInteraction(normalized)
+            ) {
+              newInboundActivities.push({
+                ...inserted[0],
+                occurredAt: normalized.occurredAt,
+              });
             }
           } else {
+            const [existingRow] = await db
+              .select({
+                id: schema.outreachActivities.id,
+                direction: schema.outreachActivities.direction,
+                folkPersonLinkId: schema.outreachActivities.folkPersonLinkId,
+                goldAccountId: schema.outreachActivities.goldAccountId,
+                conversationKey: schema.outreachActivities.conversationKey,
+              })
+              .from(schema.outreachActivities)
+              .where(eq(schema.outreachActivities.folkInteractionId, item.id))
+              .limit(1);
+
             await db
               .update(schema.outreachActivities)
               .set({
@@ -412,6 +435,24 @@ export async function syncGoldAccountInteractions(
               })
               .where(eq(schema.outreachActivities.folkInteractionId, item.id));
             updatedCount += 1;
+
+            if (
+              existingRow &&
+              existingRow.direction !== "inbound" &&
+              normalized.direction === "inbound" &&
+              !isAutomatedOrBounceInteraction(normalized)
+            ) {
+              newInboundActivities.push({
+                id: existingRow.id,
+                folkPersonLinkId:
+                  existingRow.folkPersonLinkId ?? normalized.folkPersonLinkId,
+                goldAccountId:
+                  existingRow.goldAccountId ?? normalized.goldAccountId,
+                conversationKey:
+                  normalized.conversationKey ?? existingRow.conversationKey,
+                occurredAt: normalized.occurredAt,
+              });
+            }
           }
         }
 
@@ -460,6 +501,7 @@ export async function syncGoldAccountInteractions(
       conversationKey: a.activityId
         ? activityConversationMap.get(a.activityId) ?? null
         : null,
+      createdAt: a.createdAt,
     }));
 
     for (const reply of newInboundActivities) {
@@ -485,36 +527,38 @@ export async function syncGoldAccountInteractions(
   }
 
   const finishedAt = new Date();
-  const syncNote =
-    errors.length > 0
-      ? `${recordPrefix}Partial sync across ${people.length} contact(s): ${errors.join("; ")}`
-      : `${recordPrefix}Synced ${people.length} mapped contact(s) (${recordsRead} interaction(s) read, ${insertedCount} new${updatedCount > 0 ? `, ${updatedCount} refreshed` : ""}, ${restrictedCount} privacy-restricted${actionsFlaggedForReview > 0 ? `, ${actionsFlaggedForReview} action(s) flagged for review` : ""}).`;
+  const hasErrors = errors.length > 0;
+  const syncNote = hasErrors
+    ? `${recordPrefix}Partial sync across ${people.length} contact(s) (${insertedCount} new, ${updatedCount} refreshed): ${errors.join("; ")}`
+    : `${recordPrefix}Synced ${people.length} mapped contact(s) (${recordsRead} interaction(s) read, ${insertedCount} new${updatedCount > 0 ? `, ${updatedCount} refreshed` : ""}, ${restrictedCount} privacy-restricted${actionsFlaggedForReview > 0 ? `, ${actionsFlaggedForReview} action(s) flagged for review` : ""}).`;
 
   if (params.recordPerAccountSyncRun !== false) {
     await db.insert(schema.syncRuns).values({
       source: "folk_rest",
       scope: `gold_account:${params.goldAccountId}`,
-      status:
-        errors.length === 0
-          ? "succeeded"
-          : errors.length < people.length
-            ? "partial"
-            : "failed",
+      triggerMode: params.actorType === "system" ? "automatic" : "manual",
+      status: !hasErrors
+        ? "succeeded"
+        : errors.length < people.length
+          ? "partial"
+          : "failed",
       recordsRead,
+      accountsRemaining: hasErrors ? 1 : 0,
       visibilityGapNote:
         restrictedCount > 0
           ? `${restrictedCount} interaction(s) had Folk privacy restrictions`
           : null,
-      errorSummary: errors.length > 0 ? errors.join("; ") : null,
+      errorSummary: hasErrors ? errors.join("; ") : null,
       startedAt,
       finishedAt,
     });
   }
 
+  // Never mark a failed or partial account as freshly synced so retry/resume picks it up.
   await db
     .update(schema.goldAccounts)
     .set({
-      lastInteractionsSyncAt: finishedAt,
+      ...(hasErrors ? {} : { lastInteractionsSyncAt: finishedAt }),
       lastInteractionsSyncNote: syncNote,
       updatedAt: finishedAt,
     })
@@ -581,6 +625,8 @@ export async function syncAllActiveGoldAccountInteractions(
   params: {
     actorType: "human" | "system";
     actorUserId?: string | null;
+    triggerMode?: "automatic" | "manual";
+    existingRunId?: string | null;
     batchSize?: number;
     maxPagesPerContact?: number;
     staleAfterMinutes?: number;
@@ -680,25 +726,51 @@ export async function syncAllActiveGoldAccountInteractions(
 
   const remainingCount = Math.max(0, eligible.length - accountsProcessed);
   const finishedAt = new Date();
+  const triggerMode =
+    params.triggerMode ?? (params.actorType === "system" ? "automatic" : "manual");
+  const status = classifyBulkSyncStatus({
+    accountsProcessed,
+    remainingCount,
+    errorCount: errors.length,
+  });
 
-  await db.insert(schema.syncRuns).values({
+  const noteParts = [
+    `${accountsProcessed}/${eligible.length} account(s) processed`,
+    `${insertedCount} new`,
+  ];
+  if (updatedCount > 0) {
+    noteParts.push(`${updatedCount} refreshed`);
+  }
+  if (remainingCount > 0) {
+    noteParts.push(`${remainingCount} remaining for next sweep`);
+  }
+  if (restrictedCount > 0) {
+    noteParts.push(`${restrictedCount} privacy-restricted`);
+  }
+
+  const runPayload = {
     source: "folk_rest",
     scope: "gold_accounts_bulk",
-    status:
-      errors.length === 0
-        ? "succeeded"
-        : errors.length < accountsProcessed
-          ? "partial"
-          : "failed",
+    triggerMode,
+    status,
     recordsRead,
-    visibilityGapNote:
-      restrictedCount > 0
-        ? `${restrictedCount} interaction(s) had Folk privacy restrictions`
-        : null,
+    accountsRemaining: remainingCount,
+    visibilityGapNote: `${noteParts.join(", ")}.`,
     errorSummary: errors.length > 0 ? errors.slice(0, 10).join("; ") : null,
-    startedAt,
     finishedAt,
-  });
+  };
+
+  if (params.existingRunId) {
+    await db
+      .update(schema.syncRuns)
+      .set(runPayload)
+      .where(eq(schema.syncRuns.id, params.existingRunId));
+  } else {
+    await db.insert(schema.syncRuns).values({
+      ...runPayload,
+      startedAt,
+    });
+  }
 
   await recordAuditEvent({
     actorType: params.actorType,
@@ -707,6 +779,8 @@ export async function syncAllActiveGoldAccountInteractions(
     entityType: "gold_account",
     entityId: "bulk",
     newValue: {
+      triggerMode,
+      status,
       accountsProcessed,
       remainingCount,
       contactsSynced,
@@ -717,11 +791,13 @@ export async function syncAllActiveGoldAccountInteractions(
       actionsFlaggedForReview,
       errorCount: errors.length,
     },
-    outcome: errors.length === 0 ? "succeeded" : "failed",
+    outcome: status === "failed" ? "failed" : "succeeded",
   });
 
   return {
-    ok: errors.length === 0,
+    ok: errors.length === 0 && remainingCount === 0,
+    status,
+    triggerMode,
     totalEligible: eligible.length,
     accountsProcessed,
     remainingCount,

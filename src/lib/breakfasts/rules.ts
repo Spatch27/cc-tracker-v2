@@ -736,6 +736,36 @@ export function isPaymentOverdue(
 
 export const BREAKFAST_CHASE_INTERVAL_DAYS = 7;
 
+export const BREAKFAST_INVITE_CHANNELS = [
+  "email",
+  "linkedin",
+  "phone",
+  "in_person",
+  "other",
+] as const;
+
+export type BreakfastInviteChannel =
+  (typeof BREAKFAST_INVITE_CHANNELS)[number];
+
+export function formatBreakfastChannelLabel(
+  channel: string | null | undefined,
+): string {
+  switch ((channel ?? "").trim().toLowerCase()) {
+    case "email":
+      return "Email";
+    case "linkedin":
+      return "LinkedIn";
+    case "phone":
+      return "Phone";
+    case "in_person":
+      return "In person";
+    case "other":
+      return "Other";
+    default:
+      return "Email";
+  }
+}
+
 export type BreakfastNextChaseStatus = "chased_1" | "chased_2" | "final_chase";
 
 export interface BreakfastChaseSchedule {
@@ -749,6 +779,8 @@ export interface BreakfastChaseSchedule {
   nextChaseDueAt: string | null;
   dueBucket: "overdue" | "due_this_week" | "upcoming" | "complete" | "not_applicable";
   isDueThisWeek: boolean;
+  recommendedChannel: BreakfastInviteChannel | null;
+  blockedReason: "email_bounced" | null;
 }
 
 function toValidDate(val: Date | string | null | undefined): Date | null {
@@ -757,12 +789,27 @@ function toValidDate(val: Date | string | null | undefined): Date | null {
   return Number.isNaN(d.getTime()) ? null : d;
 }
 
+function normalizeInviteChannel(
+  raw: string | null | undefined,
+): BreakfastInviteChannel | null {
+  if (!raw) return null;
+  const cleaned = raw.trim().toLowerCase();
+  if ((BREAKFAST_INVITE_CHANNELS as readonly string[]).includes(cleaned)) {
+    return cleaned as BreakfastInviteChannel;
+  }
+  return null;
+}
+
 /**
  * Evaluates the weekly 3-round non-reply chase cadence:
  *   Invited (none/invited) -> +7d -> 1st chase (chased_1)
  *   1st chase (chased_1)   -> +7d -> 2nd chase (chased_2)
  *   2nd chase (chased_2)   -> +7d -> Final chase (final_chase)
  *   Final chase            -> complete (stops after 3 chases)
+ *
+ * Bounce safeguard: when `emailBounced` is true and no valid non-email invitation
+ * has been sent (`!invitedAt` or `inviteChannel` is null/"email"), chasing is blocked
+ * until resent via another channel (recommending LinkedIn).
  */
 export function evaluateBreakfastChaseSchedule(
   params: {
@@ -774,6 +821,8 @@ export function evaluateBreakfastChaseSchedule(
     eventDate: Date | string;
     eventStatus?: string;
     contactSuppressed?: boolean;
+    inviteChannel?: string | null;
+    emailBounced?: boolean;
   },
   now: Date = new Date(),
 ): BreakfastChaseSchedule {
@@ -782,6 +831,40 @@ export function evaluateBreakfastChaseSchedule(
   const updatedDate = toValidDate(params.updatedAt);
   const eventDateObj = toValidDate(params.eventDate);
   const startOfToday = getStartOfTodayUtc(now);
+  const parsedChannel = normalizeInviteChannel(params.inviteChannel);
+  const bounced = Boolean(params.emailBounced);
+
+  const recommendedChannel: BreakfastInviteChannel =
+    bounced && (!parsedChannel || parsedChannel === "email")
+      ? "linkedin"
+      : parsedChannel ?? "email";
+
+  if (
+    bounced &&
+    (!invitedDate || !parsedChannel || parsedChannel === "email") &&
+    !params.contactSuppressed &&
+    params.responseStatus !== "accepted" &&
+    params.responseStatus !== "declined" &&
+    params.eventStatus !== "completed" &&
+    params.eventStatus !== "cancelled" &&
+    eventDateObj &&
+    eventDateObj.getTime() >= startOfToday.getTime()
+  ) {
+    return {
+      eligible: false,
+      chaseComplete: false,
+      nextChaseStatus: null,
+      nextChaseLabel: "Email bounced — resend via LinkedIn",
+      chaseNumber: 0,
+      sentAt: invitedDate ? invitedDate.toISOString() : null,
+      lastChasedAt: lastChasedDate ? lastChasedDate.toISOString() : null,
+      nextChaseDueAt: null,
+      dueBucket: "not_applicable",
+      isDueThisWeek: false,
+      recommendedChannel: "linkedin",
+      blockedReason: "email_bounced",
+    };
+  }
 
   if (
     params.contactSuppressed ||
@@ -802,6 +885,8 @@ export function evaluateBreakfastChaseSchedule(
       nextChaseDueAt: null,
       dueBucket: "not_applicable",
       isDueThisWeek: false,
+      recommendedChannel,
+      blockedReason: null,
     };
   }
 
@@ -817,6 +902,8 @@ export function evaluateBreakfastChaseSchedule(
       nextChaseDueAt: null,
       dueBucket: "complete",
       isDueThisWeek: false,
+      recommendedChannel,
+      blockedReason: null,
     };
   }
 
@@ -864,5 +951,7 @@ export function evaluateBreakfastChaseSchedule(
     nextChaseDueAt: nextChaseDueAt.toISOString(),
     dueBucket,
     isDueThisWeek: dueBucket === "overdue" || dueBucket === "due_this_week",
+    recommendedChannel,
+    blockedReason: null,
   };
 }

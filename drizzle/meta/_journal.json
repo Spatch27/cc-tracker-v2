@@ -57,6 +57,13 @@
       "when": 1797413964212,
       "tag": "0007_noisy_brother_voodoo",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1797506063521,
+      "tag": "0008_huge_ender_wiggin",
+      "breakpoints": true
     }
   ]
 }

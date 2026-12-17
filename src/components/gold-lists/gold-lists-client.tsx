@@ -18,6 +18,10 @@ import {
   X,
 } from "lucide-react";
 import type { FounderOption } from "@/lib/founders";
+import type {
+  SerializedSyncRun,
+  SyncHealthSummary,
+} from "@/lib/folk/sync-status";
 import {
   computeAccountMomentumCue,
   computeSignalStrengthScore,
@@ -70,14 +74,7 @@ export interface GoldListItem {
   lastVerifiedAt?: string | null;
 }
 
-export interface SerializedBulkSyncRun {
-  status: string;
-  recordsRead: number;
-  startedAt: string;
-  finishedAt: string | null;
-  visibilityGapNote: string | null;
-  errorSummary: string | null;
-}
+export type SerializedBulkSyncRun = SerializedSyncRun;
 
 interface FolkCompanyOption {
   folkCompanyId: string;
@@ -126,6 +123,7 @@ export function GoldListsClient({
   currentFounderUserId,
   initialOwnerFilter = "all_active",
   initialLastBulkSync = null,
+  initialSyncHealth = null,
   dbReady,
   nowIso,
 }: {
@@ -135,6 +133,7 @@ export function GoldListsClient({
   currentFounderUserId: string | null;
   initialOwnerFilter?: string;
   initialLastBulkSync?: SerializedBulkSyncRun | null;
+  initialSyncHealth?: SyncHealthSummary | null;
   dbReady: boolean;
   nowIso?: string;
 }) {
@@ -165,6 +164,9 @@ export function GoldListsClient({
   const [syncNotice, setSyncNotice] = useState<string | null>(null);
   const [lastBulkSync, setLastBulkSync] = useState<SerializedBulkSyncRun | null>(
     initialLastBulkSync,
+  );
+  const [syncHealth, setSyncHealth] = useState<SyncHealthSummary | null>(
+    initialSyncHealth,
   );
 
   const [companyQuery, setCompanyQuery] = useState("");
@@ -230,14 +232,39 @@ export function GoldListsClient({
 
         if (remaining === 0 || processed === 0) {
           const completedIso = new Date().toISOString();
-          setLastBulkSync({
-            status: totalErrors > 0 ? "partial" : "succeeded",
+          const finalStatus =
+            totalErrors > 0
+              ? totalProcessed === 0
+                ? "failed"
+                : "partial"
+              : remaining > 0
+                ? "incomplete"
+                : "succeeded";
+          const manualRun: SerializedBulkSyncRun = {
+            status: finalStatus,
+            triggerMode: "manual",
             recordsRead: totalRead,
+            accountsRemaining: remaining,
             startedAt: completedIso,
             finishedAt: completedIso,
-            visibilityGapNote: null,
-            errorSummary: null,
-          });
+            visibilityGapNote: `${totalProcessed} account(s), ${totalInserted} new${totalUpdated > 0 ? `, ${totalUpdated} refreshed` : ""}`,
+            errorSummary:
+              totalErrors > 0 ? `${totalErrors} contact error(s)` : null,
+          };
+          setLastBulkSync(manualRun);
+          setSyncHealth((prev) => ({
+            lastAutoRun: prev?.lastAutoRun ?? null,
+            lastManualRun: manualRun,
+            lastSuccessfulRun:
+              finalStatus === "succeeded"
+                ? manualRun
+                : prev?.lastSuccessfulRun ?? null,
+            lastAnyRun: manualRun,
+            isOverdue: finalStatus === "succeeded" ? false : prev?.isOverdue ?? true,
+            isAutoOverdue: prev?.isAutoOverdue ?? true,
+            hasIncompleteRun: finalStatus === "incomplete",
+            accountsRemaining: remaining,
+          }));
           setSyncNotice(
             `Synced ${totalProcessed} active Gold account(s): ${totalInserted} new interaction(s)${
               totalUpdated > 0 ? `, ${totalUpdated} refreshed` : ""
@@ -574,8 +601,17 @@ export function GoldListsClient({
       </div>
 
       {/* Persistent Folk interaction coverage strip */}
-      <div className="rounded-xl border border-border bg-surface px-4 py-2.5 text-xs text-muted flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-3">
+      <div
+        className={`rounded-xl border px-4 py-2.5 text-xs flex flex-wrap items-center justify-between gap-2 ${
+          syncHealth?.hasIncompleteRun ||
+          syncHealth?.isOverdue ||
+          lastBulkSync?.status === "partial" ||
+          lastBulkSync?.status === "failed"
+            ? "border-warning/40 bg-warning/10"
+            : "border-border bg-surface"
+        }`}
+      >
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-muted">
           <span>
             <strong className="text-foreground">
               {
@@ -592,23 +628,67 @@ export function GoldListsClient({
           </span>
           <span className="text-border">·</span>
           <span>
-            {lastBulkSync ? (
-              <>
-                Last Folk activity sync:{" "}
-                <strong className="text-foreground">
-                  {new Date(
-                    lastBulkSync.finishedAt ?? lastBulkSync.startedAt,
-                  ).toLocaleString("en-GB")}
-                </strong>{" "}
-                ({lastBulkSync.recordsRead} interactions checked)
-              </>
+            Auto sync (07:30 / 08:00 UK):{" "}
+            {syncHealth?.lastAutoRun ? (
+              <strong
+                className={
+                  syncHealth.lastAutoRun.status === "succeeded"
+                    ? "text-success"
+                    : "text-warning"
+                }
+              >
+                {syncHealth.lastAutoRun.status.toUpperCase()} at{" "}
+                {new Date(
+                  syncHealth.lastAutoRun.finishedAt ??
+                    syncHealth.lastAutoRun.startedAt,
+                ).toLocaleString("en-GB")}
+                {(syncHealth.lastAutoRun.accountsRemaining ?? 0) > 0
+                  ? ` (${syncHealth.lastAutoRun.accountsRemaining} remaining)`
+                  : ""}
+              </strong>
             ) : (
-              "Folk activity sync: not run yet"
+              <span className="text-warning font-medium">
+                no automatic run recorded yet
+              </span>
             )}
           </span>
+          <span className="text-border">·</span>
+          <span>
+            Manual sync:{" "}
+            {syncHealth?.lastManualRun ? (
+              <strong
+                className={
+                  syncHealth.lastManualRun.status === "succeeded"
+                    ? "text-foreground"
+                    : "text-warning"
+                }
+              >
+                {syncHealth.lastManualRun.status.toUpperCase()} at{" "}
+                {new Date(
+                  syncHealth.lastManualRun.finishedAt ??
+                    syncHealth.lastManualRun.startedAt,
+                ).toLocaleString("en-GB")}{" "}
+                ({syncHealth.lastManualRun.recordsRead} checked)
+              </strong>
+            ) : lastBulkSync ? (
+              <strong className="text-foreground">
+                {new Date(
+                  lastBulkSync.finishedAt ?? lastBulkSync.startedAt,
+                ).toLocaleString("en-GB")}{" "}
+                ({lastBulkSync.recordsRead} checked)
+              </strong>
+            ) : (
+              "not run yet"
+            )}
+          </span>
+          {syncHealth?.isOverdue && (
+            <span className="inline-flex items-center gap-1 rounded-full border border-warning/40 bg-warning/15 px-2 py-0.5 text-[10px] font-medium text-warning">
+              <AlertTriangle className="h-3 w-3" />
+              Sync overdue (&gt;26h since last complete sync)
+            </span>
+          )}
         </div>
         <span className="text-[11px] text-muted">
-          Daily auto-sync: 07:15 UK ·{" "}
           <Link href="/reviews" className="text-accent hover:underline">
             Record checks
           </Link>{" "}

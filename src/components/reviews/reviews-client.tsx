@@ -4,6 +4,11 @@ import { useState, type ReactNode } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import type { FounderOption } from "@/lib/founders";
+import type {
+  SerializedSyncRun as SharedSerializedSyncRun,
+  SyncHealthSummary,
+} from "@/lib/folk/sync-status";
+import { normalizeExternalUrl, normalizeLinkedinUrl } from "@/lib/urls";
 import {
   matchesProposalOwnerFilter,
   type ProposalContext,
@@ -87,17 +92,7 @@ export interface SerializedProposal {
   updatedAt: string;
 }
 
-export interface SerializedSyncRun {
-  id: string;
-  source: string;
-  scope: string;
-  status: "running" | "succeeded" | "partial" | "failed";
-  recordsRead: number;
-  visibilityGapNote: string | null;
-  errorSummary: string | null;
-  startedAt: string;
-  finishedAt: string | null;
-}
+export type SerializedSyncRun = SharedSerializedSyncRun;
 
 interface RecheckState {
   liveRecord: Record<string, unknown> | null;
@@ -215,13 +210,7 @@ function formatFieldLabel(field: string): string {
 }
 
 function toSafeWebUrl(raw: string): string | null {
-  const trimmed = raw.trim();
-  if (!trimmed || /\s/.test(trimmed)) return null;
-  if (/^https?:\/\//i.test(trimmed)) return trimmed;
-  if (/^(?:www\.)?linkedin\.com\//i.test(trimmed)) {
-    return `https://${trimmed}`;
-  }
-  return null;
+  return normalizeExternalUrl(raw).href;
 }
 
 function renderFriendlyValue(field: string, val: unknown): ReactNode {
@@ -512,6 +501,7 @@ export function ReviewsClient({
   initialProposals,
   initialContextById = {},
   initialLastReconcileRun,
+  initialSyncHealth = null,
   founders = [],
   currentFounderUserId = null,
   initialOwnerFilter = "all",
@@ -521,6 +511,7 @@ export function ReviewsClient({
   initialProposals: SerializedProposal[];
   initialContextById?: Record<string, ProposalContext>;
   initialLastReconcileRun: SerializedSyncRun | null;
+  initialSyncHealth?: SyncHealthSummary | null;
   founders?: FounderOption[];
   currentFounderUserId?: string | null;
   initialOwnerFilter?: string;
@@ -533,6 +524,9 @@ export function ReviewsClient({
     useState<Record<string, ProposalContext>>(initialContextById);
   const [lastRun, setLastRun] = useState<SerializedSyncRun | null>(
     initialLastReconcileRun,
+  );
+  const [syncHealth, setSyncHealth] = useState<SyncHealthSummary | null>(
+    initialSyncHealth,
   );
   const [ownerFilter, setOwnerFilter] = useState<string>(initialOwnerFilter);
   const [tab, setTab] = useState<FilterTab>("pending_review");
@@ -657,6 +651,19 @@ export function ReviewsClient({
         return;
       }
       setLastRun(data.run);
+      setSyncHealth((prev) => ({
+        lastAutoRun: prev?.lastAutoRun ?? null,
+        lastManualRun: data.run,
+        lastSuccessfulRun:
+          data.run?.status === "succeeded"
+            ? data.run
+            : prev?.lastSuccessfulRun ?? null,
+        lastAnyRun: data.run,
+        isOverdue: data.run?.status === "succeeded" ? false : prev?.isOverdue ?? true,
+        isAutoOverdue: prev?.isAutoOverdue ?? true,
+        hasIncompleteRun: data.run?.status === "incomplete",
+        accountsRemaining: data.run?.accountsRemaining ?? 0,
+      }));
       const listRes = await fetch("/api/proposals");
       if (listRes.ok) {
         const listData = await listRes.json();
@@ -1450,31 +1457,39 @@ export function ReviewsClient({
         </div>
       </div>
 
-      {/* Last reconciliation freshness bar — never claim "in sync" on partial/failed */}
+      {/* Last reconciliation freshness bar — never claim "in sync" on partial/failed or missing auto run */}
       <div
         className={`rounded-xl border p-4 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2 ${
           !lastRun
             ? "border-border bg-surface text-muted"
-            : lastRun.status === "succeeded"
+            : lastRun.status === "succeeded" && !syncHealth?.isOverdue
               ? "border-success/30 bg-success/10 text-foreground"
               : "border-warning/40 bg-warning/10 text-warning"
         }`}
       >
-        <div className="space-y-0.5">
-          <p className="font-medium flex items-center gap-1.5">
-            {lastRun?.status === "succeeded" ? (
-              <CheckCircle2 className="h-3.5 w-3.5 text-success" />
-            ) : (
-              <AlertTriangle className="h-3.5 w-3.5" />
+        <div className="space-y-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <p className="font-medium flex items-center gap-1.5">
+              {lastRun?.status === "succeeded" && !syncHealth?.isOverdue ? (
+                <CheckCircle2 className="h-3.5 w-3.5 text-success" />
+              ) : (
+                <AlertTriangle className="h-3.5 w-3.5" />
+              )}
+              <span>
+                Folk Reconciliation:{" "}
+                {lastRun ? lastRun.status.toUpperCase() : "NOT RUN YET"}
+              </span>
+            </p>
+            {syncHealth?.isOverdue && (
+              <span className="rounded-full border border-warning/40 bg-warning/15 px-2 py-0.5 text-[10px] font-medium text-warning">
+                Overdue (&gt;26h since last complete run)
+              </span>
             )}
-            <span>
-              Folk Reconciliation:{" "}
-              {lastRun ? lastRun.status.toUpperCase() : "NOT RUN YET"}
-            </span>
-          </p>
+          </div>
           {lastRun ? (
             <p className="text-muted">
-              Checked {lastRun.recordsRead} linked record(s) at{" "}
+              Latest ({lastRun.triggerMode ?? "manual"}): checked{" "}
+              {lastRun.recordsRead} linked record(s) at{" "}
               {new Date(lastRun.finishedAt ?? lastRun.startedAt).toLocaleString(
                 "en-GB",
               )}
@@ -1487,9 +1502,39 @@ export function ReviewsClient({
               people and companies against live Folk CRM records.
             </p>
           )}
+          <div className="flex flex-wrap gap-x-4 gap-y-0.5 text-[11px] text-muted">
+            <span>
+              Last automatic (07:00 UK):{" "}
+              {syncHealth?.lastAutoRun ? (
+                <strong className="text-foreground">
+                  {syncHealth.lastAutoRun.status.toUpperCase()} ·{" "}
+                  {new Date(
+                    syncHealth.lastAutoRun.finishedAt ??
+                      syncHealth.lastAutoRun.startedAt,
+                  ).toLocaleString("en-GB")}
+                </strong>
+              ) : (
+                <span className="text-warning">none recorded yet</span>
+              )}
+            </span>
+            <span>
+              Last manual:{" "}
+              {syncHealth?.lastManualRun ? (
+                <strong className="text-foreground">
+                  {syncHealth.lastManualRun.status.toUpperCase()} ·{" "}
+                  {new Date(
+                    syncHealth.lastManualRun.finishedAt ??
+                      syncHealth.lastManualRun.startedAt,
+                  ).toLocaleString("en-GB")}
+                </strong>
+              ) : (
+                "none yet"
+              )}
+            </span>
+          </div>
         </div>
         <span className="text-[11px] text-muted shrink-0">
-          Daily auto-check: 07:00 UK
+          Schedule: 07:00 UK
         </span>
       </div>
 
@@ -1817,16 +1862,26 @@ export function ReviewsClient({
                     )}
                   </div>
 
-                  {p.sourceUrl && (
-                    <a
-                      href={p.sourceUrl}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="inline-flex items-center gap-1 text-xs text-accent hover:underline shrink-0"
-                    >
-                      Source <ExternalLink className="h-3 w-3" />
-                    </a>
-                  )}
+                  {p.sourceUrl && (() => {
+                    const sourceLink = normalizeExternalUrl(p.sourceUrl);
+                    return sourceLink.href ? (
+                      <a
+                        href={sourceLink.href}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1 text-xs text-accent hover:underline shrink-0"
+                      >
+                        Source <ExternalLink className="h-3 w-3" />
+                      </a>
+                    ) : sourceLink.isInvalid ? (
+                      <span
+                        title={`Invalid source URL: ${sourceLink.raw ?? ""}`}
+                        className="text-xs text-warning shrink-0"
+                      >
+                        Invalid Source URL
+                      </span>
+                    ) : null;
+                  })()}
                 </div>
 
                 {(p.sourceNote || warningText) && (
@@ -2228,19 +2283,30 @@ export function ReviewsClient({
                         </span>
                       </div>
                       {typeof p.proposedChangesJson.linkedinUrl === "string" &&
-                        p.proposedChangesJson.linkedinUrl && (
-                          <div className="sm:col-span-2 break-all">
-                            LinkedIn:{" "}
-                            <a
-                              href={p.proposedChangesJson.linkedinUrl}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="text-accent hover:underline"
-                            >
-                              {p.proposedChangesJson.linkedinUrl}
-                            </a>
-                          </div>
-                        )}
+                        p.proposedChangesJson.linkedinUrl && (() => {
+                          const linkedIn = normalizeLinkedinUrl(
+                            p.proposedChangesJson.linkedinUrl,
+                          );
+                          return (
+                            <div className="sm:col-span-2 break-all">
+                              LinkedIn:{" "}
+                              {linkedIn.href ? (
+                                <a
+                                  href={linkedIn.href}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="text-accent hover:underline"
+                                >
+                                  {p.proposedChangesJson.linkedinUrl}
+                                </a>
+                              ) : (
+                                <span className="text-warning">
+                                  {p.proposedChangesJson.linkedinUrl} (invalid URL)
+                                </span>
+                              )}
+                            </div>
+                          );
+                        })()}
                     </div>
 
                     {canAct && (

@@ -13,6 +13,7 @@ import {
   GoldListRuleError,
   inferFolkInteractionDirection,
   isAccountOnHold,
+  isAutomatedOrBounceInteraction,
   isRealOutreachActivity,
   MAX_GOLD_ACCOUNTS_PER_FOUNDER,
   normalizeFolkInteraction,
@@ -818,5 +819,26 @@ describe("Gold-list formatting, next moves & momentum cues", () => {
     expect(emailObj.bodyPreview).toBe("Hi Patricia, hope you are well...");
     expect(emailObj.occurredAt.toISOString()).toBe("2026-12-09T09:15:00.000Z");
     expect(isRealOutreachActivity(emailObj)).toBe(true);
+  });
+
+  it("distinguishes OOO auto-replies and bounces from genuine personal replies", () => {
+    expect(
+      isAutomatedOrBounceInteraction({
+        subject: "Automatic reply: CMO Breakfast Invite",
+        bodyPreview: "I am out of office until 5 January.",
+      }),
+    ).toBe(true);
+    expect(
+      isAutomatedOrBounceInteraction({
+        subject: "Undeliverable: Delivery Status Notification (Failure)",
+        bodyPreview: "550 mailbox unavailable",
+      }),
+    ).toBe(true);
+    expect(
+      isAutomatedOrBounceInteraction({
+        subject: "Re: CMO Breakfast Invite",
+        bodyPreview: "Thanks Tim, count me in for February!",
+      }),
+    ).toBe(false);
   });
 });

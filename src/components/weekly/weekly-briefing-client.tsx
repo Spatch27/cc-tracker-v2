@@ -18,7 +18,11 @@ import {
   X,
 } from "lucide-react";
 import { ContactQuickSearch } from "@/components/contacts/contact-quick-search";
-import { formatLocaleLabel } from "@/lib/breakfasts/rules";
+import {
+  formatBreakfastChannelLabel,
+  formatLocaleLabel,
+} from "@/lib/breakfasts/rules";
+import { normalizeLinkedinUrl } from "@/lib/urls";
 import { computePushDate } from "@/lib/warm-list/rules";
 import type {
   WeeklyBreakfastChaseItem,
@@ -522,6 +526,19 @@ export function WeeklyBriefingClient({
                                 "en-GB",
                                 { day: "numeric", month: "short" },
                               )}
+                              {item.inviteChannel
+                                ? ` (${formatBreakfastChannelLabel(
+                                    item.inviteChannel,
+                                  )})`
+                                : ""}
+                            </span>
+                          )}
+                          {item.recommendedChannel && (
+                            <span className="text-accent font-medium">
+                              Chase via{" "}
+                              {formatBreakfastChannelLabel(
+                                item.recommendedChannel,
+                              )}
                             </span>
                           )}
                           {item.lastChasedAt && (
@@ -533,7 +550,42 @@ export function WeeklyBriefingClient({
                               )}
                             </span>
                           )}
-                          {item.email && <span>{item.email}</span>}
+                          {item.email && (
+                            <span
+                              className={
+                                item.emailBounced
+                                  ? "line-through text-danger/80"
+                                  : ""
+                              }
+                            >
+                              {item.email}
+                            </span>
+                          )}
+                          {item.emailBounced && (
+                            <span className="text-danger font-medium">
+                              Email bounced
+                            </span>
+                          )}
+                          {item.linkedinUrl && (() => {
+                            const linkedIn = normalizeLinkedinUrl(
+                              item.linkedinUrl,
+                            );
+                            return linkedIn.href ? (
+                              <a
+                                href={linkedIn.href}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="inline-flex items-center gap-1 text-accent hover:underline"
+                              >
+                                LinkedIn
+                                <ExternalLink className="h-3 w-3" />
+                              </a>
+                            ) : linkedIn.isInvalid ? (
+                              <span className="text-warning">
+                                Invalid LinkedIn URL
+                              </span>
+                            ) : null;
+                          })()}
                           {item.notes && <span>Note: {item.notes}</span>}
                         </div>
                       </div>
@@ -976,19 +1028,33 @@ export function WeeklyBriefingClient({
                   )}
 
                   <div className="flex items-center justify-between gap-2 pt-0.5 text-[11px]">
-                    {acc.primaryContactLinkedinUrl ? (
-                      <a
-                        href={acc.primaryContactLinkedinUrl}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="inline-flex items-center gap-1 text-muted hover:text-accent"
-                      >
-                        LinkedIn
-                        <ExternalLink className="h-3 w-3" />
-                      </a>
-                    ) : (
-                      <span />
-                    )}
+                    {(() => {
+                      const linkedIn = normalizeLinkedinUrl(acc.primaryContactLinkedinUrl);
+                      if (linkedIn.href) {
+                        return (
+                          <a
+                            href={linkedIn.href}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center gap-1 text-muted hover:text-accent"
+                          >
+                            LinkedIn
+                            <ExternalLink className="h-3 w-3" />
+                          </a>
+                        );
+                      }
+                      if (linkedIn.isInvalid) {
+                        return (
+                          <span
+                            title={`Invalid LinkedIn URL: ${linkedIn.raw ?? ""}`}
+                            className="text-warning"
+                          >
+                            Invalid LinkedIn URL
+                          </span>
+                        );
+                      }
+                      return <span />;
+                    })()}
                     <Link
                       href={`/gold-lists/${acc.accountId}`}
                       className="text-accent hover:underline font-medium"

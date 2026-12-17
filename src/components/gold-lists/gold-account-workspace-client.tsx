@@ -26,6 +26,7 @@ import {
   X,
 } from "lucide-react";
 import type { FounderOption } from "@/lib/founders";
+import { normalizeExternalUrl, normalizeLinkedinUrl } from "@/lib/urls";
 import {
   formatAttendanceLabel,
   formatResponseStatusLabel,
@@ -215,12 +216,7 @@ const DIRECTION_LABELS: Record<string, string> = {
   note: "Note",
 };
 
-function safeExternalUrl(url: string | null | undefined): string | null {
-  if (!url) return null;
-  const trimmed = url.trim();
-  if (/^https?:\/\//i.test(trimmed)) return trimmed;
-  return null;
-}
+  // External links are normalized via shared utility in `@/lib/urls`.
 
 function getMoveBadgeClass(priority: SuggestedNextMove["priority"]): string {
   switch (priority) {
@@ -987,17 +983,24 @@ export function GoldAccountWorkspaceClient({
             <h1 className="text-2xl font-semibold tracking-tight">
               {ws.company?.name ?? "Gold Account"}
             </h1>
-            {ws.company?.domain && (
-              <a
-                href={`https://${ws.company.domain}`}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1 text-xs text-accent hover:underline"
-              >
-                {ws.company.domain}
-                <ExternalLink className="h-3 w-3" />
-              </a>
-            )}
+            {ws.company?.domain && (() => {
+              const domainUrl = normalizeExternalUrl(ws.company.domain);
+              return domainUrl.href ? (
+                <a
+                  href={domainUrl.href}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 text-xs text-accent hover:underline"
+                >
+                  {ws.company.domain}
+                  <ExternalLink className="h-3 w-3" />
+                </a>
+              ) : (
+                <span className="text-xs text-warning">
+                  {ws.company.domain} (invalid domain)
+                </span>
+              );
+            })()}
             {ws.account.status === "archived" && (
               <span className="rounded-full border border-border bg-surface-elevated px-2.5 py-0.5 text-[11px] text-muted">
                 Archived
@@ -1482,7 +1485,7 @@ export function GoldAccountWorkspaceClient({
                 <ul className="space-y-2.5">
                   {activeContacts.map((c) => {
                     const isEditingThis = editingContactId === c.id;
-                    const linkedIn = safeExternalUrl(c.person?.linkedinUrl);
+                    const linkedIn = normalizeLinkedinUrl(c.person?.linkedinUrl);
                     const isDnc = Boolean(c.person?.contactSuppressed);
 
                     return (
@@ -1566,9 +1569,9 @@ export function GoldAccountWorkspaceClient({
                           </div>
 
                           <div className="flex items-center gap-1 shrink-0">
-                            {linkedIn && (
+                            {linkedIn.href ? (
                               <a
-                                href={linkedIn}
+                                href={linkedIn.href}
                                 target="_blank"
                                 rel="noopener noreferrer"
                                 title="Open LinkedIn"
@@ -1576,7 +1579,14 @@ export function GoldAccountWorkspaceClient({
                               >
                                 <ExternalLink className="h-3.5 w-3.5" />
                               </a>
-                            )}
+                            ) : linkedIn.isInvalid ? (
+                              <span
+                                title={`Invalid LinkedIn URL in CRM: ${linkedIn.raw ?? ""}`}
+                                className="rounded border border-warning/40 bg-warning/10 px-1.5 py-0.5 text-[10px] text-warning"
+                              >
+                                Invalid URL
+                              </span>
+                            ) : null}
                             {!isDnc && c.person && (
                               <>
                                 <button
@@ -2055,7 +2065,8 @@ export function GoldAccountWorkspaceClient({
               ) : (
                 <div className="space-y-2.5">
                   {activeSignals.map((s) => {
-                    const validUrl = safeExternalUrl(s.sourceUrl);
+                    const sourceUrl = normalizeExternalUrl(s.sourceUrl);
+                    const validUrl = sourceUrl.href;
                     return (
                       <div
                         key={s.id}
@@ -2133,9 +2144,9 @@ export function GoldAccountWorkspaceClient({
                           {s.title}
                         </p>
                         {s.details && <p className="text-muted">{s.details}</p>}
-                        {(validUrl || s.sourceNote) && (
+                        {(validUrl || sourceUrl.isInvalid || s.sourceNote) && (
                           <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted">
-                            {validUrl && (
+                            {validUrl ? (
                               <a
                                 href={validUrl}
                                 target="_blank"
@@ -2144,7 +2155,11 @@ export function GoldAccountWorkspaceClient({
                               >
                                 Source <ExternalLink className="h-3 w-3" />
                               </a>
-                            )}
+                            ) : sourceUrl.isInvalid ? (
+                              <span className="text-warning">
+                                Invalid source URL ({sourceUrl.raw})
+                              </span>
+                            ) : null}
                             {s.sourceNote && <span>{s.sourceNote}</span>}
                           </div>
                         )}
@@ -2392,7 +2407,8 @@ export function GoldAccountWorkspaceClient({
                     ) : (
                       <ul className="space-y-2 text-xs">
                         {items.map((item) => {
-                          const validUrl = safeExternalUrl(item.sourceUrl);
+                          const sourceUrl = normalizeExternalUrl(item.sourceUrl);
+                          const validUrl = sourceUrl.href;
                           return (
                             <li
                               key={item.id}
@@ -2446,9 +2462,9 @@ export function GoldAccountWorkspaceClient({
                                 </div>
                               </div>
                               <p className="text-foreground">{item.summary}</p>
-                              {(validUrl || item.sourceNote) && (
+                              {(validUrl || sourceUrl.isInvalid || item.sourceNote) && (
                                 <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted">
-                                  {validUrl && (
+                                  {validUrl ? (
                                     <a
                                       href={validUrl}
                                       target="_blank"
@@ -2457,7 +2473,11 @@ export function GoldAccountWorkspaceClient({
                                     >
                                       Source <ExternalLink className="h-3 w-3" />
                                     </a>
-                                  )}
+                                  ) : sourceUrl.isInvalid ? (
+                                    <span className="text-warning">
+                                      Invalid source URL ({sourceUrl.raw})
+                                    </span>
+                                  ) : null}
                                   {item.sourceNote && (
                                     <span>{item.sourceNote}</span>
                                   )}

@@ -10,6 +10,11 @@ import {
   type MappedGoldAccountRef,
   runFolkReconciliation,
 } from "@/lib/folk/reconcile";
+import {
+  acquireSyncLock,
+  markSyncRunFailed,
+  summarizeSyncHealth,
+} from "@/lib/folk/sync-status";
 import { recordAuditEvent } from "@/lib/governance/audit";
 import { createDrizzleProposalStore } from "@/lib/governance/proposals";
 
@@ -23,28 +28,47 @@ export async function GET() {
       return Response.json({ lastRun: null, databaseConfigured: false });
     }
     const db = getDb();
-    const [lastRun] = await db
+    const runs = await db
       .select()
       .from(schema.syncRuns)
       .where(eq(schema.syncRuns.source, "folk_reconcile"))
       .orderBy(desc(schema.syncRuns.startedAt))
-      .limit(1);
+      .limit(25);
 
-    return Response.json({ lastRun: lastRun ?? null });
+    const lastRun = runs[0] ?? null;
+    const syncHealth = summarizeSyncHealth(
+      runs.map((r) => ({
+        id: r.id,
+        status: r.status,
+        triggerMode: r.triggerMode,
+        recordsRead: r.recordsRead,
+        accountsRemaining: r.accountsRemaining,
+        startedAt: r.startedAt.toISOString(),
+        finishedAt: r.finishedAt ? r.finishedAt.toISOString() : null,
+        visibilityGapNote: r.visibilityGapNote,
+        errorSummary: r.errorSummary,
+      })),
+    );
+
+    return Response.json({ lastRun, syncHealth });
   } catch (err) {
     return errorResponse(err);
   }
 }
 
 export async function POST(request: Request) {
+  let lockRunId: string | null = null;
+  const db = isDatabaseConfigured() ? getDb() : null;
+
   try {
     let founderUserId: string | null = null;
-    if (!isAuthorizedCronRequest(request)) {
+    const isCron = isAuthorizedCronRequest(request);
+    if (!isCron) {
       const founder = await requireFounderSession();
       founderUserId = founder.userId;
     }
 
-    if (!isDatabaseConfigured()) {
+    if (!db) {
       return Response.json(
         { error: "Database is not configured" },
         { status: 503 },
@@ -59,16 +83,30 @@ export async function POST(request: Request) {
       );
     }
 
-    const db = getDb();
-    const [runningRow] = await db
-      .insert(schema.syncRuns)
-      .values({
-        source: "folk_reconcile",
-        scope: "linked_entities",
-        status: "running",
-        recordsRead: 0,
-      })
-      .returning();
+    const triggerMode = isCron ? "automatic" : "manual";
+    const lock = await acquireSyncLock(db, {
+      source: "folk_reconcile",
+      scope: "linked_entities",
+      triggerMode,
+    });
+    if (!lock.acquired) {
+      if (isCron) {
+        return Response.json({
+          ok: true,
+          skipped: true,
+          reason: "already_running",
+          activeRunId: lock.activeRun.id,
+        });
+      }
+      return Response.json(
+        {
+          error:
+            "A Folk reconciliation check is already running. Please wait for it to finish.",
+        },
+        { status: 409 },
+      );
+    }
+    lockRunId = lock.runId;
 
     const [peopleLinks, companyLinks, goldAccountsRows, goldContactsRows] =
       await Promise.all([
@@ -338,7 +376,7 @@ export async function POST(request: Request) {
         errorSummary,
         finishedAt: new Date(),
       })
-      .where(eq(schema.syncRuns.id, runningRow.id))
+      .where(eq(schema.syncRuns.id, lockRunId))
       .returning();
 
     await recordAuditEvent({
@@ -353,6 +391,13 @@ export async function POST(request: Request) {
 
     return Response.json({ run: finishedRun, summary: fullSummary });
   } catch (err) {
+    if (db && lockRunId) {
+      try {
+        await markSyncRunFailed(db, lockRunId, err);
+      } catch {
+        // Ignore secondary error while marking failed lock row.
+      }
+    }
     return errorResponse(err);
   }
 }

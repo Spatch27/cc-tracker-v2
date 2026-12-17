@@ -1,5 +1,16 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { schema, type AppDatabase } from "@/db";
+
+vi.mock("@/lib/governance/audit", () => ({
+  recordAuditEvent: vi.fn(async () => {}),
+}));
 import { parseWarmListCsv } from "@/lib/warm-list/import-parser";
+import { runWarmListImport } from "@/lib/warm-list/import-service";
+import {
+  auditWarmListLinks,
+  matchWarmContactToFolk,
+  type WarmMatchCandidate,
+} from "@/lib/warm-list/matching";
 import {
   classifyWarmFollowUp,
   computePushDate,
@@ -122,5 +133,210 @@ describe("Warm List rules & CSV parser", () => {
     expect(matchesWarmOwner(timOnly, "user_tim")).toBe(true);
     expect(matchesWarmOwner(timOnly, "user_ben")).toBe(false);
     expect(matchesWarmOwner(timOnly, "all")).toBe(true);
+  });
+
+  it("enforces hierarchical Folk matching, never auto-links by name alone, and audits suspicious links read-only", () => {
+    const folkPeople: WarmMatchCandidate[] = [
+      {
+        folkPersonLinkId: "link_laura_mg",
+        folkPersonId: "per_laura_1",
+        fullName: "Laura Brown",
+        email: "laura.brown@mandg.com",
+        linkedinUrl: "https://www.linkedin.com/in/laura-brown-mg",
+        companyName: "M&G plc",
+        jobTitle: "Marketing Director",
+      },
+      {
+        folkPersonLinkId: "link_laura_acme",
+        folkPersonId: "per_laura_2",
+        fullName: "Laura Brown",
+        email: "laura@acme.co.uk",
+        linkedinUrl: "https://www.linkedin.com/in/laura-brown-acme",
+        companyName: "Acme Retail",
+        jobTitle: "CMO",
+      },
+      {
+        folkPersonLinkId: "link_pete",
+        folkPersonId: "per_pete",
+        fullName: "Pete Markey",
+        email: "pete@boots.example",
+        linkedinUrl: "www.linkedin.com/in/pete-markey",
+        companyName: "Boots UK",
+        jobTitle: "CMO",
+      },
+    ];
+
+    // 1. Confirmed Folk person ID auto-links
+    expect(
+      matchWarmContactToFolk(
+        { fullName: "Laura Brown", folkPersonId: "per_laura_2" },
+        folkPeople,
+      ),
+    ).toMatchObject({
+      status: "confirmed",
+      autoLinkPersonId: "link_laura_acme",
+    });
+
+    // 2. Unique verified email auto-links
+    expect(
+      matchWarmContactToFolk(
+        { fullName: "Laura Brown", email: "LAURA.BROWN@mandg.com" },
+        folkPeople,
+      ),
+    ).toMatchObject({
+      status: "confirmed",
+      autoLinkPersonId: "link_laura_mg",
+    });
+
+    // 3. Unique normalized LinkedIn URL auto-links
+    expect(
+      matchWarmContactToFolk(
+        {
+          fullName: "Pete Markey",
+          linkedinUrl: "https://www.linkedin.com/in/pete-markey/",
+        },
+        folkPeople,
+      ),
+    ).toMatchObject({
+      status: "confirmed",
+      autoLinkPersonId: "link_pete",
+    });
+
+    // 4. Full name + company -> suggested (requires human confirmation, never auto-linked)
+    const suggested = matchWarmContactToFolk(
+      { fullName: "Pete Markey", companyOrRole: "CMO, Boots UK" },
+      folkPeople,
+    );
+    expect(suggested.status).toBe("suggested");
+    expect(suggested.autoLinkPersonId).toBeNull();
+    expect(suggested.candidates).toHaveLength(1);
+
+    // 5. Duplicate name without company -> ambiguous, never auto-linked
+    const ambiguous = matchWarmContactToFolk(
+      { fullName: "Laura Brown" },
+      folkPeople,
+    );
+    expect(ambiguous.status).toBe("ambiguous");
+    expect(ambiguous.autoLinkPersonId).toBeNull();
+    expect(ambiguous.candidates).toHaveLength(2);
+
+    // 6. Read-only audit detects company mismatches & duplicate-name links without mutating data
+    const audit = auditWarmListLinks(
+      [
+        {
+          id: "warm_wrong_company",
+          fullName: "Laura Brown",
+          companyOrRole: "VP at Acme Retail",
+          folkPersonLinkId: "link_laura_mg", // wrong company (M&G plc vs Acme Retail)
+        },
+        {
+          id: "warm_duplicate_name_same_co",
+          fullName: "Laura Brown",
+          companyOrRole: "Marketing Director",
+          folkPersonLinkId: "link_laura_mg",
+        },
+        {
+          id: "warm_unlinked_pete",
+          fullName: "Pete Markey",
+          companyOrRole: "Boots",
+          folkPersonLinkId: null,
+        },
+      ],
+      folkPeople,
+    );
+
+    expect(audit.linkedCount).toBe(2);
+    expect(audit.unlinkedCount).toBe(1);
+    expect(audit.suspiciousLinks).toHaveLength(2);
+    expect(audit.suspiciousLinks[0]?.reason).toBe("company_mismatch");
+    expect(audit.suspiciousLinks[1]?.reason).toBe("duplicate_name_in_folk");
+    expect(audit.duplicateGroups.length).toBeGreaterThanOrEqual(1);
+    expect(audit.unlinkedWithCandidates).toHaveLength(1);
+  });
+
+  it("preserves confirmed Folk links during CSV overwrite and allows distinct people with identical names", async () => {
+    const existingWarmRows = [
+      {
+        id: "warm_mg",
+        fullName: "Laura Brown",
+        companyOrRole: "M&G plc",
+        folkPersonLinkId: "11111111-1111-4111-8111-111111111111",
+      },
+    ];
+    const folkPeople = [
+      {
+        id: "11111111-1111-4111-8111-111111111111",
+        folkPersonId: "per_laura_mg",
+        fullName: "Laura Brown",
+        email: "laura.brown@mandg.com",
+        linkedinUrl: null,
+        jobTitle: "Marketing Director",
+        folkCompanyLinkId: "cmp_1",
+      },
+      {
+        id: "22222222-2222-4222-8222-222222222222",
+        folkPersonId: "per_laura_acme",
+        fullName: "Laura Brown",
+        email: "laura@acme.co.uk",
+        linkedinUrl: null,
+        jobTitle: "CMO",
+        folkCompanyLinkId: "cmp_2",
+      },
+    ];
+    const folkCompanies = [
+      { id: "cmp_1", name: "M&G plc" },
+      { id: "cmp_2", name: "Acme Retail" },
+    ];
+
+    const updates: Array<Record<string, unknown>> = [];
+    const inserts: Array<Record<string, unknown>> = [];
+
+    const db = {
+      select: () => ({
+        from: (table: unknown) => {
+          if (table === schema.folkPeopleLink) return Promise.resolve(folkPeople);
+          if (table === schema.folkCompaniesLink) return Promise.resolve(folkCompanies);
+          if (table === schema.warmListItems) return Promise.resolve(existingWarmRows);
+          return Promise.resolve([]);
+        },
+      }),
+      update: () => ({
+        set: (patch: Record<string, unknown>) => ({
+          where: async () => {
+            updates.push(patch);
+            return [];
+          },
+        }),
+      }),
+      insert: () => ({
+        values: async (val: Record<string, unknown>) => {
+          inserts.push(val);
+          return [];
+        },
+      }),
+    } as unknown as AppDatabase;
+
+    const csv = [
+      "Name,Company / role,Owner,Lead / Partner,Temperature,Status,Follow-up,Notes",
+      "Laura Brown,M&G plc,Tim,Lead,Hot,Keep intouch,Follow-up in JAN,Confirmed row",
+      "Laura Brown,Acme Retail,Ben,Lead,Warm,Keep intouch,Follow-up in FEB,Same name diff company",
+    ].join("\n");
+
+    const applyRes = await runWarmListImport(db, {
+      csvText: csv,
+      mode: "apply",
+      overwriteExisting: true,
+      founders: FOUNDERS,
+      founderUserId: "user_tim",
+      now: fixedNow,
+    });
+
+    expect(applyRes.updated).toBe(1);
+    expect(applyRes.created).toBe(1);
+    // Existing confirmed Folk link on M&G row was preserved (not cleared even though CSV had no email)
+    expect(updates[0]?.folkPersonLinkId).toBe("11111111-1111-4111-8111-111111111111");
+    // Second person with identical name at Acme Retail was allowed and left unlinked until confirmed
+    expect(inserts[0]?.companyOrRole).toBe("Acme Retail");
+    expect(inserts[0]?.folkPersonLinkId).toBeNull();
   });
 });

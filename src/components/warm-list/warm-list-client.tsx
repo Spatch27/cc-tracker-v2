@@ -13,12 +13,19 @@ import {
   PauseCircle,
   Plus,
   Search,
+  ShieldAlert,
   Sparkles,
   Trash2,
   Upload,
   X,
 } from "lucide-react";
 import type { FounderOption } from "@/lib/founders";
+import { normalizeLinkedinUrl } from "@/lib/urls";
+import type {
+  WarmLinkAuditReport,
+  WarmMatchCandidate,
+  WarmMatchStatus,
+} from "@/lib/warm-list/matching";
 import type { SerializedWarmListItem } from "@/lib/warm-list/queries";
 import {
   matchesWarmOwner,
@@ -39,6 +46,7 @@ interface ContactSearchHit {
 }
 
 interface PreviewRow {
+  rowIndex: number;
   rowNumber: number;
   fullName: string;
   companyOrRole: string | null;
@@ -49,7 +57,10 @@ interface PreviewRow {
   nextFollowUpDate: string | null;
   nextAction: string | null;
   notes: string | null;
+  matchStatus: WarmMatchStatus;
+  matchReason: string;
   matchedFolkPersonLinkId: string | null;
+  candidates: WarmMatchCandidate[];
   alreadyExists: boolean;
 }
 
@@ -61,6 +72,10 @@ interface ImportPreviewResponse {
     withFollowUpDate: number;
     sharedOwner: number;
     matchedFolkCount: number;
+    confirmedCount?: number;
+    suggestedCount?: number;
+    ambiguousCount?: number;
+    unmatchedCount?: number;
     existingCount: number;
   };
   rows: PreviewRow[];
@@ -212,7 +227,16 @@ export function WarmListClient({
   const [overwriteExisting, setOverwriteExisting] = useState(false);
   const [importPreview, setImportPreview] =
     useState<ImportPreviewResponse | null>(null);
+  const [selectedImportLinks, setSelectedImportLinks] = useState<
+    Record<string, string | null>
+  >({});
   const [importBusy, setImportBusy] = useState(false);
+
+  // Read-only link audit state
+  const [auditReport, setAuditReport] = useState<WarmLinkAuditReport | null>(
+    null,
+  );
+  const [auditLoading, setAuditLoading] = useState(false);
 
   async function refreshItems() {
     const res = await fetch("/api/warm-list");
@@ -318,6 +342,7 @@ export function WarmListClient({
         return;
       }
       setImportPreview(data);
+      setSelectedImportLinks({});
     } finally {
       setImportBusy(false);
     }
@@ -335,6 +360,7 @@ export function WarmListClient({
           csvText,
           mode: "apply",
           overwriteExisting,
+          selectedLinks: selectedImportLinks,
         }),
       });
       const data = await res.json().catch(() => ({}));
@@ -348,6 +374,7 @@ export function WarmListClient({
       setShowImportModal(false);
       setCsvText("");
       setImportPreview(null);
+      setSelectedImportLinks({});
       setBanner({
         kind: "info",
         text: `Imported Warm List: ${data.created} created, ${data.updated} updated, ${data.skipped} skipped (${data.matchedFolkCount} linked to Folk contacts).`,
@@ -355,6 +382,25 @@ export function WarmListClient({
       await refreshItems();
     } finally {
       setImportBusy(false);
+    }
+  }
+
+  async function runLinkAudit() {
+    setAuditLoading(true);
+    setBanner(null);
+    try {
+      const res = await fetch("/api/warm-list/audit");
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setBanner({
+          kind: "error",
+          text: data.error ?? "Failed to audit Warm List Folk links",
+        });
+        return;
+      }
+      setAuditReport(data.report ?? null);
+    } finally {
+      setAuditLoading(false);
     }
   }
 
@@ -486,6 +532,25 @@ export function WarmListClient({
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
+            disabled={!dbReady || auditLoading}
+            onClick={() => {
+              if (auditReport) {
+                setAuditReport(null);
+              } else {
+                void runLinkAudit();
+              }
+            }}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface-elevated px-3.5 py-2 text-xs font-medium text-foreground hover:border-accent disabled:opacity-40"
+          >
+            <ShieldAlert className="h-3.5 w-3.5 text-warning" />
+            {auditLoading
+              ? "Auditing..."
+              : auditReport
+                ? "Hide Link Audit"
+                : "Audit Folk Links"}
+          </button>
+          <button
+            type="button"
             disabled={!dbReady}
             onClick={() => {
               setShowImportModal(true);
@@ -527,6 +592,140 @@ export function WarmListClient({
           >
             <X className="h-3.5 w-3.5" />
           </button>
+        </div>
+      )}
+
+      {auditReport && (
+        <div className="rounded-xl border border-warning/40 bg-surface p-4 space-y-3 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-semibold text-foreground flex items-center gap-1.5">
+                <ShieldAlert className="h-4 w-4 text-warning" />
+                Read-only Folk Link Audit
+              </h2>
+              <p className="text-[11px] text-muted mt-0.5">
+                {auditReport.linkedCount} linked · {auditReport.unlinkedCount}{" "}
+                unlinked ·{" "}
+                <strong className="text-warning">
+                  {auditReport.suspiciousLinks.length} suspicious link(s)
+                </strong>{" "}
+                · {auditReport.duplicateGroups.length} duplicate group(s) ·{" "}
+                {auditReport.unlinkedWithCandidates.length} unlinked with
+                candidates. No records are changed automatically.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setAuditReport(null)}
+              className="text-muted hover:text-foreground"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+
+          {auditReport.suspiciousLinks.length === 0 &&
+          auditReport.duplicateGroups.length === 0 &&
+          auditReport.unlinkedWithCandidates.length === 0 ? (
+            <p className="text-success">
+              No suspicious Folk links or duplicate Warm List entries found.
+            </p>
+          ) : (
+            <div className="space-y-3 max-h-72 overflow-y-auto pr-1">
+              {auditReport.suspiciousLinks.length > 0 && (
+                <div className="space-y-1.5">
+                  <h3 className="font-semibold text-warning text-[11px] uppercase tracking-wider">
+                    Suspicious Existing Links ({auditReport.suspiciousLinks.length})
+                  </h3>
+                  <ul className="space-y-1.5">
+                    {auditReport.suspiciousLinks.map((s) => (
+                      <li
+                        key={s.warmItemId}
+                        className="rounded-lg border border-warning/30 bg-surface-elevated px-3 py-2 flex flex-wrap items-center justify-between gap-2"
+                      >
+                        <div>
+                          <span className="font-medium text-foreground">
+                            {s.fullName}
+                          </span>
+                          {s.companyOrRole && (
+                            <span className="text-muted">
+                              {" "}
+                              ({s.companyOrRole})
+                            </span>
+                          )}
+                          <span className="text-muted">
+                            {" "}
+                            → linked to{" "}
+                            <strong className="text-foreground">
+                              {s.linkedFullName}
+                            </strong>
+                            {s.linkedCompanyName
+                              ? ` · ${s.linkedCompanyName}`
+                              : ""}
+                          </span>
+                          <p className="text-[11px] text-warning">{s.detail}</p>
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+              {auditReport.duplicateGroups.length > 0 && (
+                <div className="space-y-1.5">
+                  <h3 className="font-semibold text-foreground text-[11px] uppercase tracking-wider">
+                    Potential Duplicates ({auditReport.duplicateGroups.length})
+                  </h3>
+                  <ul className="space-y-1">
+                    {auditReport.duplicateGroups.map((g) => (
+                      <li
+                        key={`${g.kind}-${g.key}`}
+                        className="rounded-lg border border-border bg-surface-elevated px-3 py-1.5 text-[11px] text-muted"
+                      >
+                        {g.kind === "shared_folk_person"
+                          ? "Multiple rows linked to same Folk contact: "
+                          : "Duplicate Warm List name: "}
+                        {g.items
+                          .map((i) =>
+                            i.companyOrRole
+                              ? `${i.fullName} (${i.companyOrRole})`
+                              : i.fullName,
+                          )
+                          .join(" · ")}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+              {auditReport.unlinkedWithCandidates.length > 0 && (
+                <div className="space-y-1.5">
+                  <h3 className="font-semibold text-accent text-[11px] uppercase tracking-wider">
+                    Unlinked Contacts with Folk Matches (
+                    {auditReport.unlinkedWithCandidates.length})
+                  </h3>
+                  <ul className="space-y-1">
+                    {auditReport.unlinkedWithCandidates.slice(0, 20).map((u) => (
+                      <li
+                        key={u.warmItemId}
+                        className="rounded-lg border border-border bg-surface-elevated px-3 py-1.5 text-[11px]"
+                      >
+                        <strong className="text-foreground">{u.fullName}</strong>
+                        {u.companyOrRole ? ` (${u.companyOrRole})` : ""} —{" "}
+                        <span className="text-muted">
+                          {u.candidates
+                            .map(
+                              (c) =>
+                                `${c.fullName}${c.companyName ? ` @ ${c.companyName}` : ""}`,
+                            )
+                            .join(" | ")}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </div>
+          )}
         </div>
       )}
 
@@ -707,17 +906,27 @@ export function WarmListClient({
                           Do Not Contact
                         </span>
                       )}
-                      {item.folkPerson?.linkedinUrl && (
-                        <a
-                          href={item.folkPerson.linkedinUrl}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="inline-flex items-center gap-0.5 text-[11px] text-accent hover:underline"
-                        >
-                          LinkedIn
-                          <ExternalLink className="h-2.5 w-2.5" />
-                        </a>
-                      )}
+                      {item.folkPerson?.linkedinUrl && (() => {
+                        const linkedIn = normalizeLinkedinUrl(item.folkPerson.linkedinUrl);
+                        return linkedIn.href ? (
+                          <a
+                            href={linkedIn.href}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center gap-0.5 text-[11px] text-accent hover:underline"
+                          >
+                            LinkedIn
+                            <ExternalLink className="h-2.5 w-2.5" />
+                          </a>
+                        ) : linkedIn.isInvalid ? (
+                          <span
+                            title={`Invalid LinkedIn URL: ${linkedIn.raw ?? ""}`}
+                            className="text-[10px] text-warning"
+                          >
+                            Invalid LinkedIn URL
+                          </span>
+                        ) : null;
+                      })()}
                     </div>
 
                     <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-muted">
@@ -1450,7 +1659,7 @@ export function WarmListClient({
                     checked={overwriteExisting}
                     onChange={(e) => setOverwriteExisting(e.target.checked)}
                   />
-                  Update existing Warm List rows matched by name
+                  Update existing Warm List rows (preserves existing Folk links)
                 </label>
                 <button
                   type="button"
@@ -1488,9 +1697,24 @@ export function WarmListClient({
                     dated follow-ups
                   </span>
                   <span>
-                    <strong>{importPreview.summary.matchedFolkCount}</strong>{" "}
-                    matched in Folk/Contacts
+                    <strong className="text-success">
+                      {importPreview.summary.confirmedCount ??
+                        importPreview.summary.matchedFolkCount}
+                    </strong>{" "}
+                    confirmed
                   </span>
+                  {(importPreview.summary.suggestedCount ?? 0) > 0 && (
+                    <span className="text-accent">
+                      <strong>{importPreview.summary.suggestedCount}</strong>{" "}
+                      suggested
+                    </span>
+                  )}
+                  {(importPreview.summary.ambiguousCount ?? 0) > 0 && (
+                    <span className="text-warning">
+                      <strong>{importPreview.summary.ambiguousCount}</strong>{" "}
+                      ambiguous (needs pick)
+                    </span>
+                  )}
                   {importPreview.summary.existingCount > 0 && (
                     <span className="text-warning">
                       {importPreview.summary.existingCount} already on Warm List
@@ -1502,7 +1726,7 @@ export function WarmListClient({
                   <table className="w-full text-left text-[11px]">
                     <thead className="bg-surface-elevated text-muted sticky top-0">
                       <tr>
-                        <th className="p-2">Name</th>
+                        <th className="p-2">Name &amp; Folk Match</th>
                         <th className="p-2">Owner</th>
                         <th className="p-2">Status</th>
                         <th className="p-2">Follow-up</th>
@@ -1510,36 +1734,98 @@ export function WarmListClient({
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-border">
-                      {importPreview.rows.slice(0, 50).map((row) => (
-                        <tr key={row.rowNumber}>
-                          <td className="p-2 font-medium text-foreground">
-                            {row.fullName}
-                            {row.matchedFolkPersonLinkId && (
-                              <span className="ml-1 text-[10px] text-success">
-                                (Folk)
-                              </span>
-                            )}
-                          </td>
-                          <td className="p-2 text-muted">{row.ownerLabel}</td>
-                          <td className="p-2 text-muted">{row.status}</td>
-                          <td className="p-2 text-muted">
-                            {row.nextFollowUpDate
-                              ? new Date(
-                                  row.nextFollowUpDate,
-                                ).toLocaleDateString("en-GB", {
-                                  day: "numeric",
-                                  month: "short",
-                                  year: "numeric",
-                                })
-                              : "—"}
-                          </td>
-                          <td className="p-2 text-muted truncate max-w-[180px]">
-                            {[row.nextAction, row.notes]
-                              .filter(Boolean)
-                              .join(" · ") || "—"}
-                          </td>
-                        </tr>
-                      ))}
+                      {importPreview.rows.slice(0, 50).map((row) => {
+                        const rowKey = String(row.rowIndex);
+                        const hasOverride = Object.prototype.hasOwnProperty.call(
+                          selectedImportLinks,
+                          rowKey,
+                        );
+                        const currentSelection = hasOverride
+                          ? selectedImportLinks[rowKey] ?? ""
+                          : row.matchedFolkPersonLinkId ?? "";
+
+                        return (
+                          <tr key={row.rowNumber}>
+                            <td className="p-2 font-medium text-foreground space-y-1">
+                              <div>
+                                {row.fullName}
+                                {row.companyOrRole && (
+                                  <span className="text-muted font-normal">
+                                    {" "}
+                                    · {row.companyOrRole}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="flex flex-wrap items-center gap-1.5 font-normal">
+                                <span
+                                  title={row.matchReason}
+                                  className={`rounded-full border px-1.5 py-0.5 text-[10px] ${
+                                    currentSelection
+                                      ? "border-success/40 bg-success/10 text-success"
+                                      : row.matchStatus === "suggested"
+                                        ? "border-accent/40 bg-accent/10 text-accent"
+                                        : row.matchStatus === "ambiguous"
+                                          ? "border-warning/40 bg-warning/10 text-warning"
+                                          : "border-border bg-surface-elevated text-muted"
+                                  }`}
+                                >
+                                  {currentSelection
+                                    ? "Confirmed"
+                                    : row.matchStatus === "suggested"
+                                      ? "Suggested"
+                                      : row.matchStatus === "ambiguous"
+                                        ? "Ambiguous"
+                                        : "Unmatched"}
+                                </span>
+                                {row.candidates.length > 0 && (
+                                  <select
+                                    aria-label={`Folk match for ${row.fullName}`}
+                                    value={currentSelection}
+                                    onChange={(e) => {
+                                      const val = e.target.value || null;
+                                      setSelectedImportLinks((prev) => ({
+                                        ...prev,
+                                        [rowKey]: val,
+                                      }));
+                                    }}
+                                    className="rounded border border-border bg-surface-elevated px-1.5 py-0.5 text-[10px] text-foreground max-w-[200px]"
+                                  >
+                                    <option value="">Leave unlinked</option>
+                                    {row.candidates.map((c) => (
+                                      <option
+                                        key={c.folkPersonLinkId}
+                                        value={c.folkPersonLinkId}
+                                      >
+                                        {c.fullName}
+                                        {c.companyName ? ` · ${c.companyName}` : ""}
+                                        {c.email ? ` (${c.email})` : ""}
+                                      </option>
+                                    ))}
+                                  </select>
+                                )}
+                              </div>
+                            </td>
+                            <td className="p-2 text-muted">{row.ownerLabel}</td>
+                            <td className="p-2 text-muted">{row.status}</td>
+                            <td className="p-2 text-muted">
+                              {row.nextFollowUpDate
+                                ? new Date(
+                                    row.nextFollowUpDate,
+                                  ).toLocaleDateString("en-GB", {
+                                    day: "numeric",
+                                    month: "short",
+                                    year: "numeric",
+                                  })
+                                : "—"}
+                            </td>
+                            <td className="p-2 text-muted truncate max-w-[180px]">
+                              {[row.nextAction, row.notes]
+                                .filter(Boolean)
+                                .join(" · ") || "—"}
+                            </td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>

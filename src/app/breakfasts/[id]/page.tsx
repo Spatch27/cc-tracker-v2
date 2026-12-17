@@ -79,6 +79,8 @@ export default async function BreakfastDetailPage({
       attendanceOutcome: inv.attendanceOutcome,
       waitlistStatus: inv.waitlistStatus,
       chaseStatus: inv.chaseStatus,
+      inviteChannel: inv.inviteChannel ?? null,
+      emailBounced: inv.emailBounced ?? false,
       invitedAt: inv.invitedAt ? inv.invitedAt.toISOString() : null,
       lastChasedAt: inv.lastChasedAt ? inv.lastChasedAt.toISOString() : null,
       carriedForwardFromEventId: inv.carriedForwardFromEventId,

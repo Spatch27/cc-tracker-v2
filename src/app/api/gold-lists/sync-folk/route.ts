@@ -4,6 +4,7 @@ import { errorResponse } from "@/lib/api-auth";
 import { requireFounderSession } from "@/lib/auth";
 import { createFolkClientFromEnv } from "@/lib/folk/client";
 import { isAuthorizedCronRequest } from "@/lib/folk/reconcile";
+import { acquireSyncLock, markSyncRunFailed } from "@/lib/folk/sync-status";
 import { syncAllActiveGoldAccountInteractions } from "@/lib/gold-lists/sync-interactions";
 
 export const dynamic = "force-dynamic";
@@ -18,16 +19,20 @@ const bulkSyncSchema = z
   .optional();
 
 export async function POST(request: Request) {
+  let lockRunId: string | null = null;
+  const db = isDatabaseConfigured() ? getDb() : null;
+
   try {
     let actorType: "human" | "system" = "system";
     let actorUserId: string | null = null;
-    if (!isAuthorizedCronRequest(request)) {
+    const isCron = isAuthorizedCronRequest(request);
+    if (!isCron) {
       const founder = await requireFounderSession();
       actorType = "human";
       actorUserId = founder.userId;
     }
 
-    if (!isDatabaseConfigured()) {
+    if (!db) {
       return Response.json(
         { error: "Database is not configured" },
         { status: 503 },
@@ -52,20 +57,56 @@ export async function POST(request: Request) {
       return Response.json({ error: "Invalid request payload" }, { status: 400 });
     }
 
-    const result = await syncAllActiveGoldAccountInteractions(
-      getDb(),
-      folkClient,
-      {
-        actorType,
-        actorUserId,
-        batchSize: parsedBody?.batchSize,
-        maxPagesPerContact: parsedBody?.maxPagesPerContact,
-        staleAfterMinutes: parsedBody?.staleAfterMinutes,
-      },
-    );
+    const triggerMode = isCron ? "automatic" : "manual";
+    const lock = await acquireSyncLock(db, {
+      source: "folk_rest",
+      scope: "gold_accounts_bulk",
+      triggerMode,
+    });
+
+    if (!lock.acquired) {
+      if (isCron) {
+        return Response.json({
+          ok: true,
+          skipped: true,
+          reason: "already_running",
+          activeRunId: lock.activeRun.id,
+        });
+      }
+      return Response.json(
+        {
+          error:
+            "A Folk activity sync is already running. Please wait for it to finish.",
+        },
+        { status: 409 },
+      );
+    }
+    lockRunId = lock.runId;
+
+    // Automatic runs skip accounts already succeeded within 2 hours so the 08:00 sweep
+    // resumes only incomplete or failed accounts without duplicating completed work.
+    const defaultStaleAfterMinutes = isCron ? 120 : 0;
+
+    const result = await syncAllActiveGoldAccountInteractions(db, folkClient, {
+      actorType,
+      actorUserId,
+      triggerMode,
+      existingRunId: lock.runId,
+      batchSize: parsedBody?.batchSize,
+      maxPagesPerContact: parsedBody?.maxPagesPerContact,
+      staleAfterMinutes:
+        parsedBody?.staleAfterMinutes ?? defaultStaleAfterMinutes,
+    });
 
     return Response.json(result);
   } catch (err) {
+    if (db && lockRunId) {
+      try {
+        await markSyncRunFailed(db, lockRunId, err);
+      } catch {
+        // Ignore secondary failure while releasing lock row.
+      }
+    }
     return errorResponse(err);
   }
 }

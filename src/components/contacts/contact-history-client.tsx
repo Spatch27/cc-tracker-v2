@@ -32,6 +32,7 @@ import {
   type GoldRoleCategory,
 } from "@/lib/gold-lists/rules";
 import type { ContactFullHistory } from "@/lib/contacts/queries";
+import { normalizeLinkedinUrl } from "@/lib/urls";
 
 function getResponseBadgeClass(status: string): string {
   switch (status) {
@@ -217,17 +218,27 @@ export function ContactHistoryClient({
                   {person.email}
                 </a>
               )}
-              {person.linkedinUrl && (
-                <a
-                  href={person.linkedinUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="inline-flex items-center gap-1 text-accent hover:underline"
-                >
-                  LinkedIn
-                  <ExternalLink className="h-3 w-3" />
-                </a>
-              )}
+              {person.linkedinUrl && (() => {
+                const linkedIn = normalizeLinkedinUrl(person.linkedinUrl);
+                return linkedIn.href ? (
+                  <a
+                    href={linkedIn.href}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 text-accent hover:underline"
+                  >
+                    LinkedIn
+                    <ExternalLink className="h-3 w-3" />
+                  </a>
+                ) : linkedIn.isInvalid ? (
+                  <span
+                    title={`Invalid LinkedIn URL in CRM: ${linkedIn.raw ?? ""}`}
+                    className="inline-flex items-center gap-1 text-warning"
+                  >
+                    Invalid LinkedIn URL ({linkedIn.raw})
+                  </span>
+                ) : null;
+              })()}
             </div>
           </div>
 

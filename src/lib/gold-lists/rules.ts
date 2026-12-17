@@ -421,6 +421,27 @@ export function inferFolkInteractionDirection(
   return "note";
 }
 
+const AUTOMATED_REPLY_SUBJECT_OR_BODY_RE =
+  /\b(out of office|automatic reply|auto[- ]?reply|auto[- ]?response|ooo\b|on annual leave|away from the office|vacation reply)\b/i;
+
+const BOUNCE_OR_NDR_RE =
+  /\b(undeliverable|delivery status notification|mail delivery subsystem|mailer-daemon|returned mail|delivery has failed|address not found|mailbox unavailable|permanent error)\b/i;
+
+/**
+ * Returns true when an inbound email appears to be an out-of-office auto-reply
+ * or delivery bounce/NDR rather than a genuine personal reply.
+ */
+export function isAutomatedOrBounceInteraction(activity: {
+  subject?: string | null;
+  bodyPreview?: string | null;
+}): boolean {
+  const text = [activity.subject, activity.bodyPreview]
+    .filter((v): v is string => typeof v === "string" && v.trim().length > 0)
+    .join(" ");
+  if (!text) return false;
+  return AUTOMATED_REPLY_SUBJECT_OR_BODY_RE.test(text) || BOUNCE_OR_NDR_RE.test(text);
+}
+
 export function normalizeFolkInteraction(
   interaction: FolkInteraction,
   ctx: {

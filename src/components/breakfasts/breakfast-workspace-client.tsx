@@ -27,13 +27,17 @@ import {
 } from "lucide-react";
 import type { FounderOption } from "@/lib/founders";
 import {
+  BREAKFAST_INVITE_CHANNELS,
   buildInviteDraftMessage,
   evaluateBreakfastChaseSchedule,
+  formatBreakfastChannelLabel,
   isConfirmedGuestSeat,
   isPaymentOverdue,
   selectBulkInviteDraftCandidates,
   type BreakfastCapacityMetrics,
+  type BreakfastInviteChannel,
 } from "@/lib/breakfasts/rules";
+import { normalizeLinkedinUrl } from "@/lib/urls";
 
 export interface SerializedInvitee {
   id: string;
@@ -49,6 +53,8 @@ export interface SerializedInvitee {
   attendanceOutcome: "pending" | "attended" | "cancelled_in_advance" | "no_show";
   waitlistStatus: "none" | "waitlisted" | "offered_place" | "confirmed_replacement";
   chaseStatus: string;
+  inviteChannel?: BreakfastInviteChannel | null;
+  emailBounced?: boolean;
   invitedAt?: string | null;
   lastChasedAt?: string | null;
   carriedForwardFromEventId: string | null;
@@ -899,6 +905,14 @@ export function BreakfastWorkspaceClient({
               attendanceOutcome: updatedInv.attendanceOutcome,
               waitlistStatus: updatedInv.waitlistStatus,
               chaseStatus: updatedInv.chaseStatus,
+              inviteChannel:
+                "inviteChannel" in updatedInv
+                  ? (updatedInv.inviteChannel ?? null)
+                  : inv.inviteChannel,
+              emailBounced:
+                "emailBounced" in updatedInv
+                  ? Boolean(updatedInv.emailBounced)
+                  : Boolean(inv.emailBounced),
               invitedAt:
                 "invitedAt" in updatedInv
                   ? (updatedInv.invitedAt ?? null)
@@ -1862,11 +1876,19 @@ export function BreakfastWorkspaceClient({
                                 </p>
                               )}
 
-                              <p className="text-[11px] text-muted mt-0.5 truncate max-w-[320px]">
+                              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-muted mt-0.5">
                                 {inv.person?.email ? (
-                                  inv.person.email
+                                  <span
+                                    className={`truncate max-w-[260px] ${
+                                      inv.emailBounced
+                                        ? "line-through text-danger/80"
+                                        : ""
+                                    }`}
+                                  >
+                                    {inv.person.email}
+                                  </span>
                                 ) : (
-                                  <>
+                                  <span>
                                     No email in Folk ·{" "}
                                     <button
                                       type="button"
@@ -1875,9 +1897,36 @@ export function BreakfastWorkspaceClient({
                                     >
                                       Fix Folk link
                                     </button>
-                                  </>
+                                  </span>
                                 )}
-                              </p>
+                                {inv.emailBounced && (
+                                  <span className="rounded-full border border-danger/40 bg-danger/10 px-1.5 py-0.5 text-[10px] font-medium text-danger">
+                                    Email bounced
+                                  </span>
+                                )}
+                                {inv.person?.linkedinUrl && (() => {
+                                  const linkedIn = normalizeLinkedinUrl(
+                                    inv.person.linkedinUrl,
+                                  );
+                                  return linkedIn.href ? (
+                                    <a
+                                      href={linkedIn.href}
+                                      target="_blank"
+                                      rel="noreferrer"
+                                      className="text-accent hover:underline"
+                                    >
+                                      LinkedIn
+                                    </a>
+                                  ) : linkedIn.isInvalid ? (
+                                    <span
+                                      title={`Invalid LinkedIn URL: ${linkedIn.raw ?? ""}`}
+                                      className="text-warning text-[10px]"
+                                    >
+                                      Invalid LinkedIn
+                                    </span>
+                                  ) : null;
+                                })()}
+                              </div>
 
                               {inv.responseStatus === "interested_next_time" && (
                                 <button
@@ -2048,6 +2097,8 @@ export function BreakfastWorkspaceClient({
                                       eventStatus: ws.event.status,
                                       contactSuppressed:
                                         inv.person?.contactSuppressed,
+                                      inviteChannel: inv.inviteChannel,
+                                      emailBounced: inv.emailBounced,
                                     },
                                     new Date(referenceNowIso),
                                   );
@@ -2063,6 +2114,11 @@ export function BreakfastWorkspaceClient({
                                           day: "numeric",
                                           month: "short",
                                         })}
+                                        {inv.inviteChannel
+                                          ? ` (${formatBreakfastChannelLabel(
+                                              inv.inviteChannel,
+                                            )})`
+                                          : ""}
                                         {inv.lastChasedAt
                                           ? ` · Chased ${new Date(
                                               inv.lastChasedAt,
@@ -2084,7 +2140,12 @@ export function BreakfastWorkspaceClient({
                                       </p>
                                     ) : null}
 
-                                    {chaseSchedule.chaseComplete ? (
+                                    {chaseSchedule.blockedReason ===
+                                    "email_bounced" ? (
+                                      <p className="text-danger font-medium">
+                                        {chaseSchedule.nextChaseLabel}
+                                      </p>
+                                    ) : chaseSchedule.chaseComplete ? (
                                       <p className="text-muted">
                                         All 3 chases sent
                                       </p>
@@ -2107,6 +2168,13 @@ export function BreakfastWorkspaceClient({
                                           day: "numeric",
                                           month: "short",
                                         })}
+                                        {chaseSchedule.recommendedChannel &&
+                                        chaseSchedule.recommendedChannel !==
+                                          "email"
+                                          ? ` · via ${formatBreakfastChannelLabel(
+                                              chaseSchedule.recommendedChannel,
+                                            )}`
+                                          : ""}
                                       </p>
                                     ) : null}
                                   </div>
@@ -2340,6 +2408,49 @@ export function BreakfastWorkspaceClient({
                                       className="rounded-lg border border-border bg-surface px-2.5 py-1 text-xs text-foreground"
                                     />
                                   </div>
+                                  <div className="flex items-center gap-2">
+                                    <label
+                                      htmlFor={`invite-channel-${inv.id}`}
+                                      className="text-muted"
+                                    >
+                                      Channel:
+                                    </label>
+                                    <select
+                                      id={`invite-channel-${inv.id}`}
+                                      disabled={rowBusy}
+                                      value={inv.inviteChannel ?? "email"}
+                                      onChange={(e) =>
+                                        void patchInvitee(inv.id, {
+                                          inviteChannel: e.target.value,
+                                        })
+                                      }
+                                      className="rounded-lg border border-border bg-surface px-2.5 py-1 text-xs text-foreground"
+                                    >
+                                      {BREAKFAST_INVITE_CHANNELS.map((ch) => (
+                                        <option key={ch} value={ch}>
+                                          {formatBreakfastChannelLabel(ch)}
+                                        </option>
+                                      ))}
+                                    </select>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    disabled={rowBusy}
+                                    onClick={() =>
+                                      void patchInvitee(inv.id, {
+                                        recordBouncedAttempt: true,
+                                      })
+                                    }
+                                    className={`rounded-lg border px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                                      inv.emailBounced
+                                        ? "border-danger/40 bg-danger/10 text-danger"
+                                        : "border-border bg-surface text-muted hover:border-danger/40 hover:text-danger"
+                                    }`}
+                                  >
+                                    {inv.emailBounced
+                                      ? "Email bounced (logged)"
+                                      : "Log email bounce"}
+                                  </button>
                                   {inv.lastChasedAt && (
                                     <span className="text-muted">
                                       Last chased:{" "}

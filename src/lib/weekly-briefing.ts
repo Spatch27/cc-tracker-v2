@@ -55,6 +55,9 @@ export interface WeeklyBreakfastChaseItem {
   nextChaseStatus: BreakfastNextChaseStatus;
   nextChaseLabel: string;
   chaseNumber: 1 | 2 | 3;
+  inviteChannel: string | null;
+  emailBounced: boolean;
+  recommendedChannel: string | null;
   invitedAt: string | null;
   lastChasedAt: string | null;
   nextChaseDueAt: string;
@@ -246,6 +249,8 @@ export async function getWeeklyBriefingData(
           eventDate: ev.eventDate,
           eventStatus: ev.status,
           contactSuppressed: person?.contactSuppressed ?? false,
+          inviteChannel: inv.inviteChannel ?? null,
+          emailBounced: inv.emailBounced ?? false,
         },
         now,
       );
@@ -285,6 +290,9 @@ export async function getWeeklyBriefingData(
           nextChaseStatus: schedule.nextChaseStatus,
           nextChaseLabel: schedule.nextChaseLabel,
           chaseNumber: schedule.chaseNumber as 1 | 2 | 3,
+          inviteChannel: inv.inviteChannel ?? null,
+          emailBounced: inv.emailBounced ?? false,
+          recommendedChannel: schedule.recommendedChannel ?? null,
           invitedAt: schedule.sentAt,
           lastChasedAt: schedule.lastChasedAt,
           nextChaseDueAt: schedule.nextChaseDueAt,

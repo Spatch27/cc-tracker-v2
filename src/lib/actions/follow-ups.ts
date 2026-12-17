@@ -13,6 +13,7 @@ export interface FollowUpActionSnapshot {
   flaggedByReplyActivityId: string | null;
   snoozeHistoryJson: SnoozeHistoryEntry[];
   conversationKey?: string | null;
+  createdAt?: Date;
 }
 
 export interface InboundReplyContext {
@@ -20,6 +21,7 @@ export interface InboundReplyContext {
   folkPersonLinkId: string | null;
   goldAccountId: string | null;
   conversationKey: string | null;
+  occurredAt?: Date;
 }
 
 /**
@@ -56,6 +58,14 @@ export function flagActionsForInboundReply<T extends FollowUpActionSnapshot>(
 ): T[] {
   return actions.map((action) => {
     if (action.status !== "open") {
+      return action;
+    }
+
+    if (
+      reply.occurredAt &&
+      action.createdAt &&
+      reply.occurredAt.getTime() < action.createdAt.getTime()
+    ) {
       return action;
     }
 

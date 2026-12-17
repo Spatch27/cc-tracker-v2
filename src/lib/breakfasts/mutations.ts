@@ -21,6 +21,7 @@ import {
   shouldRunPostSaveCapacityCheck,
   type AttendanceOutcome,
   type BreakfastCapacityMetrics,
+  type BreakfastInviteChannel,
   type ResponseStatus,
 } from "@/lib/breakfasts/rules";
 import { recordAuditEvent } from "@/lib/governance/audit";
@@ -35,6 +36,9 @@ export interface ApplyInvitationUpdateInput {
   attendanceOutcome?: AttendanceOutcome;
   waitlistAction?: "offer_place" | "confirm_replacement" | "remove_from_waitlist";
   chaseStatus?: string;
+  inviteChannel?: BreakfastInviteChannel | null;
+  emailBounced?: boolean;
+  recordBouncedAttempt?: boolean;
   invitedAt?: Date | string | null;
   lastChasedAt?: Date | string | null;
   dietaryNotes?: string | null;
@@ -521,34 +525,80 @@ export async function applyBreakfastInvitationUpdate(
     updatedAt: now,
   };
 
-  if (input.chaseStatus !== undefined) patch.chaseStatus = input.chaseStatus;
+  const existingChannel =
+    (existing as { inviteChannel?: BreakfastInviteChannel | null }).inviteChannel ??
+    null;
+  const existingBounced = Boolean(
+    (existing as { emailBounced?: boolean }).emailBounced,
+  );
+  const nextChannel =
+    input.inviteChannel !== undefined ? input.inviteChannel : existingChannel;
 
-  if (input.invitedAt !== undefined) {
-    patch.invitedAt = input.invitedAt ? new Date(input.invitedAt) : null;
-  } else if (nextResponse === "provisional" && existing.responseStatus !== "provisional") {
-    patch.invitedAt = null;
-    if (input.lastChasedAt === undefined) {
+  if (input.recordBouncedAttempt) {
+    patch.emailBounced = true;
+    const effectiveChannelAfterBounce = nextChannel ?? "email";
+    if (effectiveChannelAfterBounce === "email") {
+      patch.inviteChannel = "email";
+      patch.invitedAt = input.invitedAt ? new Date(input.invitedAt) : null;
       patch.lastChasedAt = null;
+      if (input.responseStatus === undefined && nextResponse === "no_response") {
+        nextResponse = "provisional";
+        patch.responseStatus = "provisional";
+      }
+      if (input.chaseStatus === undefined) {
+        patch.chaseStatus = "none";
+      }
     }
-  } else if (
-    !(existing as { invitedAt?: Date | null }).invitedAt &&
-    (nextResponse !== "provisional" ||
-      (input.chaseStatus !== undefined &&
-        ["invited", "chased_1", "chased_2", "final_chase"].includes(
-          input.chaseStatus,
-        )))
-  ) {
-    patch.invitedAt = now;
-  }
+  } else {
+    if (input.emailBounced !== undefined) {
+      patch.emailBounced = input.emailBounced;
+    }
+    if (input.inviteChannel !== undefined) {
+      patch.inviteChannel = input.inviteChannel;
+    }
+    if (input.chaseStatus !== undefined) patch.chaseStatus = input.chaseStatus;
 
-  if (input.lastChasedAt !== undefined) {
-    patch.lastChasedAt = input.lastChasedAt ? new Date(input.lastChasedAt) : null;
-  } else if (
-    input.chaseStatus !== undefined &&
-    input.chaseStatus !== existing.chaseStatus &&
-    ["chased_1", "chased_2", "final_chase"].includes(input.chaseStatus)
-  ) {
-    patch.lastChasedAt = now;
+    if (input.invitedAt !== undefined) {
+      patch.invitedAt = input.invitedAt ? new Date(input.invitedAt) : null;
+      const effectiveChaseAfter =
+        input.chaseStatus !== undefined ? input.chaseStatus : existing.chaseStatus;
+      if (
+        input.lastChasedAt === undefined &&
+        (effectiveChaseAfter === "none" || effectiveChaseAfter === "invited")
+      ) {
+        patch.lastChasedAt = null;
+      }
+    } else if (
+      nextResponse === "provisional" &&
+      existing.responseStatus !== "provisional"
+    ) {
+      patch.invitedAt = null;
+      if (input.lastChasedAt === undefined) {
+        patch.lastChasedAt = null;
+      }
+    } else if (
+      !(existing as { invitedAt?: Date | null }).invitedAt &&
+      !(existingBounced && (!nextChannel || nextChannel === "email")) &&
+      (nextResponse !== "provisional" ||
+        (input.chaseStatus !== undefined &&
+          ["invited", "chased_1", "chased_2", "final_chase"].includes(
+            input.chaseStatus,
+          )))
+    ) {
+      patch.invitedAt = now;
+    }
+
+    if (input.lastChasedAt !== undefined) {
+      patch.lastChasedAt = input.lastChasedAt
+        ? new Date(input.lastChasedAt)
+        : null;
+    } else if (
+      input.chaseStatus !== undefined &&
+      input.chaseStatus !== existing.chaseStatus &&
+      ["chased_1", "chased_2", "final_chase"].includes(input.chaseStatus)
+    ) {
+      patch.lastChasedAt = now;
+    }
   }
 
   if (input.dietaryNotes !== undefined) {
@@ -695,9 +745,20 @@ export async function applyBreakfastInvitationUpdate(
     JSON.stringify(existing.carryForwardLocales ?? null) !==
       JSON.stringify(nextCarryForwardLocales);
 
+  const channelOrBounceChanged =
+    Boolean(input.recordBouncedAttempt) ||
+    (input.inviteChannel !== undefined && input.inviteChannel !== existingChannel) ||
+    (input.emailBounced !== undefined && input.emailBounced !== existingBounced);
+
   let historyEntry: typeof schema.breakfastInvitationHistory.$inferSelect | null =
     null;
-  if (statusChanged || carryDetailsChanged || chaseChanged || input.note) {
+  if (
+    statusChanged ||
+    carryDetailsChanged ||
+    chaseChanged ||
+    channelOrBounceChanged ||
+    input.note
+  ) {
     const [insertedHistory] = await db
       .insert(schema.breakfastInvitationHistory)
       .values({
@@ -711,13 +772,17 @@ export async function applyBreakfastInvitationUpdate(
         newWaitlistStatus: nextWaitlist,
         note:
           input.note ??
-          (wasAutoWaitlisted
-            ? "Event at guest capacity; placed on waitlist without overbooking"
-            : carryDetailsChanged && nextResponse === "interested_next_time"
-              ? `Interested – next time (${(nextCarryForwardLocales ?? []).join(", ")}${nextCarryForwardReason ? `: ${nextCarryForwardReason}` : ""})`
-              : chaseChanged
-                ? `Chase: ${existing.chaseStatus} -> ${input.chaseStatus}`
-                : null),
+          (input.recordBouncedAttempt
+            ? "Email invitation bounced — awaiting resend on another channel"
+            : wasAutoWaitlisted
+              ? "Event at guest capacity; placed on waitlist without overbooking"
+              : carryDetailsChanged && nextResponse === "interested_next_time"
+                ? `Interested – next time (${(nextCarryForwardLocales ?? []).join(", ")}${nextCarryForwardReason ? `: ${nextCarryForwardReason}` : ""})`
+                : chaseChanged
+                  ? `Chase: ${existing.chaseStatus} -> ${input.chaseStatus}`
+                  : channelOrBounceChanged && input.inviteChannel
+                    ? `Invitation channel set to ${input.inviteChannel}`
+                    : null),
       })
       .returning();
     historyEntry = insertedHistory ?? null;

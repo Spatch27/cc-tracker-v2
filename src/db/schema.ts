@@ -104,10 +104,15 @@ export const syncRuns = pgTable("sync_runs", {
   id: uuid("id").defaultRandom().primaryKey(),
   source: text("source").notNull(),
   scope: text("scope").notNull(),
+  triggerMode: text("trigger_mode")
+    .$type<"automatic" | "manual">()
+    .notNull()
+    .default("manual"),
   status: text("status")
-    .$type<"running" | "succeeded" | "partial" | "failed">()
+    .$type<"running" | "succeeded" | "partial" | "incomplete" | "failed">()
     .notNull(),
   recordsRead: integer("records_read").notNull().default(0),
+  accountsRemaining: integer("accounts_remaining").notNull().default(0),
   visibilityGapNote: text("visibility_gap_note"),
   errorSummary: text("error_summary"),
   startedAt: timestamp("started_at", { withTimezone: true }).defaultNow().notNull(),
@@ -193,6 +198,10 @@ export const breakfastInvitations = pgTable(
       .notNull()
       .default("none"),
     chaseStatus: text("chase_status").notNull().default("none"),
+    inviteChannel: text("invite_channel").$type<
+      "email" | "linkedin" | "phone" | "in_person" | "other"
+    >(),
+    emailBounced: boolean("email_bounced").notNull().default(false),
     invitedAt: timestamp("invited_at", { withTimezone: true }),
     lastChasedAt: timestamp("last_chased_at", { withTimezone: true }),
     carriedForwardFromEventId: uuid("carried_forward_from_event_id").references(

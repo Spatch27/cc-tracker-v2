@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
+import { schema, type AppDatabase } from "@/db";
 import { FolkApiError } from "@/lib/folk/client";
 import {
   inferMarketingRoleCategory,
@@ -7,6 +8,11 @@ import {
   isBlankOnlyDriftConflict,
   runFolkReconciliation,
 } from "@/lib/folk/reconcile";
+import {
+  acquireSyncLock,
+  classifyBulkSyncStatus,
+  summarizeSyncHealth,
+} from "@/lib/folk/sync-status";
 import type { FolkClientInterface, FolkCompany, FolkPerson } from "@/lib/folk/types";
 import type { ChangeProposalRecord, ProposalStore } from "@/lib/governance/proposals";
 
@@ -867,5 +873,138 @@ describe("Folk reconciliation engine (Phase 4)", () => {
     expect(second.newGoldContactsCreated).toBe(0);
     expect(second.conflictsAlreadyOpen).toBe(1);
     expect(rows).toHaveLength(1);
+  });
+
+  it("classifies bulk sync runs, separates auto vs manual health, and manages stale vs active locks", async () => {
+    expect(
+      classifyBulkSyncStatus({
+        accountsProcessed: 20,
+        remainingCount: 54,
+        errorCount: 0,
+      }),
+    ).toBe("incomplete");
+    expect(
+      classifyBulkSyncStatus({
+        accountsProcessed: 20,
+        remainingCount: 0,
+        errorCount: 2,
+      }),
+    ).toBe("partial");
+    expect(
+      classifyBulkSyncStatus({
+        accountsProcessed: 0,
+        remainingCount: 10,
+        errorCount: 1,
+      }),
+    ).toBe("failed");
+    expect(
+      classifyBulkSyncStatus({
+        accountsProcessed: 20,
+        remainingCount: 0,
+        errorCount: 0,
+      }),
+    ).toBe("succeeded");
+
+    const now = new Date("2026-12-17T11:00:00.000Z");
+    const health = summarizeSyncHealth(
+      [
+        {
+          id: "run_manual_incomplete",
+          status: "incomplete",
+          triggerMode: "manual",
+          recordsRead: 40,
+          accountsRemaining: 30,
+          startedAt: "2026-12-17T09:00:00.000Z",
+          finishedAt: "2026-12-17T09:00:40.000Z",
+          visibilityGapNote: null,
+          errorSummary: null,
+        },
+        {
+          id: "run_auto_stale",
+          status: "succeeded",
+          triggerMode: "automatic",
+          recordsRead: 100,
+          accountsRemaining: 0,
+          startedAt: "2026-12-15T07:30:00.000Z",
+          finishedAt: "2026-12-15T07:30:35.000Z",
+          visibilityGapNote: null,
+          errorSummary: null,
+        },
+      ],
+      { now },
+    );
+
+    expect(health.lastManualRun?.id).toBe("run_manual_incomplete");
+    expect(health.lastAutoRun?.id).toBe("run_auto_stale");
+    expect(health.hasIncompleteRun).toBe(true);
+    expect(health.accountsRemaining).toBe(30);
+    expect(health.isOverdue).toBe(true);
+    expect(health.isAutoOverdue).toBe(true);
+
+    // Active running lock blocks overlap
+    const activeFakeDb = {
+      select: () => ({
+        from: () => ({
+          where: () => ({
+            orderBy: async () => [
+              {
+                id: "lock_active",
+                startedAt: new Date(now.getTime() - 60_000), // 1 min ago
+                triggerMode: "automatic",
+              },
+            ],
+          }),
+        }),
+      }),
+    } as unknown as AppDatabase;
+
+    const blocked = await acquireSyncLock(activeFakeDb, {
+      source: "folk_rest",
+      scope: "gold_accounts_bulk",
+      triggerMode: "automatic",
+      now,
+    });
+    expect(blocked.acquired).toBe(false);
+
+    // Stale running lock (>5 min) is cleared and a new lock is acquired
+    const updatedStaleLocks: Array<Record<string, unknown>> = [];
+    const staleFakeDb = {
+      select: () => ({
+        from: () => ({
+          where: () => ({
+            orderBy: async () => [
+              {
+                id: "lock_stale",
+                startedAt: new Date(now.getTime() - 10 * 60_000), // 10 min ago
+                triggerMode: "automatic",
+              },
+            ],
+          }),
+        }),
+      }),
+      update: (table: unknown) => ({
+        set: (patch: Record<string, unknown>) => ({
+          where: async () => {
+            if (table === schema.syncRuns) updatedStaleLocks.push(patch);
+            return [];
+          },
+        }),
+      }),
+      insert: () => ({
+        values: () => ({
+          returning: async () => [{ id: "lock_fresh" }],
+        }),
+      }),
+    } as unknown as AppDatabase;
+
+    const acquired = await acquireSyncLock(staleFakeDb, {
+      source: "folk_rest",
+      scope: "gold_accounts_bulk",
+      triggerMode: "automatic",
+      now,
+    });
+    expect(acquired).toEqual({ acquired: true, runId: "lock_fresh" });
+    expect(updatedStaleLocks).toHaveLength(1);
+    expect(updatedStaleLocks[0]?.status).toBe("failed");
   });
 });

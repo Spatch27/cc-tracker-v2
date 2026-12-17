@@ -474,4 +474,284 @@ describe("Single Gold account Refresh from Folk", () => {
     expect(insertedActivities).toHaveLength(1);
     expect(proposals).toHaveLength(0);
   });
+
+  it("flags open follow-up when a re-synced interaction flips from outbound to genuine inbound, skips OOO, keeps retries idempotent, and does not stamp lastInteractionsSyncAt on contact errors", async () => {
+    const existingActivities: Array<{
+      id: string;
+      folkInteractionId: string;
+      direction: string;
+      folkPersonLinkId: string;
+      goldAccountId: string;
+      conversationKey: string | null;
+    }> = [
+      {
+        id: "act_flip",
+        folkInteractionId: "int_flip_inbound",
+        direction: "outbound",
+        folkPersonLinkId: "per_link_1",
+        goldAccountId: "acc_test",
+        conversationKey: "thr_1",
+      },
+      {
+        id: "act_already_in",
+        folkInteractionId: "int_already_in",
+        direction: "inbound",
+        folkPersonLinkId: "per_link_1",
+        goldAccountId: "acc_test",
+        conversationKey: "thr_1",
+      },
+    ];
+    const followUpActions = [
+      {
+        id: "fu_open",
+        goldAccountId: "acc_test",
+        breakfastEventId: null,
+        folkPersonLinkId: "per_link_1",
+        activityId: null,
+        ownerUserId: "founder_tim",
+        title: "Chase CMO reply",
+        dueDate: new Date("2026-12-20T09:00:00Z"),
+        createdAt: new Date("2026-12-01T09:00:00Z"),
+        status: "open",
+        flaggedByReplyActivityId: null,
+        snoozeHistoryJson: [],
+      },
+    ];
+    const actionUpdates: Array<Record<string, unknown>> = [];
+    const goldAccountUpdates: Array<Record<string, unknown>> = [];
+
+    const makeDb = (peopleList: Array<{ id: string; folkPersonId: string; fullName: string }>) =>
+      ({
+        select: () => ({
+          from: (table: unknown) => ({
+            where: () => {
+              const rows = (() => {
+                if (table === schema.goldAccounts) {
+                  return [
+                    {
+                      id: "acc_test",
+                      folkCompanyLinkId: "cmp_link_1",
+                      status: "active",
+                    },
+                  ];
+                }
+                if (table === schema.goldAccountContacts) {
+                  return peopleList.map((p) => ({
+                    goldAccountId: "acc_test",
+                    folkPersonLinkId: p.id,
+                  }));
+                }
+                if (table === schema.folkPeopleLink) return peopleList;
+                if (table === schema.outreachActivities) return existingActivities;
+                if (table === schema.followUpActions) return followUpActions;
+                return [];
+              })();
+              return Object.assign(Promise.resolve(rows), {
+                limit: async (n: number) => rows.slice(0, n),
+              });
+            },
+          }),
+        }),
+        insert: (table: unknown) => ({
+          values: (val: Record<string, unknown>) => {
+            if (table === schema.outreachActivities) {
+              return {
+                onConflictDoNothing: () => ({
+                  returning: async () => {
+                    const exists = existingActivities.some(
+                      (a) => a.folkInteractionId === val.folkInteractionId,
+                    );
+                    if (exists) return [];
+                    const row = {
+                      id: randomUUID(),
+                      direction: val.direction as string,
+                      folkPersonLinkId: val.folkPersonLinkId as string,
+                      goldAccountId: val.goldAccountId as string,
+                      conversationKey: val.conversationKey as string | null,
+                    };
+                    existingActivities.push({
+                      ...row,
+                      folkInteractionId: val.folkInteractionId as string,
+                    });
+                    return [row];
+                  },
+                }),
+              };
+            }
+            return Promise.resolve([]);
+          },
+        }),
+        update: (table: unknown) => ({
+          set: (patch: Record<string, unknown>) => ({
+            where: async () => {
+              if (table === schema.followUpActions) {
+                actionUpdates.push(patch);
+              } else if (table === schema.goldAccounts) {
+                goldAccountUpdates.push(patch);
+              }
+              return [];
+            },
+          }),
+        }),
+      }) as unknown as AppDatabase;
+
+    const folkClient = {
+      listUsers: vi.fn(async () => ({
+        items: [{ id: "fu_tim", email: "tim@committedcitizens.co.uk" }],
+        rawEnvelopeKeys: [],
+      })),
+      listInteractions: vi.fn(async () => ({
+        items: [
+          {
+            id: "int_flip_inbound",
+            dateTime: "2026-12-10T10:00:00Z",
+            importedType: "email",
+            from: "cmo@prospect.co.uk",
+            threadId: "thr_1",
+            content: {
+              subject: "Re: Intro",
+              snippet: "Yes, let us speak next week.",
+            },
+          },
+          {
+            id: "int_already_in",
+            dateTime: "2026-12-09T10:00:00Z",
+            importedType: "email",
+            from: "cmo@prospect.co.uk",
+            threadId: "thr_1",
+            content: {
+              subject: "Earlier reply",
+              snippet: "Thanks!",
+            },
+          },
+          {
+            id: "int_ooo_new",
+            dateTime: "2026-12-11T10:00:00Z",
+            importedType: "email",
+            from: "cmo@prospect.co.uk",
+            threadId: "thr_1",
+            content: {
+              subject: "Automatic reply: Out of office",
+              snippet: "Out of office until Jan 4",
+            },
+          },
+        ],
+        pagination: {},
+        rawEnvelopeKeys: [],
+      })),
+    } as unknown as FolkClientInterface;
+
+    const res = await syncGoldAccountInteractions(
+      makeDb([{ id: "per_link_1", folkPersonId: "per_1", fullName: "Alex CMO" }]),
+      folkClient,
+      {
+        goldAccountId: "acc_test",
+        actorType: "human",
+        actorUserId: "founder_tim",
+      },
+    );
+
+    expect(res.ok).toBe(true);
+    expect(res.actionsFlaggedForReview).toBe(1);
+    expect(actionUpdates).toHaveLength(1);
+    expect(actionUpdates[0]).toMatchObject({
+      status: "needs_review",
+      flaggedByReplyActivityId: "act_flip",
+    });
+
+    // Contact error prevents advancing lastInteractionsSyncAt on gold_accounts
+    const failClient = {
+      listUsers: folkClient.listUsers,
+      listInteractions: vi.fn(async () => {
+        throw new Error("Folk 429 rate limit");
+      }),
+    } as unknown as FolkClientInterface;
+    goldAccountUpdates.length = 0;
+
+    const failedRes = await syncGoldAccountInteractions(
+      makeDb([{ id: "per_link_1", folkPersonId: "per_1", fullName: "Alex CMO" }]),
+      failClient,
+      {
+        goldAccountId: "acc_test",
+        actorType: "system",
+      },
+    );
+    expect(failedRes.ok).toBe(false);
+    expect(goldAccountUpdates[0]).not.toHaveProperty("lastInteractionsSyncAt");
+  });
+
+  it("marks incomplete bulk runs and lets the second automatic sweep finish remaining accounts without repeating completed ones", async () => {
+    const accounts = [
+      { id: "acc_1", status: "active", lastInteractionsSyncAt: null as Date | null },
+      { id: "acc_2", status: "active", lastInteractionsSyncAt: null as Date | null },
+    ];
+    const syncedAccountIds: string[] = [];
+    const syncRunWrites: Array<Record<string, unknown>> = [];
+
+    const db = {
+      select: () => ({
+        from: (table: unknown) => ({
+          where: () => {
+            const rows =
+              table === schema.goldAccounts
+                ? accounts
+                : table === schema.goldAccountContacts
+                  ? []
+                  : [];
+            return Object.assign(Promise.resolve(rows), {
+              limit: async (n: number) => rows.slice(0, n),
+            });
+          },
+        }),
+      }),
+      insert: (table: unknown) => ({
+        values: (val: Record<string, unknown>) => {
+          if (table === schema.syncRuns) syncRunWrites.push(val);
+          return Promise.resolve([]);
+        },
+      }),
+      update: (table: unknown) => ({
+        set: (patch: Record<string, unknown>) => ({
+          where: async () => {
+            if (table === schema.goldAccounts && patch.lastInteractionsSyncAt) {
+              const target = accounts.find((a) => !a.lastInteractionsSyncAt);
+              if (target) {
+                target.lastInteractionsSyncAt = patch.lastInteractionsSyncAt as Date;
+                syncedAccountIds.push(target.id);
+              }
+            }
+            return [];
+          },
+        }),
+      }),
+    } as unknown as AppDatabase;
+
+    const folkClient = {
+      listUsers: vi.fn(async () => ({ items: [], rawEnvelopeKeys: [] })),
+      listInteractions: vi.fn(async () => ({ items: [], pagination: {}, rawEnvelopeKeys: [] })),
+    } as unknown as FolkClientInterface;
+
+    const firstSweep = await syncAllActiveGoldAccountInteractions(db, folkClient, {
+      actorType: "system",
+      triggerMode: "automatic",
+      batchSize: 1,
+      staleAfterMinutes: 120,
+    });
+    expect(firstSweep.status).toBe("incomplete");
+    expect(firstSweep.accountsProcessed).toBe(1);
+    expect(firstSweep.remainingCount).toBe(1);
+    expect(syncRunWrites[0]?.status).toBe("incomplete");
+    expect(syncRunWrites[0]?.accountsRemaining).toBe(1);
+
+    const secondSweep = await syncAllActiveGoldAccountInteractions(db, folkClient, {
+      actorType: "system",
+      triggerMode: "automatic",
+      batchSize: 1,
+      staleAfterMinutes: 120,
+    });
+    expect(secondSweep.status).toBe("succeeded");
+    expect(secondSweep.accountsProcessed).toBe(1);
+    expect(secondSweep.remainingCount).toBe(0);
+    expect(syncedAccountIds).toEqual(["acc_1", "acc_2"]);
+  });
 });

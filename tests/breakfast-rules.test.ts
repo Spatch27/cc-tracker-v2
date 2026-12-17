@@ -732,4 +732,47 @@ describe("CMO Breakfast domain rules (Phase 2 exit checks)", () => {
       ).eligible,
     ).toBe(false);
   });
+
+  it("blocks chases after an email bounce and recalculates from LinkedIn invite date once resent (Mark Singleton scenario)", () => {
+    const eventDate = "2027-02-27T08:30:00.000Z";
+    const now = new Date("2026-12-18T10:00:00.000Z");
+
+    // Email attempt on 11 Dec bounced -> must NOT generate a chase on 18 Dec; recommends LinkedIn
+    const bouncedOnly = evaluateBreakfastChaseSchedule(
+      {
+        responseStatus: "no_response",
+        chaseStatus: "invited",
+        inviteChannel: "email",
+        emailBounced: true,
+        invitedAt: "2026-12-11T09:00:00.000Z",
+        eventDate,
+        eventStatus: "inviting",
+      },
+      now,
+    );
+    expect(bouncedOnly.eligible).toBe(false);
+    expect(bouncedOnly.blockedReason).toBe("email_bounced");
+    expect(bouncedOnly.recommendedChannel).toBe("linkedin");
+    expect(bouncedOnly.isDueThisWeek).toBe(false);
+
+    // Resent via LinkedIn on 16 Dec -> 1st chase recalculates to 23 Dec (upcoming) via LinkedIn
+    const resentLinkedIn = evaluateBreakfastChaseSchedule(
+      {
+        responseStatus: "no_response",
+        chaseStatus: "invited",
+        inviteChannel: "linkedin",
+        emailBounced: true,
+        invitedAt: "2026-12-16T09:00:00.000Z",
+        eventDate,
+        eventStatus: "inviting",
+      },
+      now,
+    );
+    expect(resentLinkedIn.eligible).toBe(true);
+    expect(resentLinkedIn.blockedReason).toBeNull();
+    expect(resentLinkedIn.nextChaseStatus).toBe("chased_1");
+    expect(resentLinkedIn.nextChaseDueAt).toBe("2026-12-23T09:00:00.000Z");
+    expect(resentLinkedIn.recommendedChannel).toBe("linkedin");
+    expect(resentLinkedIn.dueBucket).toBe("upcoming");
+  });
 });

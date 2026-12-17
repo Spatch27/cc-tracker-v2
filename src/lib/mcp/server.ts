@@ -205,6 +205,20 @@ export const MCP_TOOLS: readonly McpToolDefinition[] = [
           enum: ["none", "invited", "chased_1", "chased_2", "final_chase"],
           description: "Invite/chase stage for this invitee.",
         },
+        inviteChannel: {
+          type: ["string", "null"],
+          enum: ["email", "linkedin", "phone", "in_person", "other", null],
+          description: "Channel used for the latest valid invitation.",
+        },
+        emailBounced: {
+          type: "boolean",
+          description: "True if email delivery to this contact bounced.",
+        },
+        recordBouncedAttempt: {
+          type: "boolean",
+          description:
+            "Set true to log a bounced email attempt without counting it as a sent invitation or triggering a chase.",
+        },
         invitedAt: {
           type: ["string", "null"],
           description: "Optional ISO timestamp when initial invite was sent.",
@@ -265,6 +279,12 @@ export const MCP_TOOLS: readonly McpToolDefinition[] = [
                 type: "string",
                 enum: ["none", "invited", "chased_1", "chased_2", "final_chase"],
               },
+              inviteChannel: {
+                type: ["string", "null"],
+                enum: ["email", "linkedin", "phone", "in_person", "other", null],
+              },
+              emailBounced: { type: "boolean" },
+              recordBouncedAttempt: { type: "boolean" },
               invitedAt: { type: ["string", "null"] },
               lastChasedAt: { type: ["string", "null"] },
               carryForwardReason: { type: "string" },
@@ -809,11 +829,22 @@ const chaseStatusEnum = z.enum([
   "final_chase",
 ]);
 
+const inviteChannelEnum = z.enum([
+  "email",
+  "linkedin",
+  "phone",
+  "in_person",
+  "other",
+]);
+
 const updateInviteeItemSchema = z
   .object({
     invitationId: z.string().uuid(),
     responseStatus: responseStatusEnum.optional(),
     chaseStatus: chaseStatusEnum.optional(),
+    inviteChannel: inviteChannelEnum.nullable().optional(),
+    emailBounced: z.boolean().optional(),
+    recordBouncedAttempt: z.boolean().optional(),
     invitedAt: z.string().nullable().optional(),
     lastChasedAt: z.string().nullable().optional(),
     carryForwardReason: z.string().max(500).nullable().optional(),
@@ -829,6 +860,9 @@ const updateInviteeItemSchema = z
     (v) =>
       v.responseStatus !== undefined ||
       v.chaseStatus !== undefined ||
+      v.inviteChannel !== undefined ||
+      v.emailBounced !== undefined ||
+      v.recordBouncedAttempt !== undefined ||
       v.invitedAt !== undefined ||
       v.lastChasedAt !== undefined ||
       v.carryForwardReason !== undefined ||
@@ -836,7 +870,7 @@ const updateInviteeItemSchema = z
       v.notes !== undefined,
     {
       message:
-        "Provide at least one field to update (responseStatus, chaseStatus, invitedAt, lastChasedAt, carryForwardReason, carryForwardLocales, or notes).",
+        "Provide at least one field to update (responseStatus, chaseStatus, inviteChannel, emailBounced, recordBouncedAttempt, invitedAt, lastChasedAt, carryForwardReason, carryForwardLocales, or notes).",
     },
   );
 
@@ -846,6 +880,9 @@ const updateInviteeArgsSchema = z
     invitationId: z.string().uuid(),
     responseStatus: responseStatusEnum.optional(),
     chaseStatus: chaseStatusEnum.optional(),
+    inviteChannel: inviteChannelEnum.nullable().optional(),
+    emailBounced: z.boolean().optional(),
+    recordBouncedAttempt: z.boolean().optional(),
     invitedAt: z.string().nullable().optional(),
     lastChasedAt: z.string().nullable().optional(),
     carryForwardReason: z.string().max(500).nullable().optional(),
@@ -861,6 +898,9 @@ const updateInviteeArgsSchema = z
     (v) =>
       v.responseStatus !== undefined ||
       v.chaseStatus !== undefined ||
+      v.inviteChannel !== undefined ||
+      v.emailBounced !== undefined ||
+      v.recordBouncedAttempt !== undefined ||
       v.invitedAt !== undefined ||
       v.lastChasedAt !== undefined ||
       v.carryForwardReason !== undefined ||
@@ -868,7 +908,7 @@ const updateInviteeArgsSchema = z
       v.notes !== undefined,
     {
       message:
-        "Provide at least one field to update (responseStatus, chaseStatus, invitedAt, lastChasedAt, carryForwardReason, carryForwardLocales, or notes).",
+        "Provide at least one field to update (responseStatus, chaseStatus, inviteChannel, emailBounced, recordBouncedAttempt, invitedAt, lastChasedAt, carryForwardReason, carryForwardLocales, or notes).",
     },
   );
 
@@ -1209,6 +1249,11 @@ export function createDefaultMcpHandlers(agent: AgentIdentityRecord): McpToolHan
         const invitedAtRaw = (inv as { invitedAt?: Date | string | null }).invitedAt ?? null;
         const lastChasedAtRaw =
           (inv as { lastChasedAt?: Date | string | null }).lastChasedAt ?? null;
+        const inviteChannelRaw =
+          (inv as { inviteChannel?: string | null }).inviteChannel ?? null;
+        const emailBouncedVal = Boolean(
+          (inv as { emailBounced?: boolean }).emailBounced,
+        );
         const chaseSchedule = evaluateBreakfastChaseSchedule(
           {
             responseStatus: inv.responseStatus,
@@ -1219,6 +1264,8 @@ export function createDefaultMcpHandlers(agent: AgentIdentityRecord): McpToolHan
             eventDate: ws.event.eventDate,
             eventStatus: ws.event.status,
             contactSuppressed: inv.person?.contactSuppressed ?? false,
+            inviteChannel: inviteChannelRaw,
+            emailBounced: emailBouncedVal,
           },
           now,
         );
@@ -1235,6 +1282,8 @@ export function createDefaultMcpHandlers(agent: AgentIdentityRecord): McpToolHan
           attendanceOutcome: inv.attendanceOutcome,
           waitlistStatus: inv.waitlistStatus,
           chaseStatus: inv.chaseStatus,
+          inviteChannel: inviteChannelRaw,
+          emailBounced: emailBouncedVal,
           chaseCount: deriveChaseCount(inv.chaseStatus),
           invitedAt:
             invitedAtRaw instanceof Date
@@ -1341,6 +1390,9 @@ export function createDefaultMcpHandlers(agent: AgentIdentityRecord): McpToolHan
         actorType: "agent",
         responseStatus: input.responseStatus,
         chaseStatus: input.chaseStatus,
+        inviteChannel: input.inviteChannel,
+        emailBounced: input.emailBounced,
+        recordBouncedAttempt: input.recordBouncedAttempt,
         invitedAt: input.invitedAt,
         lastChasedAt: input.lastChasedAt,
         carryForwardReason: input.carryForwardReason,
@@ -1386,6 +1438,9 @@ export function createDefaultMcpHandlers(agent: AgentIdentityRecord): McpToolHan
             actorType: "agent",
             responseStatus: item.responseStatus,
             chaseStatus: item.chaseStatus,
+            inviteChannel: item.inviteChannel,
+            emailBounced: item.emailBounced,
+            recordBouncedAttempt: item.recordBouncedAttempt,
             invitedAt: item.invitedAt,
             lastChasedAt: item.lastChasedAt,
             carryForwardReason: item.carryForwardReason,
@@ -2092,12 +2147,34 @@ export function createDefaultMcpHandlers(agent: AgentIdentityRecord): McpToolHan
           .select({
             id: schema.warmListItems.id,
             fullName: schema.warmListItems.fullName,
+            companyOrRole: schema.warmListItems.companyOrRole,
+            folkPersonLinkId: schema.warmListItems.folkPersonLinkId,
           })
           .from(schema.warmListItems);
-        const wanted = normalizeWarmName(input.fullName);
-        targetId = existingRows.find(
-          (r) => normalizeWarmName(r.fullName) === wanted,
-        )?.id;
+        if (input.folkPersonLinkId) {
+          targetId = existingRows.find(
+            (r) => r.folkPersonLinkId === input.folkPersonLinkId,
+          )?.id;
+        }
+        if (!targetId) {
+          const wanted = normalizeWarmName(input.fullName);
+          const nameMatches = existingRows.filter(
+            (r) => normalizeWarmName(r.fullName) === wanted,
+          );
+          if (nameMatches.length === 1) {
+            targetId = nameMatches[0].id;
+          } else if (nameMatches.length > 1 && input.companyOrRole) {
+            const wantedComp = normalizeWarmName(input.companyOrRole);
+            const compMatches = nameMatches.filter(
+              (r) =>
+                r.companyOrRole &&
+                normalizeWarmName(r.companyOrRole) === wantedComp,
+            );
+            if (compMatches.length === 1) {
+              targetId = compMatches[0].id;
+            }
+          }
+        }
       }
 
       if (targetId) {

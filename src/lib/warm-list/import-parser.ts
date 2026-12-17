@@ -14,6 +14,9 @@ export interface ParsedWarmCsvRow {
   rowNumber: number;
   fullName: string;
   companyOrRole: string | null;
+  email: string | null;
+  linkedinUrl: string | null;
+  folkPersonId: string | null;
   ownerUserId: string | null;
   ownerLabel: string;
   sharedWithBothFounders: boolean;
@@ -261,6 +264,21 @@ export function parseWarmListCsv(
     header.some((h) => h.includes("temperature"));
 
   const startIdx = looksLikeHeader ? 1 : 0;
+  const emailColIdx = looksLikeHeader
+    ? header.findIndex((h) => h === "email" || h === "email address")
+    : -1;
+  const linkedinColIdx = looksLikeHeader
+    ? header.findIndex((h) => h.includes("linkedin"))
+    : -1;
+  const folkIdColIdx = looksLikeHeader
+    ? header.findIndex(
+        (h) =>
+          h === "folk id" ||
+          h === "folk_person_id" ||
+          h === "folkpersonid" ||
+          h === "folk person id",
+      )
+    : -1;
   const rows: ParsedWarmCsvRow[] = [];
 
   for (let i = startIdx; i < matrix.length; i += 1) {
@@ -342,10 +360,20 @@ export function parseWarmListCsv(
       }
     }
 
+    const email =
+      emailColIdx >= 0 ? (cols[emailColIdx] ?? "").trim() || null : null;
+    const linkedinUrl =
+      linkedinColIdx >= 0 ? (cols[linkedinColIdx] ?? "").trim() || null : null;
+    const folkPersonId =
+      folkIdColIdx >= 0 ? (cols[folkIdColIdx] ?? "").trim() || null : null;
+
     rows.push({
       rowNumber: i + 1,
       fullName,
       companyOrRole,
+      email,
+      linkedinUrl,
+      folkPersonId,
       ownerUserId: ownerInfo.ownerUserId,
       ownerLabel: ownerInfo.ownerLabel,
       sharedWithBothFounders: ownerInfo.sharedWithBothFounders,

@@ -897,4 +897,62 @@ describe("Breakfast mutations, MCP sent reporting, and bulk draft parity (Items 
       (chasedRes.invitation as { lastChasedAt?: Date | null }).lastChasedAt,
     ).toBeInstanceOf(Date);
   });
+
+  it("logs bounced email attempts without setting no_response/invitedAt, then allows LinkedIn resend with recalculated chase date", async () => {
+    mockState.invitations = [
+      {
+        id: "inv-bounce",
+        eventId: EVENT_ID,
+        folkPersonLinkId: PERSON_A,
+        responseStatus: "no_response",
+        attendanceOutcome: "pending",
+        waitlistStatus: "none",
+        chaseStatus: "invited",
+        inviteChannel: "email",
+        emailBounced: false,
+        invitedAt: new Date("2026-12-11T09:00:00.000Z"),
+        lastChasedAt: null,
+        dietaryNotes: null,
+        specialRequests: null,
+        earlyDepartureNote: null,
+        carryForwardReason: null,
+        carryForwardLocales: null,
+        updatedAt: new Date("2026-12-11T09:00:00.000Z"),
+      },
+    ];
+
+    const db = createFakeDb();
+
+    // 1. Log email bounce -> marks emailBounced=true, reverts no_response->provisional and clears invitedAt
+    const bounceRes = await applyBreakfastInvitationUpdate(db, {
+      eventId: EVENT_ID,
+      invitationId: "inv-bounce",
+      actorUserId: FOUNDER_ID,
+      actorType: "human",
+      recordBouncedAttempt: true,
+    });
+    expect(bounceRes.invitation.emailBounced).toBe(true);
+    expect(bounceRes.invitation.responseStatus).toBe("provisional");
+    expect(bounceRes.invitation.chaseStatus).toBe("none");
+    expect(bounceRes.invitation.invitedAt).toBeNull();
+    expect(bounceRes.historyEntry?.note).toContain("bounced");
+
+    // 2. Resend via LinkedIn on 16 Dec -> keeps emailBounced warning while activating invite schedule
+    const linkedinRes = await applyBreakfastInvitationUpdate(db, {
+      eventId: EVENT_ID,
+      invitationId: "inv-bounce",
+      actorUserId: FOUNDER_ID,
+      actorType: "human",
+      responseStatus: "no_response",
+      chaseStatus: "invited",
+      inviteChannel: "linkedin",
+      invitedAt: "2026-12-16T09:00:00.000Z",
+    });
+    expect(linkedinRes.invitation.emailBounced).toBe(true);
+    expect(linkedinRes.invitation.inviteChannel).toBe("linkedin");
+    expect(linkedinRes.invitation.responseStatus).toBe("no_response");
+    expect(
+      (linkedinRes.invitation.invitedAt as Date).toISOString(),
+    ).toBe("2026-12-16T09:00:00.000Z");
+  });
 });

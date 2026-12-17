@@ -6,9 +6,13 @@ import {
   type SerializedProposal,
   type SerializedSyncRun,
 } from "@/components/reviews/reviews-client";
-import { getDb, isDatabaseConfigured, schema } from "@/db";
+import { getDb, schema } from "@/db";
 import { getFounderAccessState } from "@/lib/auth";
 import { getIntegrationStatus } from "@/lib/env";
+import {
+  summarizeSyncHealth,
+  type SyncHealthSummary,
+} from "@/lib/folk/sync-status";
 import { ensureAllowlistedFounders, type FounderOption } from "@/lib/founders";
 import {
   buildProposalContextMap,
@@ -33,12 +37,13 @@ export default async function ReviewsPage({
   let contextById: Record<string, ProposalContext> = {};
   let founders: FounderOption[] = [];
   let lastReconcileRun: SerializedSyncRun | null = null;
+  let syncHealth: SyncHealthSummary | null = null;
   let dbReady = false;
 
-  if (isDatabaseConfigured()) {
+  if (envStatus.databaseConfigured) {
     try {
       const db = getDb();
-      const [loadedFounders, activeRows, historyRows, [reconcileRow]] =
+      const [loadedFounders, activeRows, historyRows, reconcileRows] =
         await Promise.all([
           ensureAllowlistedFounders(db),
           db
@@ -69,7 +74,7 @@ export default async function ReviewsPage({
             .from(schema.syncRuns)
             .where(and(eq(schema.syncRuns.source, "folk_reconcile")))
             .orderBy(desc(schema.syncRuns.startedAt))
-            .limit(1),
+            .limit(25),
         ]);
       founders = loadedFounders;
       const proposalRows = [...activeRows, ...historyRows].sort(
@@ -86,19 +91,24 @@ export default async function ReviewsPage({
         createdAt: p.createdAt.toISOString(),
         updatedAt: p.updatedAt.toISOString(),
       }));
-      if (reconcileRow) {
-        lastReconcileRun = {
-          ...reconcileRow,
-          startedAt: reconcileRow.startedAt.toISOString(),
-          finishedAt: reconcileRow.finishedAt
-            ? reconcileRow.finishedAt.toISOString()
-            : null,
-        };
-      }
+      const serializedRuns: SerializedSyncRun[] = reconcileRows.map((row) => ({
+        id: row.id,
+        status: row.status,
+        triggerMode: row.triggerMode,
+        recordsRead: row.recordsRead,
+        accountsRemaining: row.accountsRemaining,
+        startedAt: row.startedAt.toISOString(),
+        finishedAt: row.finishedAt ? row.finishedAt.toISOString() : null,
+        visibilityGapNote: row.visibilityGapNote,
+        errorSummary: row.errorSummary,
+      }));
+      lastReconcileRun = serializedRuns[0] ?? null;
+      syncHealth = summarizeSyncHealth(serializedRuns);
     } catch {
       proposals = [];
       contextById = {};
       lastReconcileRun = null;
+      syncHealth = null;
     }
   }
 
@@ -117,6 +127,7 @@ export default async function ReviewsPage({
         initialProposals={proposals}
         initialContextById={contextById}
         initialLastReconcileRun={lastReconcileRun}
+        initialSyncHealth={syncHealth}
         founders={founders}
         currentFounderUserId={founder?.userId ?? null}
         initialOwnerFilter={initialOwnerFilter}
