@@ -810,4 +810,187 @@ describe("Phase 2A — Full Folk directory pagination, caching & reconciliation 
     });
     expect(folkClient.writeCalls).toEqual([]);
   });
+
+  it("never claims directory-wide uniqueness or high_confidence when searchIncomplete is true across email, LinkedIn, and name+company tiers", () => {
+    const partialDir: FullFolkDirectoryPerson[] = [
+      {
+        folkPersonId: "per_p1",
+        folkPersonLinkId: null,
+        fullName: "Carleen Hughes",
+        email: "carleen@foodsconnected.com",
+        allEmails: ["carleen@foodsconnected.com"],
+        linkedinUrl: "https://www.linkedin.com/in/carleen-hughes",
+        jobTitle: "CMO",
+        companyName: "Foods Connected",
+        folkCompanyId: "cmp_fc",
+        allCompanyNames: ["Foods Connected"],
+        description: null,
+        trackerMemberships: { goldAccounts: [], breakfasts: [], otherWarmItems: [] },
+      },
+    ];
+
+    const tier2Incomplete = classifyWarmReconciliationRow({
+      warmItem: {
+        id: "w_email",
+        fullName: "Carleen Hughes",
+        companyOrRole: "Foods Connected",
+        folkPersonLinkId: null,
+        email: "carleen@foodsconnected.com",
+      },
+      directoryPeople: partialDir,
+      folkCountByName: new Map([["carleen hughes", 1]]),
+      duplicateCompanyNames: new Set(),
+      searchIncomplete: true,
+    });
+    expect(tier2Incomplete.classification).toBe("possible");
+    expect(tier2Incomplete.tier).toBe(2);
+    expect(tier2Incomplete.reason).toContain("partial Folk scan");
+    expect(tier2Incomplete.candidates).toHaveLength(1);
+
+    const tier3Incomplete = classifyWarmReconciliationRow({
+      warmItem: {
+        id: "w_li",
+        fullName: "Different Name",
+        companyOrRole: null,
+        folkPersonLinkId: null,
+        linkedinUrl: "linkedin.com/in/carleen-hughes",
+      },
+      directoryPeople: partialDir,
+      folkCountByName: new Map([["carleen hughes", 1]]),
+      duplicateCompanyNames: new Set(),
+      searchIncomplete: true,
+    });
+    expect(tier3Incomplete.classification).toBe("possible");
+    expect(tier3Incomplete.tier).toBe(3);
+    expect(tier3Incomplete.reason).toContain("partial Folk scan");
+    expect(tier3Incomplete.candidates).toHaveLength(1);
+
+    const tier4Incomplete = classifyWarmReconciliationRow({
+      warmItem: {
+        id: "w_name_co",
+        fullName: "Carleen Hughes",
+        companyOrRole: "Foods Connected",
+        folkPersonLinkId: null,
+      },
+      directoryPeople: partialDir,
+      folkCountByName: new Map([["carleen hughes", 1]]),
+      duplicateCompanyNames: new Set(),
+      searchIncomplete: true,
+    });
+    expect(tier4Incomplete.classification).toBe("possible");
+    expect(tier4Incomplete.tier).toBe(4);
+    expect(tier4Incomplete.reason).toContain("partial Folk scan");
+    expect(tier4Incomplete.candidates[0]?.folkPersonId).toBe("per_p1");
+
+    const tier4Complete = classifyWarmReconciliationRow({
+      warmItem: {
+        id: "w_name_co",
+        fullName: "Carleen Hughes",
+        companyOrRole: "Foods Connected",
+        folkPersonLinkId: null,
+      },
+      directoryPeople: partialDir,
+      folkCountByName: new Map([["carleen hughes", 1]]),
+      duplicateCompanyNames: new Set(),
+      searchIncomplete: false,
+    });
+    expect(tier4Complete.classification).toBe("high_confidence");
+    expect(tier4Complete.tier).toBe(4);
+  });
+
+  it("treats repeated pagination cursors as an incomplete scan, skips caching, and blocks batch confirmation while retaining individual confirmation", async () => {
+    const p1 = makeFolkPerson({
+      id: "per_repeat_1",
+      fullName: "Carleen Hughes",
+      companies: [{ id: "cmp_fc", name: "Foods Connected" }],
+    });
+    const p2 = makeFolkPerson({
+      id: "per_repeat_2",
+      fullName: "Sam Smith",
+      companies: [{ id: "cmp_ss", name: "Smith Retail" }],
+    });
+    // Page 2 returns the exact same nextCursor ("cur_1") again — cursor loop must fail closed as incomplete
+    const loopClient = makeMockFolkClient([
+      { items: [p1], nextCursor: "cur_1" },
+      { items: [p2], nextCursor: "cur_1" },
+    ]);
+
+    const scanRes = await listFullFolkDirectoryForReconciliation(loopClient);
+    expect(scanRes.snapshot.truncated).toBe(true);
+    expect(scanRes.snapshot.error).toContain("repeated cursor");
+
+    const { db, state } = createFakeReconcileDb({
+      folkCompaniesLink: [],
+      folkPeopleLink: [],
+      warmListItems: [
+        {
+          id: "w_r1",
+          fullName: "Carleen Hughes",
+          companyOrRole: "Foods Connected",
+          ownerUserId: "u_tim",
+          sharedWithBothFounders: false,
+          relationshipType: "lead",
+          temperature: "warm",
+          status: "active",
+          folkPersonLinkId: null,
+          reconciliationKeepUnlinked: false,
+          reconciliationDismissedFolkIds: [],
+        },
+        {
+          id: "w_r2",
+          fullName: "Sam Smith",
+          companyOrRole: "Smith Retail",
+          ownerUserId: "u_tim",
+          sharedWithBothFounders: false,
+          relationshipType: "lead",
+          temperature: "warm",
+          status: "active",
+          folkPersonLinkId: null,
+          reconciliationKeepUnlinked: false,
+          reconciliationDismissedFolkIds: [],
+        },
+      ],
+    });
+
+    const report = await runFullWarmFolkReconciliation(db, loopClient);
+    expect(report.searchComplete).toBe(false);
+    expect(report.cacheHit).toBe(false);
+    expect(report.summary.highConfidenceCount).toBe(0);
+    expect(report.summary.possibleCount).toBe(2);
+    expect(report.items.every((i) => i.classification === "possible")).toBe(true);
+
+    // Batch confirmation must be rejected when searchComplete is false
+    await expect(
+      confirmWarmFolkMatches(db, loopClient, {
+        matches: [
+          { warmItemId: "w_r1", folkPersonId: "per_repeat_1" },
+          { warmItemId: "w_r2", folkPersonId: "per_repeat_2" },
+        ],
+        actorUserId: "u_tim",
+        isBatch: true,
+        searchComplete: false,
+      }),
+    ).rejects.toThrow(/Batch confirmation is disabled/i);
+
+    await expect(
+      confirmWarmFolkMatches(db, loopClient, {
+        matches: [{ warmItemId: "w_r1", folkPersonId: "per_repeat_1" }],
+        actorUserId: "u_tim",
+        isBatch: true,
+        searchComplete: false,
+      }),
+    ).rejects.toThrow(/Batch confirmation is disabled/i);
+
+    // Individual manual confirmation remains available during incomplete scans (zero Folk writes)
+    const singleConfirm = await confirmWarmFolkMatches(db, loopClient, {
+      matches: [{ warmItemId: "w_r1", folkPersonId: "per_repeat_1" }],
+      actorUserId: "u_tim",
+      isBatch: false,
+      searchComplete: false,
+    });
+    expect(singleConfirm.confirmedCount).toBe(1);
+    expect(state.warmListItems.find((w) => w.id === "w_r1")?.folkPersonLinkId).toBeTruthy();
+    expect(state.warmListItems.find((w) => w.id === "w_r2")?.folkPersonLinkId).toBeNull();
+    expect(loopClient.writeCalls).toEqual([]);
+  });
 });

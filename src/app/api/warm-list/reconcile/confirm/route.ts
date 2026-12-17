@@ -18,6 +18,8 @@ const confirmSchema = z.object({
     )
     .min(1)
     .max(100),
+  isBatch: z.boolean().optional(),
+  searchComplete: z.boolean().optional(),
 });
 
 export async function POST(request: Request) {
@@ -31,11 +33,23 @@ export async function POST(request: Request) {
     }
 
     const body = confirmSchema.parse(await request.json());
+    if ((body.isBatch || body.matches.length > 1) && body.searchComplete !== true) {
+      return Response.json(
+        {
+          error:
+            "Batch confirmation requires a complete Folk directory scan. Refresh the scan or confirm contacts individually.",
+        },
+        { status: 409 },
+      );
+    }
+
     const db = getDb();
     const folkClient = createFolkClientFromEnv();
     const result = await confirmWarmFolkMatches(db, folkClient, {
       matches: body.matches,
       actorUserId: founder.userId,
+      isBatch: body.isBatch,
+      searchComplete: body.searchComplete,
     });
 
     return Response.json(result);

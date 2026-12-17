@@ -195,6 +195,8 @@ export function WarmReconciliationWorkspace({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           matches: [{ warmItemId, folkPersonId, allowRelink }],
+          isBatch: false,
+          searchComplete: Boolean(report?.searchComplete),
         }),
       });
       const data = await res.json().catch(() => ({}));
@@ -377,19 +379,22 @@ export function WarmReconciliationWorkspace({
     return true;
   });
 
-  const visibleHighConfidence = filteredItems.filter(
-    (item) =>
-      item.classification === "high_confidence" &&
-      !item.reconciliationKeepUnlinked &&
-      !item.folkPersonLinkId &&
-      Boolean(getSelectedCandidate(item)),
-  );
+  const batchAllowed = Boolean(report?.searchComplete);
+  const visibleHighConfidence = batchAllowed
+    ? filteredItems.filter(
+        (item) =>
+          item.classification === "high_confidence" &&
+          !item.reconciliationKeepUnlinked &&
+          !item.folkPersonLinkId &&
+          Boolean(getSelectedCandidate(item)),
+      )
+    : [];
   const selectedBatchRows = visibleHighConfidence.filter(
     (item) => batchSelectedIds[item.warmItemId],
   );
 
   async function executeBatchConfirm() {
-    if (selectedBatchRows.length === 0) return;
+    if (!report?.searchComplete || selectedBatchRows.length === 0) return;
     setBatchSubmitting(true);
     setBanner(null);
     try {
@@ -405,7 +410,11 @@ export function WarmReconciliationWorkspace({
       const res = await fetch("/api/warm-list/reconcile/confirm", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ matches }),
+        body: JSON.stringify({
+          matches,
+          isBatch: true,
+          searchComplete: report.searchComplete,
+        }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
@@ -698,6 +707,14 @@ export function WarmReconciliationWorkspace({
                 />
               </div>
 
+              {report && !report.searchComplete && (
+                <div className="rounded-lg border border-warning/40 bg-warning/10 px-3 py-1.5 text-[11px] text-warning">
+                  Batch confirmation is disabled because the Folk scan is
+                  incomplete. Refresh for a complete scan or review and confirm
+                  contacts individually.
+                </div>
+              )}
+
               {visibleHighConfidence.length > 0 && (
                 <div className="flex flex-wrap items-center gap-2">
                   <button
@@ -751,6 +768,7 @@ export function WarmReconciliationWorkspace({
                 const selectedCandidate = getSelectedCandidate(item);
                 const isBusy = busyId === item.warmItemId;
                 const isHighConfidence =
+                  batchAllowed &&
                   item.classification === "high_confidence" &&
                   !item.reconciliationKeepUnlinked &&
                   !item.folkPersonLinkId;

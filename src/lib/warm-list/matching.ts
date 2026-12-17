@@ -906,6 +906,22 @@ export function classifyWarmReconciliationRow(params: {
         p.allEmails.some((e) => e.trim().toLowerCase() === normEmail),
     );
     if (emailHits.length === 1) {
+      if (params.searchIncomplete) {
+        return {
+          classification: "possible",
+          tier: 2,
+          reason: `Email match (${normEmail}) found in partial Folk scan — full directory scan required to confirm uniqueness`,
+          linkedPerson: null,
+          candidates: [
+            makeCandidateMeta(
+              emailHits[0],
+              2,
+              `Email match (${normEmail}) in partial scan`,
+            ),
+          ],
+          dismissedCount: 0,
+        };
+      }
       return {
         classification: "high_confidence",
         tier: 2,
@@ -940,6 +956,19 @@ export function classifyWarmReconciliationRow(params: {
         normalizeLinkedinSlug(p.linkedinUrl) === targetSlug,
     );
     if (liHits.length === 1) {
+      if (params.searchIncomplete) {
+        return {
+          classification: "possible",
+          tier: 3,
+          reason:
+            "LinkedIn profile match found in partial Folk scan — full directory scan required to confirm uniqueness",
+          linkedPerson: null,
+          candidates: [
+            makeCandidateMeta(liHits[0], 3, "LinkedIn URL match in partial scan"),
+          ],
+          dismissedCount: 0,
+        };
+      }
       return {
         classification: "high_confidence",
         tier: 3,
@@ -989,6 +1018,22 @@ export function classifyWarmReconciliationRow(params: {
     if (companyMatched.length === 1 && activeNameMatches.length === 1) {
       const p = companyMatched[0];
       const matchedLabel = p.companyName ?? p.email ?? warmItem.companyOrRole;
+      if (params.searchIncomplete) {
+        return {
+          classification: "possible",
+          tier: 4,
+          reason: `Name + company match (${matchedLabel}) found in partial Folk scan — full directory scan required to confirm uniqueness`,
+          linkedPerson: null,
+          candidates: [
+            makeCandidateMeta(
+              p,
+              4,
+              `Name + company/domain match (${matchedLabel}) in partial scan — confirm manually`,
+            ),
+          ],
+          dismissedCount,
+        };
+      }
       return {
         classification: "high_confidence",
         tier: 4,

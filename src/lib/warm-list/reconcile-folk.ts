@@ -118,7 +118,13 @@ export async function listFullFolkDirectoryForReconciliation(
       pagesFetched += 1;
 
       const nextCursor = page.pagination?.nextCursor ?? undefined;
-      if (!nextCursor || seenCursors.has(nextCursor)) {
+      if (!nextCursor) {
+        break;
+      }
+      if (seenCursors.has(nextCursor)) {
+        truncated = true;
+        error =
+          "Folk pagination returned a repeated cursor before reaching the end of the directory";
         break;
       }
       if (pagesFetched >= maxPages) {
@@ -748,8 +754,16 @@ export async function confirmWarmFolkMatches(
       allowRelink?: boolean;
     }>;
     actorUserId: string | null;
+    isBatch?: boolean;
+    searchComplete?: boolean;
   },
 ) {
+  if ((params.isBatch || params.matches.length > 1) && params.searchComplete === false) {
+    throw new Error(
+      "Batch confirmation is disabled when the Folk directory scan is incomplete. Refresh for a complete scan or confirm contacts individually.",
+    );
+  }
+
   const warmIds = Array.from(new Set(params.matches.map((m) => m.warmItemId)));
   const existingWarmRows =
     warmIds.length > 0
