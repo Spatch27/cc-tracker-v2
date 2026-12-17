@@ -429,6 +429,9 @@ export async function syncGoldAccountInteractions(
 
   for (const person of people) {
     let personHadError = false;
+    let calendarNote = formatUpcomingCalendarCoverageNote({
+      available: false, recordsRead: 0, truncated: false,
+    });
     const seenInteractionIds = new Set<string>();
     const syncNow = new Date();
 
@@ -621,18 +624,19 @@ export async function syncGoldAccountInteractions(
           limit: UPCOMING_CALENDAR_PAGE_LIMIT,
         });
         if (upRes && Array.isArray(upRes.items)) {
-          upcomingChecksSucceeded += 1;
-          if (
+          const truncated =
             Boolean(upRes.pagination?.nextCursor || upRes.pagination?.nextLink) ||
-            upRes.items.length >= UPCOMING_CALENDAR_PAGE_LIMIT
-          ) {
-            upcomingTruncated = true;
-          }
+            upRes.items.length >= UPCOMING_CALENDAR_PAGE_LIMIT;
           for (const item of upRes.items) {
             if (seenInteractionIds.has(item.id)) continue;
             seenInteractionIds.add(item.id);
             await persistGoldInteractionItem(item, true);
           }
+          upcomingChecksSucceeded += 1;
+          upcomingTruncated ||= truncated;
+          calendarNote = formatUpcomingCalendarCoverageNote({
+            available: true, recordsRead: upRes.items.length, truncated,
+          });
         }
       } catch {
         // Non-fatal: upcoming calendar query may not return items for all Folk accounts.
@@ -645,6 +649,7 @@ export async function syncGoldAccountInteractions(
           .update(schema.folkPeopleLink)
           .set({
             lastInteractionsSyncAt: new Date(),
+            lastInteractionsSyncNote: calendarNote,
             updatedAt: new Date(),
           })
           .where(eq(schema.folkPeopleLink.id, person.id));

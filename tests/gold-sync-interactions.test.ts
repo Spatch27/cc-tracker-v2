@@ -1025,6 +1025,7 @@ describe("Single Gold account Refresh from Folk", () => {
   });
 
   it("reports upcoming calendar unavailability and 20-item truncation consistently on Gold account sync", async () => {
+    const personNotes: string[] = [];
     const baseDb = {
       select: () => ({
         from: (table: unknown) => ({
@@ -1048,8 +1049,12 @@ describe("Single Gold account Refresh from Folk", () => {
           onConflictDoNothing: () => ({ returning: async () => [] }),
         }),
       }),
-      update: () => ({
-        set: () => ({ where: async () => [] }),
+      update: (table: unknown) => ({
+        set: (patch: { lastInteractionsSyncNote: string }) => ({
+          where: async () => {
+            if (table === schema.folkPeopleLink) personNotes.push(patch.lastInteractionsSyncNote);
+          },
+        }),
       }),
     } as unknown as AppDatabase;
 
@@ -1073,6 +1078,7 @@ describe("Single Gold account Refresh from Folk", () => {
       },
     );
     expect(unavailRes.ok).toBe(true);
+    expect(personNotes[0]).toContain("upcoming calendar coverage unavailable");
     expect(unavailRes.upcomingSyncAvailable).toBe(false);
     expect(unavailRes.syncNote).toContain("upcoming calendar coverage unavailable");
 
@@ -1101,6 +1107,7 @@ describe("Single Gold account Refresh from Folk", () => {
     );
     expect(truncRes.ok).toBe(true);
     expect(truncRes.upcomingSyncAvailable).toBe(true);
+    expect(personNotes[1]).toContain("truncated at 20-item limit");
     expect(truncRes.upcomingTruncated).toBe(true);
     expect(truncRes.syncNote).toContain("truncated at 20-item limit");
   });

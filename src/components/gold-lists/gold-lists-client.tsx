@@ -140,9 +140,9 @@ export function GoldListsClient({
   const router = useRouter();
   const [fallbackNowIso] = useState(() => new Date().toISOString());
   const referenceNow = new Date(nowIso ?? fallbackNowIso);
-  const [accounts, setAccounts] = useState<GoldListItem[]>(initialAccounts);
-  const [ownerCounts, setOwnerCounts] =
-    useState<Record<string, number>>(initialOwnerCounts);
+  // router.refresh() returns new server props after sync and account creation.
+  const accounts = initialAccounts;
+  const ownerCounts = initialOwnerCounts;
   const [ownerFilter, setOwnerFilter] = useState<string>(initialOwnerFilter);
 
   function selectOwnerFilter(nextOwner: string) {
@@ -277,6 +277,7 @@ export function GoldListsClient({
               finalStatus === "incomplete" || remaining > 0,
             accountsRemaining: remaining,
           }));
+          const remainingContacts = data.trackerContactsSync?.remainingCount ?? 0;
           setSyncNotice(
             `Synced ${totalSucceeded} of ${totalProcessed} active Gold account(s): ${totalInserted} new interaction(s)${
               totalUpdated > 0 ? `, ${totalUpdated} refreshed` : ""
@@ -288,7 +289,7 @@ export function GoldListsClient({
               totalFailed > 0 || totalErrors > 0
                 ? ` (${totalFailed} failed account(s), ${totalErrors} error(s))`
                 : ""
-            }.`,
+            }.${remainingContacts > 0 ? ` A separate sync still has ${remainingContacts} Breakfast or Warm contacts to check.` : ""}`,
           );
           router.refresh();
           break;
@@ -340,12 +341,6 @@ export function GoldListsClient({
         return;
       }
 
-      const listRes = await fetch("/api/gold-lists");
-      if (listRes.ok) {
-        const listData = await listRes.json();
-        setAccounts(listData.accounts);
-        setOwnerCounts(listData.ownerCounts);
-      }
       setShowAdd(false);
       setSelectedCompany(null);
       setTeamSize("");
@@ -494,7 +489,7 @@ export function GoldListsClient({
           <button
             type="button"
             disabled={!dbReady || bulkSyncing}
-            title="Pull recent emails, calls, and meetings from Folk across all active Gold accounts (auto-runs daily at 07:15 UK)"
+            title="Pull recent emails, calls, and meetings from Folk across all active Gold accounts (auto-runs daily at 07:30 and 08:00 UK)"
             onClick={handleSyncAllFolk}
             className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface-elevated px-3.5 py-2 text-xs font-medium text-foreground hover:border-accent disabled:opacity-40"
           >
@@ -640,8 +635,9 @@ export function GoldListsClient({
             <strong className="text-foreground">
               {accounts.filter((a) => a.status === "active").length}
             </strong>{" "}
-            active accounts have logged outreach
+            active accounts have verified outreach
           </span>
+          <span>Check individual histories before outreach. Only activity linked to this company counts here.</span>
           <span className="text-border">·</span>
           <span>
             Auto sync (07:30 / 08:00 UK):{" "}
@@ -792,7 +788,7 @@ export function GoldListsClient({
                 ["no_contacts", "Needs Contacts"],
                 ["has_gaps", "Has Coverage Gaps"],
                 ["has_signals", "Has Signals"],
-                ["no_outreach", "No Outreach Yet"],
+                ["no_outreach", "No Verified Outreach"],
                 ["open_actions", "Has Open Actions"],
               ] as const
             ).map(([key, label]) => (
@@ -975,7 +971,7 @@ export function GoldListsClient({
                           ? new Date(acc.lastActivityAt).toLocaleDateString(
                               "en-GB",
                             )
-                          : "None yet"}
+                          : "None verified"}
                       </span>
                       {acc.openActionsCount > 0 && (
                         <span className="text-[10px] text-accent font-medium">
@@ -1073,7 +1069,7 @@ export function GoldListsClient({
                   <span>
                     {acc.lastActivityAt
                       ? `Last activity ${new Date(acc.lastActivityAt).toLocaleDateString("en-GB")}`
-                      : "No logged outreach yet"}
+                      : "No verified outreach"}
                   </span>
                 </div>
               </Link>
