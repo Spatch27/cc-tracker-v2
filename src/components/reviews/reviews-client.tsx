@@ -1436,6 +1436,12 @@ export function ReviewsClient({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <Link
+            href="/warm-list/reconcile"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface-elevated px-3.5 py-2 text-xs font-medium text-foreground hover:border-accent"
+          >
+            Warm List Reconciliation →
+          </Link>
           <button
             type="button"
             disabled={!dbReady}

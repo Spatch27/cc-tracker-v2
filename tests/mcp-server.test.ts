@@ -1306,6 +1306,7 @@ describe("Tracker MCP server (Phase 4)", () => {
     ).tools.map((t) => t.name);
     expect(readTools).toContain("get_weekly_briefing");
     expect(readTools).toContain("list_warm_list");
+    expect(readTools).toContain("get_warm_list_reconciliation");
     expect(readTools).not.toContain("upsert_warm_list_item");
     expect(readTools).not.toContain("update_warm_list_item");
 
@@ -1318,6 +1319,7 @@ describe("Tracker MCP server (Phase 4)", () => {
     ).tools.map((t) => t.name);
     expect(researchTools).toContain("get_weekly_briefing");
     expect(researchTools).toContain("list_warm_list");
+    expect(researchTools).toContain("get_warm_list_reconciliation");
     expect(researchTools).toContain("upsert_warm_list_item");
     expect(researchTools).toContain("update_warm_list_item");
 

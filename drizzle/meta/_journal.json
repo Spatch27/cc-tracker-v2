@@ -64,6 +64,13 @@
       "when": 1797507097898,
       "tag": "0008_neat_shotgun",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1797518813768,
+      "tag": "0009_abandoned_carlie_cooper",
+      "breakpoints": true
     }
   ]
 }

@@ -602,6 +602,13 @@ export const warmListItems = pgTable(
       withTimezone: true,
     }),
     lastContactedAt: timestamp("last_contacted_at", { withTimezone: true }),
+    reconciliationKeepUnlinked: boolean("reconciliation_keep_unlinked")
+      .notNull()
+      .default(false),
+    reconciliationDismissedFolkIds: jsonb("reconciliation_dismissed_folk_ids")
+      .$type<string[]>()
+      .notNull()
+      .default([]),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
   },

@@ -1,0 +1,2 @@
+ALTER TABLE "warm_list_items" ADD COLUMN IF NOT EXISTS "reconciliation_keep_unlinked" boolean DEFAULT false NOT NULL;--> statement-breakpoint
+ALTER TABLE "warm_list_items" ADD COLUMN IF NOT EXISTS "reconciliation_dismissed_folk_ids" jsonb DEFAULT '[]'::jsonb NOT NULL;

@@ -545,6 +545,13 @@ export function WarmListClient({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <Link
+            href="/warm-list/reconcile"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-accent/40 bg-accent/10 px-3.5 py-2 text-xs font-medium text-accent hover:bg-accent/20"
+          >
+            <Search className="h-3.5 w-3.5" />
+            Reconcile Folk Directory
+          </Link>
           <button
             type="button"
             disabled={!dbReady || auditLoading}

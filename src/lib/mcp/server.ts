@@ -57,6 +57,7 @@ import {
   updateWarmListItem,
 } from "@/lib/warm-list/mutations";
 import { listWarmListItems } from "@/lib/warm-list/queries";
+import { runFullWarmFolkReconciliation } from "@/lib/warm-list/reconcile-folk";
 import { normalizeWarmName } from "@/lib/warm-list/rules";
 import { getWeeklyBriefingData } from "@/lib/weekly-briefing";
 
@@ -792,6 +793,35 @@ export const MCP_TOOLS: readonly McpToolDefinition[] = [
       required: ["id"],
     },
   },
+  {
+    name: "get_warm_list_reconciliation",
+    description:
+      "Read-only reconciliation report comparing Warm List contacts against the full accessible Folk CRM directory (with tiered match classifications, Folk candidates, duplicate clusters, and scan completeness state). Never modifies Folk or tracker links.",
+    requiredScope: "read:context",
+    inputSchema: {
+      type: "object",
+      properties: {
+        classification: {
+          type: "string",
+          enum: [
+            "confirmed",
+            "high_confidence",
+            "possible",
+            "multiple_candidates",
+            "needs_investigation",
+            "no_match",
+            "search_incomplete",
+            "all",
+          ],
+        },
+        ownerUserId: { type: "string" },
+        ownerEmail: { type: "string" },
+        includeParked: { type: "boolean" },
+        forceRefresh: { type: "boolean" },
+        limit: { type: "integer", description: "Max items to return (1-200, default 100)." },
+      },
+    },
+  },
 ];
 
 export type McpToolName = (typeof MCP_TOOLS)[number]["name"];
@@ -1180,6 +1210,26 @@ const updateWarmListArgsSchema = z.object({
   agentBriefingNote: z.string().max(2000).nullable().optional(),
   markDone: z.boolean().optional(),
   touchpointSummary: z.string().max(500).nullable().optional(),
+});
+
+const getWarmReconciliationArgsSchema = z.object({
+  classification: z
+    .enum([
+      "confirmed",
+      "high_confidence",
+      "possible",
+      "multiple_candidates",
+      "needs_investigation",
+      "no_match",
+      "search_incomplete",
+      "all",
+    ])
+    .optional(),
+  ownerUserId: z.string().optional(),
+  ownerEmail: z.string().optional(),
+  includeParked: z.boolean().optional(),
+  forceRefresh: z.boolean().optional(),
+  limit: z.number().int().min(1).max(200).optional(),
 });
 
 export function createDefaultMcpHandlers(agent: AgentIdentityRecord): McpToolHandlers {
@@ -2133,6 +2183,63 @@ export function createDefaultMcpHandlers(agent: AgentIdentityRecord): McpToolHan
       return {
         totalCount: items.length,
         items: items.slice(0, limit),
+      };
+    },
+
+    async get_warm_list_reconciliation(args) {
+      if (!isDatabaseConfigured()) throw new Error("Database is not configured");
+      const input = getWarmReconciliationArgsSchema.parse(args);
+      const db = getDb();
+      const folkClient = createFolkClientFromEnv();
+      const report = await runFullWarmFolkReconciliation(db, folkClient, {
+        forceRefresh: input.forceRefresh ?? false,
+      });
+
+      let ownerUserId = input.ownerUserId?.trim() || undefined;
+      if (!ownerUserId && input.ownerEmail?.trim()) {
+        const founders = await ensureAllowlistedFounders(db);
+        const wanted = input.ownerEmail.trim().toLowerCase();
+        const match = founders.find(
+          (f) => f.email.toLowerCase() === wanted || f.id === input.ownerEmail?.trim(),
+        );
+        if (!match) {
+          return {
+            ...report,
+            items: [],
+            filteredCount: 0,
+          };
+        }
+        ownerUserId = match.id;
+      }
+
+      let filtered = report.items;
+      if (!input.includeParked) {
+        filtered = filtered.filter((i) => i.status !== "parked");
+      }
+      if (ownerUserId) {
+        filtered = filtered.filter(
+          (i) => i.ownerUserId === ownerUserId || i.sharedWithBothFounders,
+        );
+      }
+      if (input.classification && input.classification !== "all") {
+        filtered = filtered.filter(
+          (i) => i.classification === input.classification,
+        );
+      }
+
+      const limit = input.limit ?? 100;
+      return {
+        generatedAt: report.generatedAt,
+        searchComplete: report.searchComplete,
+        pagesFetched: report.pagesFetched,
+        totalFolkPeopleScanned: report.totalFolkPeopleScanned,
+        cacheHit: report.cacheHit,
+        error: report.error,
+        summary: report.summary,
+        duplicateFolkPeople: report.duplicateFolkPeople,
+        duplicateFolkCompanies: report.duplicateFolkCompanies,
+        filteredCount: filtered.length,
+        items: filtered.slice(0, limit),
       };
     },
 
