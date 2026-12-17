@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState, type FormEvent } from "react";
+import { InsightList, useWeeklyInsights } from "./weekly-insights";
 import Link from "next/link";
 import { ArrowRight, CheckCircle2, Plus, RefreshCw } from "lucide-react";
 import type { Plan } from "@/lib/weekly-plan";
@@ -57,7 +58,9 @@ function candidates(d: WeeklyBriefingPayload, ownerId: string): Candidate[] {
       ownerId: w.ownerUserId || ownerId,
       hint: w.suppressed
         ? "Do not contact"
-        : [w.companyOrRole, w.dueBucket.replaceAll("_", " ")].filter(Boolean).join(" · "),
+        : [w.companyOrRole, w.dueBucket.replaceAll("_", " ")]
+            .filter(Boolean)
+            .join(" · "),
     })),
     ...d.breakfasts.map((b) => ({
       source: "breakfast",
@@ -102,6 +105,7 @@ export function WeeklyPlan({
 }) {
   const [plan, setPlan] = useState<Plan>();
   const [reload, setReload] = useState(0);
+  const insights = useWeeklyInsights(data.generatedAt + ":" + reload);
   const [error, setError] = useState("");
   const [tab, setTab] = useState("Plan");
   const [selected, setSelected] = useState("");
@@ -155,6 +159,11 @@ export function WeeklyPlan({
   const name = (id: string) =>
     data.founders.find((f) => f.id === id)?.name || "Former owner";
   const current = plan.rows.filter((r) => r.week === plan.current);
+  const findings = insights.forOwner(data.ownerUserId, current);
+  const risks = findings.filter((x) => x.category === "Risks" && !x.dismissed);
+  const opportunities = findings.filter(
+    (x) => x.category === "Opportunities" && !x.dismissed,
+  );
   const team = current.filter(visible);
   const moved = team.filter((r) => r.status === "moved");
   const open = team.filter((r) => r.status === "open");
@@ -322,6 +331,9 @@ export function WeeklyPlan({
             {labels[draft.source]} ·{" "}
             {"id" in draft ? "Update commitment" : "New commitment"}
           </h3>
+          {"hint" in draft && draft.hint && (
+            <p className="text-sm text-muted sm:col-span-2">{draft.hint}</p>
+          )}
           <label>
             Client, contact or event
             <input
@@ -432,6 +444,8 @@ export function WeeklyPlan({
             {[
               "Plan",
               "Open",
+              "Risks",
+              "Opportunities",
               "Moved",
               "Last week",
               ...(tab === "Add" ? ["Add"] : []),
@@ -451,10 +465,66 @@ export function WeeklyPlan({
                 }}
               >
                 {t}
+                {insights.report &&
+                  (t === "Risks" || t === "Opportunities") && (
+                    <span
+                      className={
+                        "ml-1.5 rounded-md px-1.5 py-0.5 text-xs " +
+                        (t === "Risks" && risks.length
+                          ? "bg-warning/10 text-warning"
+                          : "bg-surface-elevated text-muted")
+                      }
+                    >
+                      {t === "Risks" ? risks.length : opportunities.length}
+                    </span>
+                  )}
               </button>
             ))}
           </div>
-          {tab === "Add" ? (
+          {insights.failed && (
+            <p role="alert" className="text-xs text-warning">
+              Commercial checks unavailable. Refresh the plan to retry.
+            </p>
+          )}
+          {!!insights.report?.incomplete && (
+            <p className="text-xs text-warning">
+              Some team history is stale or incomplete. Checks that depend on it
+              skipped {insights.report.incomplete} records.
+            </p>
+          )}
+          {tab === "Risks" || tab === "Opportunities" ? (
+            <InsightList
+              state={insights}
+              items={findings}
+              name={name}
+              labels={labels}
+              category={tab}
+              onPlan={(item) => {
+                if (item.planned) {
+                  if (!visible(item.planned)) {
+                    setNote(
+                      "Switch to Both to see the commitment owned by " +
+                        name(item.planned.ownerId) +
+                        ".",
+                    );
+                    return;
+                  }
+                  setSelected(item.planned.id);
+                  setTab("Plan");
+                  return;
+                }
+                start({
+                  source: item.source,
+                  sourceId: item.sourceId,
+                  subject: item.subject,
+                  ownerId: item.ownerId ?? owner,
+                  action: item.action,
+                  outcome: item.outcome,
+                  hint: item.evidence,
+                });
+              }}
+            />
+          ) : tab === "Add" ? (
             <div className="space-y-3">
               <div className="flex flex-wrap items-center gap-3">
                 <input
@@ -548,6 +618,9 @@ export function WeeklyPlan({
                     </span>
                     <span className="text-xs text-muted">
                       {labels[r.source]} · {name(r.ownerId)}
+                      {risks.some((x) => x.planned?.id === r.id) && (
+                        <span className="ml-2 text-warning">Review risk</span>
+                      )}
                     </span>
                   </button>
                 ))}
@@ -559,6 +632,20 @@ export function WeeklyPlan({
                   </div>
                   <h3 className="text-lg font-semibold">{active.subject}</h3>
                 </div>
+                {risks
+                  .filter((x) => x.planned?.id === active.id)
+                  .map((x) => (
+                    <div
+                      key={x.fingerprint}
+                      className="rounded-lg border border-warning/30 p-3 text-xs"
+                    >
+                      <strong className="text-warning">{x.title}</strong>
+                      <p className="my-1">{x.evidence}</p>
+                      <Link href={x.href} className="underline">
+                        View record
+                      </Link>
+                    </div>
+                  ))}
                 <div className="rounded-lg bg-accent/10 p-3">
                   <p className="mb-1 text-xs font-semibold text-accent">
                     What counts as progress

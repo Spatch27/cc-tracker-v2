@@ -1,0 +1,272 @@
+import { PGlite } from "@electric-sql/pglite";
+import { drizzle } from "drizzle-orm/pglite";
+import { readMigrationFiles } from "drizzle-orm/migrator";
+import { beforeAll, afterAll, beforeEach, expect, it } from "vitest";
+import { eq } from "drizzle-orm";
+import { schema as s, type AppDatabase } from "@/db";
+import { loadWeeklyInsights } from "@/lib/weekly-insights";
+import {
+  acknowledgeWarning,
+  unacknowledgeWarning,
+} from "@/lib/relationships/warnings";
+const now = new Date("2026-12-17T12:00Z");
+const ago = (days: number) => new Date(+now - days * 86400000);
+const pg = new PGlite();
+const db = drizzle(pg) as unknown as AppDatabase;
+let owner: string,
+  other: string,
+  person: string,
+  company: string,
+  account: string;
+beforeAll(async () => {
+  for (const migration of readMigrationFiles({ migrationsFolder: "drizzle" }))
+    for (const sql of migration.sql) await pg.exec(sql);
+  const [a, b] = await db
+    .insert(s.users)
+    .values([{ email: "first@test.example" }, { email: "second@test.example" }])
+    .returning();
+  owner = a.id;
+  other = b.id;
+}, 30000);
+afterAll(async () => {
+  await pg.close();
+});
+beforeEach(async () => {
+  await pg.exec(
+    "TRUNCATE folk_companies_link,folk_people_link,breakfast_events,warning_acknowledgements CASCADE",
+  );
+  company = (
+    await db
+      .insert(s.folkCompaniesLink)
+      .values({ name: "Example", folkCompanyId: "com_1" })
+      .returning()
+  )[0].id;
+  account = (
+    await db
+      .insert(s.goldAccounts)
+      .values({
+        ownerUserId: owner,
+        folkCompanyLinkId: company,
+        lastInteractionsSyncAt: now,
+        createdAt: ago(2),
+      })
+      .returning()
+  )[0].id;
+  person = (
+    await db
+      .insert(s.folkPeopleLink)
+      .values({
+        fullName: "Sample Person",
+        folkPersonId: "per_1",
+        folkCompanyLinkId: company,
+        lastInteractionsSyncAt: now,
+      })
+      .returning()
+  )[0].id;
+  await db
+    .insert(s.goldAccountContacts)
+    .values({
+      folkPersonLinkId: person,
+      goldAccountId: account,
+      roleCategory: "cmo",
+      coverageStatus: "mapped",
+    });
+});
+const read = () => loadWeeklyInsights(db, owner, now);
+const codes = async () => (await read()).items.map((x) => x.code);
+async function warm(extra: Partial<typeof s.warmListItems.$inferInsert> = {}) {
+  await db
+    .insert(s.warmListItems)
+    .values({
+      folkPersonLinkId: person,
+      ownerUserId: other,
+      fullName: "Sample Person",
+      ...extra,
+    });
+}
+async function touch(
+  days: number,
+  extra: Partial<typeof s.outreachActivities.$inferInsert> = {},
+) {
+  return (
+    await db
+      .insert(s.outreachActivities)
+      .values({
+        channel: "email",
+        direction: "inbound",
+        sourceSystem: "folk_gmail",
+        folkPersonLinkId: person,
+        companyLinkIdAtTime: company,
+        occurredAt: ago(days),
+        ...extra,
+      })
+      .returning()
+  )[0];
+}
+it("uses conversation evidence, recognises replies from either founder and never returns private bodies", async () => {
+  await touch(5, { bodyPreview: "Private text", conversationKey: "one" });
+  await touch(4, {
+    direction: "outbound",
+    conversationKey: "two",
+    ownerUserId: other,
+  });
+  expect(await codes()).toContain("REPLY");
+  expect(JSON.stringify(await read())).not.toContain("Private text");
+  await touch(3, {
+    direction: "outbound",
+    conversationKey: "one",
+    ownerUserId: other,
+  });
+  expect(await codes()).not.toContain("REPLY");
+});
+it("excludes bounces, automatic replies, uncertain direction, restricted and future messages", async () => {
+  await touch(3, { activitySubtype: "auto_reply" });
+  await touch(4, { activitySubtype: "bounce" });
+  await touch(5, { visibilityRestricted: true });
+  await touch(6, { activitySubtype: "uncertain" });
+  await touch(-1);
+  await touch(1);
+  expect(await codes()).toEqual([]);
+});
+it("does not assign unverified history to the current employer or infer a gap under partial sync", async () => {
+  await touch(4, { companyLinkIdAtTime: null });
+  expect(await codes()).toEqual([]);
+  await touch(3);
+  expect(await codes()).toContain("REPLY");
+  await db
+    .update(s.folkPeopleLink)
+    .set({ lastInteractionsSyncNote: "Partial sync" });
+  expect((await read()).incomplete).toBe(1);
+  expect(await codes()).toEqual([]);
+});
+it("counts separate successful touches only once per activity and stops at a held meeting", async () => {
+  for (const day of [14, 11, 8]) {
+    const row = await touch(day, { direction: "outbound" });
+    await db
+      .insert(s.outreachActivityParticipants)
+      .values({ activityId: row.id, folkPersonLinkId: person });
+  }
+  await touch(7, { direction: "outbound", executionStatus: "failed" });
+  const report = await read();
+  expect(report.items[0].evidence).toContain("3 consecutive");
+  await touch(3, { channel: "meeting", activitySubtype: "meeting_held" });
+  expect(await codes()).not.toContain("REPEATED");
+});
+it("shows warm introductions only for active current colleagues and respects suppression and holds", async () => {
+  await warm();
+  expect(await codes()).toContain("INTRO");
+  await db.update(s.goldAccountContacts).set({ coverageStatus: "former" });
+  expect(await codes()).toEqual([]);
+  await db.update(s.goldAccountContacts).set({ coverageStatus: "mapped" });
+  await db.update(s.goldAccounts).set({ holdUntil: ago(-5) });
+  expect(await codes()).toEqual([]);
+  await db.update(s.goldAccounts).set({ holdUntil: null });
+  await db.update(s.folkPeopleLink).set({ contactSuppressed: true });
+  expect(await codes()).toEqual([]);
+});
+it("distinguishes risk from opportunity, deduplicates signals and restores new evidence per founder", async () => {
+  await warm({ temperature: "cold", nextFollowUpDate: ago(2) });
+  const signal = {
+    goldAccountId: account,
+    signalType: "other" as const,
+    title: "Review the brief",
+    signalDate: ago(7),
+  };
+  await db
+    .insert(s.buyingSignals)
+    .values([
+      signal,
+      { ...signal, signalDate: ago(1), factType: "interpretation" },
+      { ...signal, signalDate: ago(2), supersededAt: now },
+    ]);
+  const result = await read();
+  expect(result.items.map((x) => x.code)).toEqual(["SIGNAL", "WARM_DUE"]);
+  const item = result.items[0];
+  expect(item.at).toBe(ago(7).toISOString());
+  const args = {
+    userId: owner,
+    scopeKey: result.scopeKey,
+    warningCode: item.code,
+    fingerprint: item.fingerprint,
+  };
+  await acknowledgeWarning(db, args);
+  expect((await read()).items[0].dismissed).toBe(true);
+  expect((await loadWeeklyInsights(db, other, now)).items[0].dismissed).toBe(
+    false,
+  );
+  await db.insert(s.buyingSignals).values({ ...signal, signalDate: ago(3) });
+  expect((await read()).items[0].dismissed).toBe(false);
+  await unacknowledgeWarning(db, args);
+});
+it("separates attendance from invitations and suppresses guest follow-up after actual contact", async () => {
+  const [ev] = await db
+    .insert(s.breakfastEvents)
+    .values({
+      title: "Sample event",
+      eventDate: ago(7),
+      locale: "London",
+      status: "completed",
+    })
+    .returning();
+  await db
+    .insert(s.breakfastInvitations)
+    .values({
+      eventId: ev.id,
+      folkPersonLinkId: person,
+      responseStatus: "accepted",
+    });
+  expect(await codes()).toEqual([]);
+  await db
+    .update(s.breakfastInvitations)
+    .set({ attendanceOutcome: "attended" });
+  expect(await codes()).toContain("GUEST");
+  await touch(2, { direction: "outbound" });
+  expect(await codes()).toEqual([]);
+});
+it("flags stale breakfast chases without waiting 48 hours and handles a bounced invitation", async () => {
+  const [ev] = await db
+    .insert(s.breakfastEvents)
+    .values({ title: "Sample", eventDate: ago(-7), locale: "London" })
+    .returning();
+  await db
+    .insert(s.breakfastInvitations)
+    .values({
+      eventId: ev.id,
+      folkPersonLinkId: person,
+      responseStatus: "no_response",
+      invitedAt: ago(6),
+      inviteChannel: "email",
+    });
+  await touch(1);
+  expect((await read()).items[0].source).toBe("invitation");
+  await db.update(s.breakfastInvitations).set({ emailBounced: true });
+  expect(await codes()).toEqual([]);
+});
+it("surfaces overdue and conflicting owners without treating completed tasks as open", async () => {
+  const task = {
+    ownerUserId: owner,
+    title: "Review",
+    folkPersonLinkId: person,
+    goldAccountId: account,
+    dueDate: ago(3),
+  };
+  await db
+    .insert(s.followUpActions)
+    .values([
+      task,
+      { ...task, ownerUserId: other, status: "needs_review" },
+      { ...task, status: "completed" },
+    ]);
+  expect((await codes()).sort()).toEqual(["OVERDUE", "OVERLAP", "REVIEW"]);
+});
+it("respects upcoming meetings, quiet periods and newer company evidence", async () => {
+  await db
+    .update(s.goldAccounts)
+    .set({ createdAt: ago(62) })
+    .where(eq(s.goldAccounts.id, account));
+  expect(await codes()).toContain("GOLD_QUIET");
+  await warm({ lastContactedAt: ago(60) });
+  expect(await codes()).toContain("QUIET");
+  await touch(-4, { channel: "meeting", activitySubtype: "meeting_accepted" });
+  expect(await codes()).not.toContain("QUIET");
+});
