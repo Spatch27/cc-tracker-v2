@@ -8,6 +8,7 @@ import type {
 
 const stage4Mocks = vi.hoisted(() => {
   const messages: MessageApprovalRecord[] = [];
+  let forceWarningError: string | null = null;
   const messageStore: MessageStore = {
     async create(input) {
       const rec: MessageApprovalRecord = {
@@ -39,7 +40,16 @@ const stage4Mocks = vi.hoisted(() => {
     },
   };
 
-  return { messages, messageStore };
+  return {
+    messages,
+    messageStore,
+    setForceWarningError(msg: string | null) {
+      forceWarningError = msg;
+    },
+    getForceWarningError() {
+      return forceWarningError;
+    },
+  };
 });
 
 type MutableRow = Record<string, unknown>;
@@ -222,6 +232,23 @@ vi.mock("@/lib/governance/audit", () => ({
   recordAuditEvent: vi.fn(async () => {}),
 }));
 
+vi.mock("@/lib/relationships/warnings", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/lib/relationships/warnings")>();
+  return {
+    ...actual,
+    loadContactRelationshipWarnings: vi.fn(
+      async (...args: Parameters<typeof actual.loadContactRelationshipWarnings>) => {
+        const forcedErr = stage4Mocks.getForceWarningError();
+        if (forcedErr) {
+          throw new Error(forcedErr);
+        }
+        return actual.loadContactRelationshipWarnings(...args);
+      },
+    ),
+  };
+});
+
 vi.mock("@/lib/governance/messages", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("@/lib/governance/messages")>();
@@ -331,6 +358,33 @@ vi.mock("@/db", async (importOriginal) => {
       select: () => ({
         from: (table: unknown) => makeQuery([...rowsFor(table)]),
       }),
+      insert: (table: unknown) => ({
+        values: (vals: MutableRow) => ({
+          returning: async () => {
+            const target = rowsFor(table);
+            const row: MutableRow = {
+              id: randomUUID(),
+              createdAt: new Date("2026-12-15T10:00:00Z"),
+              updatedAt: new Date("2026-12-15T10:00:00Z"),
+              ...vals,
+            };
+            target.push(row);
+            return [row];
+          },
+        }),
+      }),
+      update: (table: unknown) => ({
+        set: (patch: MutableRow) => ({
+          where: async (cond: unknown) => {
+            const target = rowsFor(table);
+            for (const row of target) {
+              if (matchesCondition(row, cond)) {
+                Object.assign(row, patch);
+              }
+            }
+          },
+        }),
+      }),
     }),
   };
 });
@@ -340,7 +394,7 @@ import { handleMcpJsonRpc } from "@/lib/mcp/server";
 const readAgent: AgentIdentityRecord = {
   id: "agent-stage4",
   name: "Relationship Reader",
-  scopes: ["read:context", "draft:message", "write:tracker"],
+  scopes: ["read:context", "draft:message", "log:activity", "manage:actions"],
   revokedAt: null,
 };
 
@@ -533,10 +587,329 @@ describe("Phase 2B Stage 4 — MCP relationship context & warnings integration",
       (allowedRes.body?.result as { content: Array<{ text: string }> }).content[0].text,
     );
     expect(allowedPayload.message.status).toBe("awaiting_approval");
+    expect(allowedPayload.advisoryWarningsStatus).toBe("evaluated");
+    expect(allowedPayload.advisoryWarningsError).toBeNull();
     expect(
       allowedPayload.advisoryWarnings.some(
         (w: { code: string }) => w.code === "SUBSTANTIVE_INBOUND_REPLY",
       ),
     ).toBe(true);
+  });
+
+  it("distinguishes evaluated (0 warnings), skipped_unlinked, and evaluation_failed states on MCP drafts and actions while preserving mandatory blocks", async () => {
+    // 1. Unlinked draft (no folkPersonLinkId) -> skipped_unlinked
+    const unlinkedRes = await handleMcpJsonRpc(
+      {
+        jsonrpc: "2.0",
+        id: 22,
+        method: "tools/call",
+        params: {
+          name: "submit_message_draft",
+          arguments: {
+            senderUserId: "00000000-0000-4000-8000-000000000001",
+            recipientName: "Unlinked Prospect",
+            recipientAddress: "prospect@example.com",
+            channel: "email",
+            subject: "Hello",
+            body: "Hi there",
+          },
+        },
+      },
+      { agent: readAgent },
+    );
+    const unlinkedPayload = JSON.parse(
+      (unlinkedRes.body?.result as { content: Array<{ text: string }> }).content[0].text,
+    );
+    expect(unlinkedPayload.advisoryWarnings).toEqual([]);
+    expect(unlinkedPayload.advisoryWarningsStatus).toBe("skipped_unlinked");
+    expect(unlinkedPayload.advisoryWarningsError).toBeNull();
+
+    // 2. Clean linked evaluation with 0 warnings on create action -> evaluated
+    const cleanPersonId = "00000000-0000-4000-8000-00000000b099";
+    seedState.folkPeopleLink.push({
+      id: cleanPersonId,
+      folkPersonId: "per_clean",
+      folkCompanyLinkId: null,
+      fullName: "Clean Contact",
+      email: "clean@otherco.co.uk",
+      contactSuppressed: false,
+      lastInteractionsSyncAt: new Date(),
+      lastInteractionsSyncNote: "Synced 0 interactions",
+    });
+    const cleanActionRes = await handleMcpJsonRpc(
+      {
+        jsonrpc: "2.0",
+        id: 23,
+        method: "tools/call",
+        params: {
+          name: "manage_follow_up_action",
+          arguments: {
+            operation: "create",
+            ownerUserId: "00000000-0000-4000-8000-000000000001",
+            folkPersonLinkId: cleanPersonId,
+            title: "Initial follow-up",
+            dueDate: "2026-12-20T09:00:00Z",
+          },
+        },
+      },
+      { agent: readAgent },
+    );
+    const cleanActionPayload = JSON.parse(
+      (cleanActionRes.body?.result as { content: Array<{ text: string }> }).content[0].text,
+    );
+    expect(cleanActionPayload.advisoryWarnings).toEqual([]);
+    expect(cleanActionPayload.advisoryWarningsStatus).toBe("evaluated");
+    expect(cleanActionPayload.advisoryWarningsError).toBeNull();
+
+    // 3. Simulated warning evaluation failure -> evaluation_failed (not confused with evaluated 0 warnings)
+    stage4Mocks.setForceWarningError("Warning query timed out");
+    try {
+      const failedDraftRes = await handleMcpJsonRpc(
+        {
+          jsonrpc: "2.0",
+          id: 24,
+          method: "tools/call",
+          params: {
+            name: "submit_message_draft",
+            arguments: {
+              folkPersonLinkId: "00000000-0000-4000-8000-00000000b001",
+              senderUserId: "00000000-0000-4000-8000-000000000001",
+              recipientName: "Hannah CMO",
+              recipientAddress: "https://www.linkedin.com/in/hannah-cmo",
+              channel: "linkedin",
+              body: "Hi Hannah",
+            },
+          },
+        },
+        { agent: readAgent },
+      );
+      const failedDraftPayload = JSON.parse(
+        (failedDraftRes.body?.result as { content: Array<{ text: string }> }).content[0].text,
+      );
+      expect(failedDraftPayload.advisoryWarnings).toEqual([]);
+      expect(failedDraftPayload.advisoryWarningsStatus).toBe("evaluation_failed");
+      expect(failedDraftPayload.advisoryWarningsError).toBe("Warning query timed out");
+
+      const failedActionRes = await handleMcpJsonRpc(
+        {
+          jsonrpc: "2.0",
+          id: 25,
+          method: "tools/call",
+          params: {
+            name: "manage_follow_up_action",
+            arguments: {
+              operation: "create",
+              ownerUserId: "00000000-0000-4000-8000-000000000001",
+              folkPersonLinkId: cleanPersonId,
+              title: "Retry follow-up",
+              dueDate: "2026-12-21T09:00:00Z",
+            },
+          },
+        },
+        { agent: readAgent },
+      );
+      const failedActionPayload = JSON.parse(
+        (failedActionRes.body?.result as { content: Array<{ text: string }> }).content[0].text,
+      );
+      expect(failedActionPayload.advisoryWarnings).toEqual([]);
+      expect(failedActionPayload.advisoryWarningsStatus).toBe("evaluation_failed");
+      expect(failedActionPayload.advisoryWarningsError).toBe("Warning query timed out");
+
+      // Mandatory bounced-email block still rejects even while warning evaluator fails
+      const mandatoryBlockRes = await handleMcpJsonRpc(
+        {
+          jsonrpc: "2.0",
+          id: 26,
+          method: "tools/call",
+          params: {
+            name: "submit_message_draft",
+            arguments: {
+              folkPersonLinkId: "00000000-0000-4000-8000-00000000b001",
+              senderUserId: "00000000-0000-4000-8000-000000000001",
+              recipientName: "Hannah CMO",
+              recipientAddress: "old@retailbrand.co.uk",
+              channel: "email",
+              subject: "Follow up",
+              body: "Should still block",
+            },
+          },
+        },
+        { agent: readAgent },
+      );
+      expect((mandatoryBlockRes.body?.result as { isError: boolean }).isError).toBe(true);
+    } finally {
+      stage4Mocks.setForceWarningError(null);
+    }
+  });
+
+  it("prevents false follow-up review flags via MCP log_outreach_activity across stale replies, OOO, bounces, and unrelated contacts", async () => {
+    const goldAccId = "00000000-0000-4000-8000-00000000d001";
+    const hannahId = "00000000-0000-4000-8000-00000000b001";
+    const samId = "00000000-0000-4000-8000-00000000b002";
+
+    const origActId = "00000000-0000-4000-8000-00000000a050";
+    const otherConvActId = "00000000-0000-4000-8000-00000000a051";
+    seedState.outreachActivities.push(
+      {
+        id: origActId,
+        goldAccountId: goldAccId,
+        folkPersonLinkId: hannahId,
+        channel: "email",
+        direction: "outbound",
+        conversationKey: "conv-hannah-1",
+        sourceSystem: "agent",
+        occurredAt: new Date("2026-12-09T09:00:00Z"),
+      },
+      {
+        id: otherConvActId,
+        goldAccountId: goldAccId,
+        folkPersonLinkId: hannahId,
+        channel: "email",
+        direction: "outbound",
+        conversationKey: "conv-hannah-other",
+        sourceSystem: "agent",
+        occurredAt: new Date("2026-12-14T09:00:00Z"),
+      },
+    );
+
+    const targetActionId = "00000000-0000-4000-8000-00000000f101";
+    const unrelatedActionId = "00000000-0000-4000-8000-00000000f102";
+    const otherConvActionId = "00000000-0000-4000-8000-00000000f103";
+
+    seedState.followUpActions.push(
+      {
+        id: targetActionId,
+        goldAccountId: goldAccId,
+        breakfastEventId: null,
+        folkPersonLinkId: hannahId,
+        activityId: origActId,
+        ownerUserId: "00000000-0000-4000-8000-000000000001",
+        title: "Chase Hannah",
+        dueDate: new Date("2026-12-20T09:00:00Z"),
+        status: "open",
+        flaggedByReplyActivityId: null,
+        snoozeHistoryJson: [],
+        createdAt: new Date("2026-12-15T10:00:00Z"),
+      },
+      {
+        id: unrelatedActionId,
+        goldAccountId: goldAccId,
+        breakfastEventId: null,
+        folkPersonLinkId: samId,
+        activityId: null,
+        ownerUserId: "00000000-0000-4000-8000-000000000001",
+        title: "Chase Sam",
+        dueDate: new Date("2026-12-20T09:00:00Z"),
+        status: "open",
+        flaggedByReplyActivityId: null,
+        snoozeHistoryJson: [],
+        createdAt: new Date("2026-12-15T10:00:00Z"),
+      },
+      {
+        id: otherConvActionId,
+        goldAccountId: goldAccId,
+        breakfastEventId: null,
+        folkPersonLinkId: hannahId,
+        activityId: otherConvActId,
+        ownerUserId: "00000000-0000-4000-8000-000000000001",
+        title: "Chase Hannah other thread",
+        dueDate: new Date("2026-12-20T09:00:00Z"),
+        status: "open",
+        flaggedByReplyActivityId: null,
+        snoozeHistoryJson: [],
+        createdAt: new Date("2026-12-15T10:00:00Z"),
+      },
+    );
+
+    const callLog = async (id: number, args: Record<string, unknown>) => {
+      const res = await handleMcpJsonRpc(
+        {
+          jsonrpc: "2.0",
+          id,
+          method: "tools/call",
+          params: { name: "log_outreach_activity", arguments: args },
+        },
+        { agent: readAgent },
+      );
+      return JSON.parse(
+        (res.body?.result as { content: Array<{ text: string }> }).content[0].text,
+      );
+    };
+
+    // 1. Historical genuine reply (10 Dec) before follow-up created (15 Dec) -> no flag
+    const stale = await callLog(30, {
+      goldAccountId: goldAccId,
+      folkPersonLinkId: hannahId,
+      channel: "email",
+      direction: "inbound",
+      conversationKey: "conv-hannah-1",
+      subject: "Re: Intro",
+      bodyPreview: "Happy to talk next week",
+      occurredAt: "2026-12-10T12:00:00Z",
+    });
+    expect(stale.flaggedActionIds).toEqual([]);
+    expect(stale.activity.activitySubtype).toBe("genuine");
+    expect(stale.activity.companyLinkIdAtTime).toBe(
+      "00000000-0000-4000-8000-00000000c001",
+    );
+
+    // 2. Out-of-office reply (16 Dec) -> no flag
+    const ooo = await callLog(31, {
+      goldAccountId: goldAccId,
+      folkPersonLinkId: hannahId,
+      channel: "email",
+      direction: "inbound",
+      conversationKey: "conv-hannah-1",
+      subject: "Automatic reply: Out of office",
+      bodyPreview: "I am on annual leave until January.",
+      occurredAt: "2026-12-16T09:00:00Z",
+    });
+    expect(ooo.flaggedActionIds).toEqual([]);
+    expect(ooo.activity.activitySubtype).toBe("auto_reply");
+
+    // 3. Bounce / NDR (16 Dec) -> no flag
+    const bounce = await callLog(32, {
+      goldAccountId: goldAccId,
+      folkPersonLinkId: hannahId,
+      channel: "email",
+      direction: "inbound",
+      conversationKey: "conv-hannah-1",
+      subject: "Undeliverable: Intro",
+      bodyPreview: "Delivery failed to hannah@retailbrand.co.uk",
+      occurredAt: "2026-12-16T10:00:00Z",
+    });
+    expect(bounce.flaggedActionIds).toEqual([]);
+    expect(bounce.activity.activitySubtype).toBe("bounce");
+
+    // All three follow-ups remain open
+    expect(
+      seedState.followUpActions.find((a) => a.id === targetActionId)?.status,
+    ).toBe("open");
+
+    // 4. Genuine substantive reply (16 Dec) -> flags ONLY targetActionId
+    const realReply = await callLog(33, {
+      goldAccountId: goldAccId,
+      folkPersonLinkId: hannahId,
+      channel: "email",
+      direction: "inbound",
+      conversationKey: "conv-hannah-1",
+      subject: "Re: Intro",
+      bodyPreview: "Yes, let us meet on Tuesday.",
+      occurredAt: "2026-12-16T14:00:00Z",
+    });
+    expect(realReply.flaggedActionIds).toEqual([targetActionId]);
+    expect(
+      seedState.followUpActions.find((a) => a.id === targetActionId)?.status,
+    ).toBe("needs_review");
+    expect(
+      seedState.followUpActions.find((a) => a.id === targetActionId)
+        ?.flaggedByReplyActivityId,
+    ).toBe(realReply.activity.id);
+    expect(
+      seedState.followUpActions.find((a) => a.id === unrelatedActionId)?.status,
+    ).toBe("open");
+    expect(
+      seedState.followUpActions.find((a) => a.id === otherConvActionId)?.status,
+    ).toBe("open");
   });
 });

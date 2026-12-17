@@ -1,5 +1,7 @@
 import {
   classifyMeetingActivitySubtype,
+  isAutomatedReplyInteraction,
+  isBounceInteraction,
   isRealOutreachActivity,
 } from "@/lib/gold-lists/rules";
 
@@ -222,6 +224,8 @@ export function classifyOutreachActivityMeaning(
   }
 
   if (act.direction === "inbound") {
+    if (isBounceInteraction(act)) return "inbound_bounce";
+    if (isAutomatedReplyInteraction(act)) return "inbound_auto_reply";
     return "inbound_substantive";
   }
   if (act.direction === "outbound") {
@@ -239,6 +243,13 @@ export function classifyOutreachActivityMeaning(
   }
 
   return "admin_update";
+}
+
+export function isSubstantiveInboundActivity(
+  act: OutreachActivityLike,
+  now: Date = new Date(),
+): boolean {
+  return classifyOutreachActivityMeaning(act, now) === "inbound_substantive";
 }
 
 function toRef(

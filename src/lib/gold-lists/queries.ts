@@ -1,4 +1,4 @@
-import { asc, desc, eq, inArray } from "drizzle-orm";
+import { asc, desc, eq, inArray, or } from "drizzle-orm";
 import type { AppDatabase } from "@/db";
 import { schema } from "@/db";
 import { ensureAllowlistedFounders } from "@/lib/founders";
@@ -8,6 +8,7 @@ import {
   deduplicateTimelineActivities,
   evaluateAccountFit,
   isAccountOnHold,
+  isActivityReliablyAttributedToCompany,
   isRealOutreachActivity,
   selectLatestBuyingSignal,
   type GoldDimension,
@@ -188,12 +189,38 @@ export async function listGoldAccountsSummary(db: AppDatabase) {
     }
   }
 
+  const accountCompanyIdMap = new Map(
+    accounts.map((a) => [a.id, a.folkCompanyLinkId]),
+  );
+  const accountIdsByCompanyId = new Map<string, string[]>();
+  for (const a of accounts) {
+    const arr = accountIdsByCompanyId.get(a.folkCompanyLinkId) ?? [];
+    arr.push(a.id);
+    accountIdsByCompanyId.set(a.folkCompanyLinkId, arr);
+  }
+
   const lastActivityByAcc = new Map<string, Date>();
   for (const act of activities) {
-    if (!act.goldAccountId) continue;
     if (!isRealOutreachActivity(act)) continue;
-    if (!lastActivityByAcc.has(act.goldAccountId)) {
-      lastActivityByAcc.set(act.goldAccountId, act.occurredAt);
+    const candidateAccountIds = act.companyLinkIdAtTime
+      ? accountIdsByCompanyId.get(act.companyLinkIdAtTime) ?? []
+      : act.goldAccountId
+        ? [act.goldAccountId]
+        : [];
+    for (const accId of candidateAccountIds) {
+      const folkCompanyLinkId = accountCompanyIdMap.get(accId);
+      if (!folkCompanyLinkId) continue;
+      if (
+        !isActivityReliablyAttributedToCompany(act, {
+          folkCompanyLinkId,
+          goldAccountId: accId,
+        })
+      ) {
+        continue;
+      }
+      if (!lastActivityByAcc.has(accId)) {
+        lastActivityByAcc.set(accId, act.occurredAt);
+      }
     }
   }
 
@@ -521,7 +548,15 @@ export async function loadGoldAccountWorkspace(
     db
       .select()
       .from(schema.outreachActivities)
-      .where(eq(schema.outreachActivities.goldAccountId, goldAccountId))
+      .where(
+        or(
+          eq(
+            schema.outreachActivities.companyLinkIdAtTime,
+            account.folkCompanyLinkId,
+          ),
+          eq(schema.outreachActivities.goldAccountId, goldAccountId),
+        ),
+      )
       .orderBy(desc(schema.outreachActivities.occurredAt)),
     db
       .select()
@@ -547,11 +582,18 @@ export async function loadGoldAccountWorkspace(
       .orderBy(asc(schema.breakfastEvents.eventDate)),
   ]);
 
+  const attributedActivities = rawActivities.filter((act) =>
+    isActivityReliablyAttributedToCompany(act, {
+      folkCompanyLinkId: account.folkCompanyLinkId,
+      goldAccountId: account.id,
+    }),
+  );
+
   const personIds = Array.from(
     new Set(
       [
         ...contacts.map((c) => c.folkPersonLinkId),
-        ...rawActivities.map((a) => a.folkPersonLinkId),
+        ...attributedActivities.map((a) => a.folkPersonLinkId),
         ...actions.map((a) => a.folkPersonLinkId),
       ].filter(Boolean) as string[],
     ),
@@ -587,7 +629,7 @@ export async function loadGoldAccountWorkspace(
   const eventMap = new Map(events.map((e) => [e.id, e]));
   const founderMap = new Map(founders.map((f) => [f.id, f]));
 
-  const dedupedActivities = deduplicateTimelineActivities(rawActivities);
+  const dedupedActivities = deduplicateTimelineActivities(attributedActivities);
 
   return {
     account: {

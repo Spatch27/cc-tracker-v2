@@ -1048,6 +1048,79 @@ export function resolveCompanyLinkIdForFolkInteraction(
 
 export const UPCOMING_CALENDAR_PAGE_LIMIT = 20;
 
+/**
+ * Determines whether an outreach activity has reliable company attribution
+ * for a given company / Gold account. Prevents historical Folk interactions
+ * from before a contact changed jobs (or lacking companyLinkIdAtTime) from
+ * polluting the current employer's Gold metrics or company relationship view,
+ * while preserving explicit manual/agent Gold account logs and corroborated
+ * Folk activities where `companyLinkIdAtTime` matches.
+ */
+export function isActivityReliablyAttributedToCompany(
+  act: {
+    companyLinkIdAtTime?: string | null;
+    goldAccountId?: string | null;
+    sourceSystem?: string | null;
+  },
+  target: {
+    folkCompanyLinkId: string;
+    goldAccountId?: string | null;
+  },
+): boolean {
+  if (act.companyLinkIdAtTime) {
+    return act.companyLinkIdAtTime === target.folkCompanyLinkId;
+  }
+  return (
+    Boolean(target.goldAccountId) &&
+    act.goldAccountId === target.goldAccountId &&
+    (act.sourceSystem === "tracker_manual" || act.sourceSystem === "agent")
+  );
+}
+
+/**
+ * Infers the `activitySubtype` for tracker- or agent-logged outreach activities
+ * so manual and MCP-logged bounces, OOO auto-replies, and meetings match Folk sync.
+ */
+export function inferLoggedActivitySubtype(params: {
+  channel: ActivityChannel;
+  direction: ActivityDirection;
+  subject?: string | null;
+  bodyPreview?: string | null;
+  sourceSystem?: string | null;
+  occurredAt: Date;
+  now?: Date;
+}): ActivitySubtype | null {
+  if (params.channel === "meeting") {
+    return classifyMeetingActivitySubtype({
+      subject: params.subject,
+      bodyPreview: params.bodyPreview,
+      sourceSystem: params.sourceSystem,
+      occurredAt: params.occurredAt,
+      now: params.now,
+    });
+  }
+  if (params.direction === "inbound") {
+    if (
+      isBounceInteraction({
+        subject: params.subject,
+        bodyPreview: params.bodyPreview,
+      })
+    ) {
+      return "bounce";
+    }
+    if (
+      isAutomatedReplyInteraction({
+        subject: params.subject,
+        bodyPreview: params.bodyPreview,
+      })
+    ) {
+      return "auto_reply";
+    }
+    return "genuine";
+  }
+  return null;
+}
+
 export function formatUpcomingCalendarCoverageNote(params: {
   available: boolean;
   recordsRead: number;

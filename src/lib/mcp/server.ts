@@ -46,6 +46,8 @@ import {
   formatDoNotContactError,
 } from "@/lib/governance/do-not-contact";
 import { ensureActivityParticipant } from "@/lib/gold-lists/sync-interactions";
+import { inferLoggedActivitySubtype } from "@/lib/gold-lists/rules";
+import { isSubstantiveInboundActivity } from "@/lib/relationships/meaningful-activity";
 import {
   createDrizzleMessageStore,
   MessageGovernanceService,
@@ -70,6 +72,59 @@ import {
   type RelationshipWarning,
 } from "@/lib/relationships/warnings";
 import { getWeeklyBriefingData } from "@/lib/weekly-briefing";
+
+export type AdvisoryWarningsStatus =
+  | "evaluated"
+  | "skipped_unlinked"
+  | "evaluation_failed";
+
+export interface AdvisoryWarningsEvaluation {
+  advisoryWarnings: RelationshipWarning[];
+  advisoryWarningsStatus: AdvisoryWarningsStatus;
+  advisoryWarningsError: string | null;
+}
+
+export async function evaluateMcpAdvisoryWarnings(
+  db: ReturnType<typeof getDb>,
+  params: {
+    folkPersonLinkId: string | null | undefined;
+    viewingFounderId: string;
+    intendedChannel?: string | null;
+    intendedRecipientAddress?: string | null;
+    intendedBreakfastEventId?: string | null;
+  },
+): Promise<AdvisoryWarningsEvaluation> {
+  if (!params.folkPersonLinkId) {
+    return {
+      advisoryWarnings: [],
+      advisoryWarningsStatus: "skipped_unlinked",
+      advisoryWarningsError: null,
+    };
+  }
+  try {
+    const warnRes = await loadContactRelationshipWarnings(db, {
+      folkPersonLinkId: params.folkPersonLinkId,
+      viewingFounderId: params.viewingFounderId,
+      intendedChannel: params.intendedChannel ?? null,
+      intendedRecipientAddress: params.intendedRecipientAddress ?? null,
+      intendedBreakfastEventId: params.intendedBreakfastEventId ?? null,
+    });
+    return {
+      advisoryWarnings: warnRes.warnings,
+      advisoryWarningsStatus: "evaluated",
+      advisoryWarningsError: null,
+    };
+  } catch (err) {
+    return {
+      advisoryWarnings: [],
+      advisoryWarningsStatus: "evaluation_failed",
+      advisoryWarningsError:
+        err instanceof Error
+          ? err.message
+          : "Failed to evaluate relationship warnings",
+    };
+  }
+}
 
 export interface McpToolDefinition {
   name: string;
@@ -2030,22 +2085,19 @@ export function createDefaultMcpHandlers(agent: AgentIdentityRecord): McpToolHan
       const { approvalTokenHash: _omitted, ...safe } = message;
       void _omitted;
 
-      let advisoryWarnings: RelationshipWarning[] = [];
-      if (input.folkPersonLinkId) {
-        try {
-          const warnRes = await loadContactRelationshipWarnings(getDb(), {
-            folkPersonLinkId: input.folkPersonLinkId,
-            viewingFounderId: input.senderUserId,
-            intendedChannel: input.channel,
-            intendedRecipientAddress: input.recipientAddress,
-            intendedBreakfastEventId: input.breakfastEventId ?? null,
-          });
-          advisoryWarnings = warnRes.warnings;
-        } catch {
-          advisoryWarnings = [];
-        }
-      }
-      return { message: safe, advisoryWarnings };
+      const warningEval = await evaluateMcpAdvisoryWarnings(getDb(), {
+        folkPersonLinkId: input.folkPersonLinkId,
+        viewingFounderId: input.senderUserId,
+        intendedChannel: input.channel,
+        intendedRecipientAddress: input.recipientAddress,
+        intendedBreakfastEventId: input.breakfastEventId ?? null,
+      });
+      return {
+        message: safe,
+        advisoryWarnings: warningEval.advisoryWarnings,
+        advisoryWarningsStatus: warningEval.advisoryWarningsStatus,
+        advisoryWarningsError: warningEval.advisoryWarningsError,
+      };
     },
 
     async get_message_approval_status(args) {
@@ -2143,10 +2195,31 @@ export function createDefaultMcpHandlers(agent: AgentIdentityRecord): McpToolHan
         if (existing) return { activity: existing, replayed: true };
       }
 
+      const occurredAt = input.occurredAt ? new Date(input.occurredAt) : new Date();
+      let companyLinkIdAtTime: string | null = null;
+      if (input.goldAccountId) {
+        const [accountRow] = await db
+          .select({ folkCompanyLinkId: schema.goldAccounts.folkCompanyLinkId })
+          .from(schema.goldAccounts)
+          .where(eq(schema.goldAccounts.id, input.goldAccountId))
+          .limit(1);
+        companyLinkIdAtTime = accountRow?.folkCompanyLinkId ?? null;
+      }
+
+      const activitySubtype = inferLoggedActivitySubtype({
+        channel: input.channel,
+        direction: input.direction,
+        subject: input.subject ?? null,
+        bodyPreview: input.bodyPreview ?? null,
+        sourceSystem: "agent",
+        occurredAt,
+      });
+
       const [created] = await db
         .insert(schema.outreachActivities)
         .values({
           goldAccountId: input.goldAccountId ?? null,
+          companyLinkIdAtTime,
           breakfastEventId: input.breakfastEventId ?? null,
           folkPersonLinkId: input.folkPersonLinkId ?? null,
           channel: input.channel,
@@ -2159,13 +2232,15 @@ export function createDefaultMcpHandlers(agent: AgentIdentityRecord): McpToolHan
           sourceSystem: "agent",
           idempotencyKey: input.idempotencyKey ?? null,
           executionStatus: "logged",
+          activitySubtype,
           visibilityRestricted: false,
-          occurredAt: input.occurredAt ? new Date(input.occurredAt) : new Date(),
+          occurredAt,
         })
         .returning();
 
       const flaggedActionIds: string[] = [];
-      if (input.direction === "inbound" && input.goldAccountId) {
+      const substantiveInbound = isSubstantiveInboundActivity(created);
+      if (substantiveInbound && input.goldAccountId) {
         const openActions = await db
           .select()
           .from(schema.followUpActions)
@@ -2199,6 +2274,8 @@ export function createDefaultMcpHandlers(agent: AgentIdentityRecord): McpToolHan
             folkPersonLinkId: created.folkPersonLinkId,
             goldAccountId: created.goldAccountId,
             conversationKey: created.conversationKey,
+            occurredAt: created.occurredAt,
+            isSubstantive: substantiveInbound,
           },
         );
         for (const next of evaluated) {
@@ -2242,20 +2319,17 @@ export function createDefaultMcpHandlers(agent: AgentIdentityRecord): McpToolHan
             snoozeHistoryJson: [],
           })
           .returning();
-        let advisoryWarnings: RelationshipWarning[] = [];
-        if (input.folkPersonLinkId) {
-          try {
-            const warnRes = await loadContactRelationshipWarnings(db, {
-              folkPersonLinkId: input.folkPersonLinkId,
-              viewingFounderId: input.ownerUserId,
-              intendedBreakfastEventId: input.breakfastEventId ?? null,
-            });
-            advisoryWarnings = warnRes.warnings;
-          } catch {
-            advisoryWarnings = [];
-          }
-        }
-        return { action: created, advisoryWarnings };
+        const warningEval = await evaluateMcpAdvisoryWarnings(db, {
+          folkPersonLinkId: input.folkPersonLinkId,
+          viewingFounderId: input.ownerUserId,
+          intendedBreakfastEventId: input.breakfastEventId ?? null,
+        });
+        return {
+          action: created,
+          advisoryWarnings: warningEval.advisoryWarnings,
+          advisoryWarningsStatus: warningEval.advisoryWarningsStatus,
+          advisoryWarningsError: warningEval.advisoryWarningsError,
+        };
       }
 
       if (!input.actionId) {

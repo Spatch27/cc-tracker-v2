@@ -2,6 +2,7 @@ import { asc, desc, eq, inArray, or } from "drizzle-orm";
 import type { AppDatabase } from "@/db";
 import { schema } from "@/db";
 import { ensureAllowlistedFounders } from "@/lib/founders";
+import { isActivityReliablyAttributedToCompany } from "@/lib/gold-lists/rules";
 import {
   classifyOutreachActivityMeaning,
   summarizeMeaningfulInteractions,
@@ -309,13 +310,12 @@ export async function loadCompanyRelationshipContext(
   const seenActivityKeys = new Set<string>();
   const scopedActivities: Array<(typeof rawCompanyActivities)[number]> = [];
   for (const act of rawCompanyActivities) {
-    const hasReliableCompanyEvidence =
-      act.companyLinkIdAtTime === company.id ||
-      (!act.companyLinkIdAtTime &&
-        Boolean(goldAccount) &&
-        act.goldAccountId === goldAccount!.id &&
-        (act.sourceSystem === "tracker_manual" || act.sourceSystem === "agent"));
-    if (!hasReliableCompanyEvidence) {
+    if (
+      !isActivityReliablyAttributedToCompany(act, {
+        folkCompanyLinkId: company.id,
+        goldAccountId: goldAccount?.id ?? null,
+      })
+    ) {
       continue;
     }
     const dedupeKey = act.folkInteractionId

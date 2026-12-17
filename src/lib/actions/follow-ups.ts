@@ -22,6 +22,7 @@ export interface InboundReplyContext {
   goldAccountId: string | null;
   conversationKey: string | null;
   occurredAt?: Date;
+  isSubstantive?: boolean;
 }
 
 /**
@@ -56,6 +57,10 @@ export function flagActionsForInboundReply<T extends FollowUpActionSnapshot>(
   actions: readonly T[],
   reply: InboundReplyContext,
 ): T[] {
+  if (reply.isSubstantive === false) {
+    return actions.map((action) => ({ ...action }));
+  }
+
   return actions.map((action) => {
     if (action.status !== "open") {
       return action;

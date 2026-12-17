@@ -5,7 +5,9 @@ import { flagActionsForInboundReply } from "@/lib/actions/follow-ups";
 import { errorResponse } from "@/lib/api-auth";
 import { requireFounderSession } from "@/lib/auth";
 import { createFolkClientFromEnv } from "@/lib/folk/client";
+import { inferLoggedActivitySubtype } from "@/lib/gold-lists/rules";
 import { recordAuditEvent } from "@/lib/governance/audit";
+import { isSubstantiveInboundActivity } from "@/lib/relationships/meaningful-activity";
 
 export const dynamic = "force-dynamic";
 
@@ -55,6 +57,11 @@ export async function POST(
     }
 
     const occurredAt = body.occurredAt ? new Date(body.occurredAt) : new Date();
+    const [accountRow] = await db
+      .select({ folkCompanyLinkId: schema.goldAccounts.folkCompanyLinkId })
+      .from(schema.goldAccounts)
+      .where(eq(schema.goldAccounts.id, goldAccountId))
+      .limit(1);
     let folkInteractionId: string | null = null;
     let sourceSystem: "folk_logged" | "tracker_manual" = "tracker_manual";
     let executionStatus = body.executionStatus;
@@ -97,10 +104,20 @@ export async function POST(
       }
     }
 
+    const activitySubtype = inferLoggedActivitySubtype({
+      channel: body.channel,
+      direction: body.direction,
+      subject: body.subject?.trim() || null,
+      bodyPreview: body.bodyPreview?.trim() || null,
+      sourceSystem,
+      occurredAt,
+    });
+
     const [created] = await db
       .insert(schema.outreachActivities)
       .values({
         goldAccountId,
+        companyLinkIdAtTime: accountRow?.folkCompanyLinkId ?? null,
         folkPersonLinkId: body.folkPersonLinkId ?? null,
         channel: body.channel,
         direction: body.direction,
@@ -113,13 +130,15 @@ export async function POST(
         folkInteractionId,
         idempotencyKey: body.idempotencyKey ?? null,
         executionStatus,
+        activitySubtype,
         visibilityRestricted: false,
         occurredAt,
       })
       .returning();
 
     const flaggedActionIds: string[] = [];
-    if (body.direction === "inbound") {
+    const substantiveInbound = isSubstantiveInboundActivity(created);
+    if (substantiveInbound) {
       const openActions = await db
         .select()
         .from(schema.followUpActions)
@@ -157,6 +176,8 @@ export async function POST(
         folkPersonLinkId: created.folkPersonLinkId,
         goldAccountId,
         conversationKey: created.conversationKey,
+        occurredAt: created.occurredAt,
+        isSubstantive: substantiveInbound,
       });
 
       for (const next of evaluated) {
