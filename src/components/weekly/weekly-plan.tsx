@@ -1,4 +1,5 @@
 "use client";
+import { SharedThemePanel } from "../prospects/shared-themes";
 
 import { useEffect, useState, type FormEvent } from "react";
 import { InsightList, useWeeklyInsights } from "./weekly-insights";
@@ -549,6 +550,23 @@ export function WeeklyPlan({
                     hint: "",
                   });
                 }}
+              />
+              <SharedThemePanel
+                key={data.ownerUserId + data.generatedAt + reload}
+                owner={data.ownerUserId}
+                onPlan={(label) =>
+                  start({
+                    source: "manual",
+                    sourceId: null,
+                    ownerId: owner,
+                    subject: label,
+                    action:
+                      "Compare the evidence and choose one prospect to follow up with",
+                    outcome:
+                      "A prospect confirms how this issue affects their plans",
+                    hint: "",
+                  })
+                }
               />
               <h3 className="font-semibold">Relationship opportunities</h3>
             </>

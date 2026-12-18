@@ -223,3 +223,122 @@ export async function researchHistory(
 export type ResearchHistory = NonNullable<
   Awaited<ReturnType<typeof researchHistory>>
 >;
+
+function themeKey(label: string) {
+  return label.trim().replace(/\s+/g, " ").toLowerCase();
+}
+
+export async function sharedThemes(
+  db: AppDatabase,
+  owner: string,
+  now = new Date(),
+) {
+  const [{ targets }, rows, names] = await Promise.all([
+    directory(db, now),
+    db
+      .select()
+      .from(f)
+      .where(
+        and(
+          gt(f.publishedAt, new Date(+now - 90 * day)),
+          lte(f.publishedAt, now),
+        ),
+      )
+      .orderBy(desc(f.publishedAt), f.id),
+    agentNames(db),
+  ]);
+  type Entry = {
+    person: string;
+    name: string;
+    company: string | null;
+    published: string;
+    url: string;
+    author: string;
+    reports: { agent: string; summary: string }[];
+  };
+  const groups = new Map<
+    string,
+    {
+      label: string;
+      people: Set<string>;
+      sources: Set<string>;
+      recent: Set<string>;
+      previous: Set<string>;
+      items: Entry[];
+    }
+  >();
+  const covered = new Set<string>();
+  for (const row of rows) {
+    const target = targets.get(row.prospectId);
+    if (
+      target?.identity !== "linked" ||
+      (owner !== "all" &&
+        !target.memberships.some((m) => m.shared || m.ownerId === owner))
+    )
+      continue;
+    const item = evidence(row, names);
+    if (
+      !item.url ||
+      canonicalSource(row.sourceUrl, row.kind === "linkedin_post").sourceKey !==
+        row.sourceKey
+    )
+      continue;
+    covered.add(row.prospectId);
+    const labels = new Map<string, string>();
+    for (const report of item.reports)
+      for (const label of report.themes) {
+        const k = themeKey(label);
+        if (k && !labels.has(k))
+          labels.set(k, label.trim().replace(/\s+/g, " "));
+      }
+    for (const [k, label] of labels) {
+      let group = groups.get(k);
+      if (!group) {
+        group = {
+          label,
+          people: new Set(),
+          sources: new Set(),
+          recent: new Set(),
+          previous: new Set(),
+          items: [],
+        };
+        groups.set(k, group);
+      }
+      group.people.add(row.prospectId);
+      group.sources.add(row.sourceKey);
+      const age = +now - +row.publishedAt;
+      if (age < 30 * day) group.recent.add(row.prospectId);
+      else if (age < 60 * day) group.previous.add(row.prospectId);
+      group.items.push({
+        person: row.prospectId.slice(7),
+        name: target.name,
+        company: target.company,
+        published: item.published,
+        url: item.url,
+        author: item.author,
+        reports: item.reports
+          .filter((r) => r.themes.some((t) => themeKey(t) === k))
+          .map(({ agent, summary }) => ({ agent, summary })),
+      });
+    }
+  }
+  const themes = [...groups.values()]
+    .filter((g) => g.people.size >= 2 && g.sources.size >= 2)
+    .map((g) => ({
+      label: g.label,
+      people: g.people.size,
+      sources: g.sources.size,
+      recent: g.recent.size,
+      previous: g.previous.size,
+      items: g.items,
+    }))
+    .sort(
+      (a, b) =>
+        b.recent - a.recent ||
+        b.people - a.people ||
+        b.sources - a.sources ||
+        a.label.localeCompare(b.label),
+    );
+  return { covered: covered.size, themes };
+}
+export type SharedThemes = Awaited<ReturnType<typeof sharedThemes>>;

@@ -4,11 +4,12 @@ import { errorResponse } from "@/lib/api-auth";
 import {
   decidePost,
   founderPosts,
+  sharedThemes,
   prospectKey,
   researchHistory,
   UnavailablePost,
 } from "@/lib/prospects/research";
-import { ZodError } from "zod";
+import { z, ZodError } from "zod";
 
 export const dynamic = "force-dynamic";
 function failure(error: unknown) {
@@ -33,7 +34,16 @@ async function founder() {
 export async function GET(request: Request) {
   try {
     const id = await founder(),
-      key = new URL(request.url).searchParams.get("prospectId");
+      params = new URL(request.url).searchParams,
+      key = params.get("prospectId");
+    if (params.get("view") === "themes") {
+      const owner = z
+        .union([z.literal("all"), z.string().uuid()])
+        .parse(params.get("owner") ?? id);
+      return Response.json(await sharedThemes(getDb(), owner), {
+        headers: { "Cache-Control": "private, no-store" },
+      });
+    }
     return Response.json(
       key === null
         ? await founderPosts(getDb(), id)

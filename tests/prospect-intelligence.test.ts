@@ -8,6 +8,7 @@ import { runProspectTool, canonicalSource } from "@/lib/prospects/intelligence";
 import { handleMcpJsonRpc } from "@/lib/mcp/server";
 import {
   founderPosts,
+  sharedThemes,
   researchHistory,
   decidePost,
 } from "@/lib/prospects/research";
@@ -418,4 +419,69 @@ it("keeps articles, provisional findings and posts without an angle out of the w
       decidePost(db, owner, { findingId: row.id, decision: "saved" }, now),
     ).rejects.toThrow("no longer available");
   }
+});
+
+async function addProspectForTheme() {
+  const [other] = await db
+    .insert(s.folkPeopleLink)
+    .values({ fullName: "Other", folkPersonId: "per_other" })
+    .returning();
+  await db
+    .insert(s.warmListItems)
+    .values({
+      fullName: "Other",
+      folkPersonLinkId: other.id,
+      ownerUserId: owner,
+    });
+  return "person:" + other.id;
+}
+const articleFor = (prospectId: string, days = 40) => ({
+  ...finding(),
+  prospectId,
+  kind: "article",
+  sourceUrl: "https://example.org/research",
+  publishedAt: time(days * 24),
+  themes: [" ai "],
+  commentAngle: undefined,
+});
+it("requires distinct people and distinct canonical sources even across agents and memberships", async () => {
+  const other = await addProspectForTheme();
+  await call(submit, finding());
+  await call(submit, { ...finding(), themes: ["ai", "AI"] }, second);
+  await call(submit, { ...finding(), prospectId: other });
+  expect((await sharedThemes(db, "all", now)).themes).toEqual([]);
+  await call(submit, articleFor(other));
+  const result = await sharedThemes(db, owner, now);
+  expect(result.covered).toBe(2);
+  expect(result.themes).toHaveLength(1);
+  expect(result.themes[0]).toMatchObject({
+    people: 2,
+    sources: 2,
+    recent: 2,
+    previous: 1,
+  });
+  expect((await sharedThemes(db, crypto.randomUUID(), now)).themes).toEqual([]);
+});
+it("excludes provisional identities and the 90-day boundary from shared topics", async () => {
+  await call(submit, finding());
+  await call(submit, articleFor(key));
+  await call(submit, articleFor(unlinked));
+  await call(submit, articleFor(await addProspectForTheme(), 90));
+  expect(await sharedThemes(db, "all", now)).toEqual({
+    covered: 1,
+    themes: [],
+  });
+});
+it("compares distinct prospects by publication date and shows only reports supporting the theme", async () => {
+  await call(submit, finding());
+  await call(submit, { ...finding(), themes: ["Other topic"] }, second);
+  await call(submit, articleFor(await addProspectForTheme(), 30));
+  const [theme] = (await sharedThemes(db, "all", now)).themes;
+  expect(theme).toMatchObject({
+    recent: 1,
+    previous: 1,
+    sources: 2,
+    people: 2,
+  });
+  expect(theme.items[0].reports).toHaveLength(1);
 });
