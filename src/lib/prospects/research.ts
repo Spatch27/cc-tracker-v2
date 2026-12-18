@@ -98,6 +98,7 @@ export async function founderPosts(
   db: AppDatabase,
   userId: string | null,
   now = new Date(),
+  boundOwner?: string,
 ) {
   const weeks = planWeeks(now);
   const table = s.weeklyCommitments;
@@ -112,7 +113,7 @@ export async function founderPosts(
     )
     .as("planned_posts");
   const [{ targets }, names, rows] = await Promise.all([
-    directory(db, now),
+    directory(db, now, boundOwner),
     agentNames(db),
     db
       .select({ row: f, decision: p.decision, plannedId: planned.id })
@@ -271,9 +272,10 @@ export async function sharedThemes(
   db: AppDatabase,
   owner: string,
   now = new Date(),
+  boundOwner?: string,
 ) {
   const [{ targets }, rows, names] = await Promise.all([
-    directory(db, now),
+    directory(db, now, boundOwner),
     db
       .select()
       .from(f)
@@ -311,7 +313,8 @@ export async function sharedThemes(
     const target = targets.get(row.prospectId);
     if (
       target?.identity !== "linked" ||
-      (owner !== "all" &&
+      (!boundOwner &&
+        owner !== "all" &&
         !target.memberships.some((m) => m.shared || m.ownerId === owner))
     )
       continue;

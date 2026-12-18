@@ -141,6 +141,7 @@ export interface McpToolDefinition {
 }
 
 export const MCP_TOOLS: readonly McpToolDefinition[] = [
+  {name:"get_agent_access",description:"Check the connected agent name, permission scopes and founder restriction before planning. No token is returned.",requiredScope:"read:context",inputSchema:{type:"object",properties:{}}},
   ...weeklyTools,
   ...prospectTools,
   {
@@ -1428,20 +1429,34 @@ function summarizeCalendarCoverageStatus(syncNote: string | null | undefined) {
   return "not_checked";
 }
 
+const sharedLookups=new Set(["get_contact_relationship_context","get_company_relationship_context","get_contact_warnings"]);
+const personalTools=new Set(["get_agent_access",...sharedLookups,...weeklyTools.map(t=>t.name),...prospectTools.map(t=>t.name)]);
+function toolPermission(agent:AgentIdentityRecord,tool:McpToolDefinition){
+  const grant=verifyAgentPermissions(agent,tool.requiredScope);
+  if(!grant.allowed)return grant;
+  if(agent.founderUserId && !personalTools.has(tool.name))
+    return {allowed:false as const,reason:"Unavailable on a personal planning and research connection."};
+  if(!agent.founderUserId && tool.requiredScope==="write:intelligence")
+    return {allowed:false as const,reason:"Research writes require a founder-linked connection."};
+  return grant;
+}
 export function createDefaultMcpHandlers(agent: AgentIdentityRecord): McpToolHandlers {
   return {
+    async get_agent_access(){
+      return {connectionName:agent.name,connectionId:agent.id,mode:agent.founderUserId?"personal":"workspace",founderUserId:agent.founderUserId??null,founderEmail:agent.founderEmail??null,scopes:agent.scopes};
+    },
     ...Object.fromEntries(weeklyTools.map(({ name }) => [
       name,
       (args: Record<string, unknown>) => {
         if (!isDatabaseConfigured()) throw new Error("Database is not configured");
-        return runWeeklyTool(getDb(), name, args);
+        return runWeeklyTool(getDb(), name, args,new Date(),agent.founderUserId??undefined);
       },
     ])),
     ...Object.fromEntries(prospectTools.map(({ name }) => [
       name,
       (args: Record<string, unknown>) => {
         if (!isDatabaseConfigured()) throw new Error("Database is not configured");
-        return runProspectTool(getDb(), agent.id, name, args);
+        return runProspectTool(getDb(), agent.id, name, args,new Date(),agent.founderUserId??undefined);
       },
     ])),
     async list_breakfasts(args) {
@@ -2822,7 +2837,7 @@ export async function handleMcpJsonRpc(
 
   if (req.method === "tools/list") {
     const allowedTools = MCP_TOOLS.filter((tool) =>
-      verifyAgentPermissions(context.agent, tool.requiredScope).allowed,
+      toolPermission(context.agent,tool).allowed,
     ).map((tool) => ({
       name: tool.name,
       description: tool.description,
@@ -2859,7 +2874,7 @@ export async function handleMcpJsonRpc(
       };
     }
 
-    const perm = verifyAgentPermissions(context.agent, toolDef.requiredScope);
+    const perm = toolPermission(context.agent,toolDef);
     if (!perm.allowed) {
       await auditFn({
         actorType: "agent",
@@ -2868,7 +2883,7 @@ export async function handleMcpJsonRpc(
         entityType: "mcp_tool",
         entityId: toolName,
         outcome: "denied",
-        metadata: { requiredScope: toolDef.requiredScope, reason: perm.reason },
+        metadata: { requiredScope: toolDef.requiredScope, reason: perm.reason, founderUserId: context.agent.founderUserId ?? null },
       });
       return {
         status: 200,
@@ -2897,7 +2912,15 @@ export async function handleMcpJsonRpc(
     }
 
     try {
-      const result = await handler(args);
+      const founder=context.agent.founderUserId;
+      let scopedArgs=args;
+      if(founder && sharedLookups.has(toolName)){
+        if((args.viewingFounderId!==undefined && args.viewingFounderId!==founder)||
+           (args.viewingFounderEmail!==undefined && String(args.viewingFounderEmail).toLowerCase()!==context.agent.founderEmail?.toLowerCase()))
+          throw Error("This connection is restricted to its founder.");
+        scopedArgs={...args,viewingFounderId:founder};
+      }
+      const result = await handler(scopedArgs);
       await auditFn({
         actorType: "agent",
         actorAgentId: context.agent.id,
@@ -2905,6 +2928,7 @@ export async function handleMcpJsonRpc(
         entityType: "mcp_tool",
         entityId: toolName,
         outcome: "succeeded",
+        ...(founder ? {metadata:{founderUserId:founder}} : {}),
       });
       return {
         status: 200,

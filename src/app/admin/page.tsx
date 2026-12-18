@@ -71,6 +71,7 @@ export default async function AdminPage() {
             description: schema.agentIdentities.description,
             tokenPrefix: schema.agentIdentities.tokenPrefix,
             scopes: schema.agentIdentities.scopes,
+            founderUserId: schema.agentIdentities.founderUserId,
             revokedAt: schema.agentIdentities.revokedAt,
             lastUsedAt: schema.agentIdentities.lastUsedAt,
             createdAt: schema.agentIdentities.createdAt,
@@ -102,6 +103,7 @@ export default async function AdminPage() {
 
       agents = agentRows.map((r) => ({
         ...r,
+        founderName: r.founderUserId ? userMap.get(r.founderUserId) : undefined,
         revokedAt: r.revokedAt ? r.revokedAt.toISOString() : null,
         lastUsedAt: r.lastUsedAt ? r.lastUsedAt.toISOString() : null,
         createdAt: r.createdAt.toISOString(),
@@ -277,7 +279,7 @@ export default async function AdminPage() {
           </div>
         </details>
 
-        <AdminAgentsPanel initialAgents={agents} dbReady={dbReady} />
+        <AdminAgentsPanel founderName={founder?.name || founder?.email || ""} founderId={founder?.userId ?? null} initialAgents={agents} dbReady={dbReady} />
 
         <AdminAuditPanel initialEvents={auditEvents} dbReady={dbReady} />
       </div>

@@ -14,7 +14,7 @@ const timestamp = {
 const ownerId = {
   type: "string",
   format: "uuid",
-  description: "Founder ID. Shared prospects are included.",
+  description: "Founder ID. Personal connections only cover active owned or explicitly committed prospects.",
 };
 const channel = { type: "string", enum: ["linkedin", "web"] };
 const limit = { type: "integer", minimum: 1, maximum: 100, default: 25 };

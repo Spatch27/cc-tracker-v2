@@ -1,6 +1,8 @@
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { type AppDatabase, schema as s } from "@/db";
 import { isAccountOnHold } from "@/lib/gold-lists/rules";
+import { planWeeks } from "../plan-weeks";
+import { prospectKeys } from "./commitment-keys";
 import { normalizeLinkedinUrl } from "@/lib/urls";
 
 export interface Prospect {
@@ -10,6 +12,7 @@ export interface Prospect {
   company: string | null;
   linkedinUrl: string | null;
   identity: "linked" | "unlinked";
+  researchBasis?: "owned" | "weekly_commitment";
   memberships: {
     list: "gold" | "warm" | "breakfast";
     id: string;
@@ -35,7 +38,11 @@ function profile(raw: string | null) {
     return null;
   return "https://www.linkedin.com" + u.pathname;
 }
-export async function directory(db: AppDatabase, now: Date) {
+export async function directory(
+  db: AppDatabase,
+  now: Date,
+  boundOwner?: string,
+) {
   const p = s.folkPeopleLink,
     g = s.goldAccounts,
     c = s.goldAccountContacts,
@@ -164,18 +171,42 @@ export async function directory(db: AppDatabase, now: Date) {
       x.attendance === "no_show"
     )
       continue;
-    targets
-      .get("person:" + x.person)
-      ?.memberships.push({
-        list: "breakfast",
-        id: x.id,
-        ownerId: null,
-        label: x.label,
-        shared: true,
-      });
+    targets.get("person:" + x.person)?.memberships.push({
+      list: "breakfast",
+      id: x.id,
+      ownerId: null,
+      label: x.label,
+      shared: true,
+    });
   }
   for (const [key, p] of targets)
     if (!p.memberships.length) targets.delete(key);
+  if (boundOwner) {
+    // A shared membership is context, not a research assignment.
+    const w = s.weeklyCommitments;
+    const rows = await db
+      .select({ source: w.source, sourceId: w.sourceId })
+      .from(w)
+      .where(
+        and(
+          eq(w.ownerId, boundOwner),
+          eq(w.week, planWeeks(now).current),
+          inArray(w.status, ["open", "waiting"]),
+        ),
+      );
+    const committed = new Set((await prospectKeys(db, rows)).values());
+    for (const [id, p] of targets) {
+      if (p.memberships.some((m) => m.ownerId === boundOwner))
+        p.researchBasis = "owned";
+      else if (committed.has(id)) p.researchBasis = "weekly_commitment";
+      else targets.delete(id);
+    }
+    return {
+      targets,
+      aliases,
+      founders: founders.filter((f) => f.id === boundOwner),
+    };
+  }
   return { targets, aliases, founders };
 }
 export async function watchlist(
@@ -189,8 +220,9 @@ export async function watchlist(
     list?: string;
     withProfile?: boolean;
   },
+  boundOwner?: string,
 ) {
-  const { targets, founders } = await directory(db, now);
+  const { targets, founders } = await directory(db, now, boundOwner);
   const matches = [...targets.values()]
     .filter(
       (p) =>
@@ -198,7 +230,11 @@ export async function watchlist(
         p.memberships.some(
           (m) =>
             (!options.list || m.list === options.list) &&
-            (!options.ownerId || m.shared || m.ownerId === options.ownerId),
+            (boundOwner
+              ? m.ownerId === boundOwner ||
+                p.researchBasis === "weekly_commitment" ||
+                (!options.list && p.researchBasis === "owned")
+              : !options.ownerId || m.shared || m.ownerId === options.ownerId),
         ),
     )
     .sort((a, b) => (a.prospectId < b.prospectId ? -1 : 1));

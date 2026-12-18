@@ -10,6 +10,8 @@ export interface AgentListItem {
   description: string | null;
   tokenPrefix: string;
   scopes: string[];
+  founderUserId: string | null;
+  founderName?: string;
   revokedAt: string | null;
   lastUsedAt: string | null;
   createdAt: string;
@@ -17,18 +19,21 @@ export interface AgentListItem {
 
 export function AdminAgentsPanel({
   initialAgents,
+  founderName,
+  founderId,
   dbReady,
 }: {
   initialAgents: AgentListItem[];
+  founderName: string;
+  founderId: string | null;
   dbReady: boolean;
 }) {
   const [agents, setAgents] = useState<AgentListItem[]>(initialAgents);
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
+  const [personal, setPersonal] = useState(true);
   const [selectedScopes, setSelectedScopes] = useState<AgentScope[]>([
     "read:context",
-    "propose:research",
-    "draft:message",
   ]);
   const [newToken, setNewToken] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -51,6 +56,7 @@ export function AdminAgentsPanel({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           name,
+          mode: personal ? "personal" : "workspace",
           description: description || null,
           scopes: selectedScopes,
         }),
@@ -100,43 +106,26 @@ export function AdminAgentsPanel({
       <div className="rounded-xl border border-border bg-surface p-5 space-y-2.5">
         <div className="flex items-center justify-between gap-2">
           <h2 className="text-sm font-medium text-foreground">
-            Tracker MCP Server (Claude &amp; External Agents)
+            Agent connections
           </h2>
           <span className="rounded-full border border-border bg-surface-elevated px-2.5 py-0.5 text-[11px] font-mono text-muted">
             JSON-RPC 2.0
           </span>
         </div>
         <p className="text-xs text-muted leading-relaxed">
-          Connect Claude or external agents to{" "}
+          Connect an agent to{" "}
           <code className="font-mono text-foreground">/api/mcp</code> using{" "}
           <code className="font-mono text-foreground">
             Authorization: Bearer &lt;agent-token&gt;
           </code>
-          . Available tools are scoped dynamically to the token&apos;s granted
-          permissions:
+          . Call <code>get_agent_access</code> to check the connection and its
+          permissions.
         </p>
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1 text-[11px] font-mono text-muted">
-          <div className="rounded-lg border border-border bg-surface-elevated p-2.5">
-            <span className="text-foreground font-semibold block mb-1">
-              read:context
-            </span>
-            list_breakfasts, list_breakfast_invitees,
-            get_breakfast_preread_context, list_gold_accounts,
-            get_gold_account_context, get_proposal_status,
-            get_message_approval_status, get_prospect_watchlist,
-            get_prospect_intelligence, get_engagement_opportunities
-          </div>
-          <div className="rounded-lg border border-border bg-surface-elevated p-2.5">
-            <span className="text-foreground font-semibold block mb-1">
-              write / propose scopes
-            </span>
-            Prospect findings and checks (write:intelligence),
-            submit_research_proposal &amp; propose_invitee_status_change
-            (propose:research), submit_message_draft (draft:message),
-            report_message_execution (report:execution), log_outreach_activity
-            (log:activity), manage_follow_up_action (manage:actions)
-          </div>
-        </div>
+        <p className="text-xs text-warning">
+          All specialists using the same token share its permissions and appear
+          as one connection in the audit log. Check which specialists can use it
+          before enabling research writes.
+        </p>
       </div>
 
       {!dbReady && (
@@ -174,6 +163,38 @@ export function AdminAgentsPanel({
           <h2 className="text-sm font-medium">Issue Scoped Agent Token</h2>
         </div>
 
+        <label className="block text-sm">
+          Connection type
+          <select
+            className="mt-1 block rounded-lg bg-surface-elevated p-2 max-w-full"
+            disabled={busy}
+            value={personal ? "personal" : "workspace"}
+            onChange={(e) => {
+              setPersonal(e.target.value === "personal");
+              setSelectedScopes(["read:context"]);
+              setNewToken(null);
+              setError(null);
+            }}
+          >
+            <option value="personal">Personal · {founderName}</option>
+            <option value="workspace">Workspace · operational access</option>
+          </select>
+        </label>
+        {personal ? (
+          <p className="text-xs text-muted">
+            Works for {founderName}. Reads your weekly plan, risks and
+            opportunities, your research watchlist and shared relationship
+            context. Optional research writes cover active prospects you own or
+            have explicitly committed to this week. Issue a separate token for
+            each connection you want to attribute independently.
+          </p>
+        ) : (
+          <p className="text-xs text-warning">
+            Workspace credentials can access both founders’ work through the
+            selected permissions. Use only for existing operational workflows.
+            They cannot submit prospect research.
+          </p>
+        )}
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <div className="space-y-1.5">
             <label className="text-xs text-muted block">Agent Name</label>
@@ -182,7 +203,7 @@ export function AdminAgentsPanel({
               required
               value={name}
               onChange={(e) => setName(e.target.value)}
-              placeholder="e.g. Claude Preread Assistant"
+              placeholder="e.g. My research assistant"
               className="w-full rounded-lg border border-border bg-surface-elevated px-3 py-2 text-sm text-foreground focus:outline-none focus:border-accent"
             />
           </div>
@@ -201,18 +222,31 @@ export function AdminAgentsPanel({
         <div className="space-y-2">
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs text-muted">Allowed Scopes</span>
-            <button type="button" className="text-xs text-accent hover:underline"
-              onClick={() => setSelectedScopes(["read:context", "write:intelligence"])}>
-              Use prospect research permissions
-            </button>
+            {personal && (
+              <button
+                type="button"
+                className="text-xs text-accent hover:underline"
+                onClick={() =>
+                  setSelectedScopes(["read:context", "write:intelligence"])
+                }
+              >
+                Use prospect research permissions
+              </button>
+            )}
           </div>
           <div className="flex flex-wrap gap-2">
-            {AGENT_SCOPES.map((scope) => {
+            {AGENT_SCOPES.filter((s) =>
+              personal
+                ? s === "read:context" || s === "write:intelligence"
+                : s !== "write:intelligence",
+            ).map((scope) => {
               const checked = selectedScopes.includes(scope);
               return (
                 <button
                   key={scope}
                   type="button"
+                  disabled={busy || (personal && scope === "read:context")}
+                  aria-pressed={checked}
                   onClick={() => toggleScope(scope)}
                   className={`rounded-lg border px-2.5 py-1 text-xs font-mono transition-colors ${
                     checked
@@ -229,7 +263,13 @@ export function AdminAgentsPanel({
 
         <button
           type="submit"
-          disabled={busy || !dbReady || !name.trim() || selectedScopes.length === 0}
+          disabled={
+            busy ||
+            !dbReady ||
+            !founderId ||
+            !name.trim() ||
+            selectedScopes.length === 0
+          }
           className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-4 py-2 text-xs font-semibold text-accent-foreground disabled:opacity-40"
         >
           <Plus className="h-3.5 w-3.5" />
@@ -266,6 +306,14 @@ export function AdminAgentsPanel({
                       </span>
                     )}
                   </div>
+                  <p className="text-xs text-muted">
+                    {agent.founderUserId
+                      ? "Personal · " +
+                        (agent.founderUserId === founderId
+                          ? founderName
+                          : agent.founderName || "Other founder")
+                      : "Workspace · no founder restriction"}
+                  </p>
                   {agent.description && (
                     <p className="text-xs text-muted">{agent.description}</p>
                   )}
@@ -280,17 +328,19 @@ export function AdminAgentsPanel({
                   </p>
                 </div>
 
-                {!agent.revokedAt && (
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => handleRevoke(agent.id)}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-danger/40 bg-danger/10 px-3 py-1.5 text-xs text-danger hover:bg-danger/20"
-                  >
-                    <ShieldOff className="h-3.5 w-3.5" />
-                    Revoke
-                  </button>
-                )}
+                {!agent.revokedAt &&
+                  (!agent.founderUserId ||
+                    agent.founderUserId === founderId) && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => handleRevoke(agent.id)}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-danger/40 bg-danger/10 px-3 py-1.5 text-xs text-danger hover:bg-danger/20"
+                    >
+                      <ShieldOff className="h-3.5 w-3.5" />
+                      Revoke
+                    </button>
+                  )}
               </div>
             ))}
           </div>

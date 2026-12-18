@@ -35,6 +35,7 @@ export const agentIdentities = pgTable("agent_identities", {
   id: uuid("id").defaultRandom().primaryKey(),
   name: text("name").notNull(),
   description: text("description"),
+  founderUserId: uuid("founder_user_id").references(() => users.id),
   tokenHash: text("token_hash").notNull().unique(),
   tokenPrefix: text("token_prefix").notNull(),
   scopes: jsonb("scopes").$type<string[]>().notNull(),

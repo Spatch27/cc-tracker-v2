@@ -1,0 +1,2 @@
+ALTER TABLE "agent_identities" ADD COLUMN "founder_user_id" uuid;--> statement-breakpoint
+ALTER TABLE "agent_identities" ADD CONSTRAINT "agent_identities_founder_user_id_users_id_fk" FOREIGN KEY ("founder_user_id") REFERENCES "public"."users"("id") ON DELETE no action ON UPDATE no action;

@@ -2,6 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { eq } from "drizzle-orm";
 import { getDb, isDatabaseConfigured, schema } from "@/db";
 import { AGENT_SCOPES, type AgentScope } from "./agent-scopes";
+import { isEmailAllowlisted, parseAllowedEmails } from "./auth";
 import { sanitizeForAudit } from "./governance/audit";
 
 export { AGENT_SCOPES, type AgentScope };
@@ -10,6 +11,8 @@ export interface AgentIdentityRecord {
   id: string;
   name: string;
   scopes: string[];
+  founderUserId?: string | null;
+  founderEmail?: string;
   revokedAt: Date | null;
 }
 
@@ -54,12 +57,18 @@ export function createAgentToken(): {
 export function verifyAgentPermissions(
   agent: AgentIdentityRecord | null,
   requiredScope: AgentScope,
-): { allowed: true; agent: AgentIdentityRecord } | { allowed: false; status: 401 | 403; reason: string } {
+):
+  | { allowed: true; agent: AgentIdentityRecord }
+  | { allowed: false; status: 401 | 403; reason: string } {
   if (!agent) {
     return { allowed: false, status: 401, reason: "Invalid agent token" };
   }
   if (agent.revokedAt !== null) {
-    return { allowed: false, status: 403, reason: "Agent identity has been revoked" };
+    return {
+      allowed: false,
+      status: 403,
+      reason: "Agent identity has been revoked",
+    };
   }
   if (!agent.scopes.includes(requiredScope)) {
     return {
@@ -73,7 +82,9 @@ export function verifyAgentPermissions(
 
 export function createDrizzleAgentRepository(): AgentRepository {
   return {
-    async findByTokenHash(tokenHash: string): Promise<AgentIdentityRecord | null> {
+    async findByTokenHash(
+      tokenHash: string,
+    ): Promise<AgentIdentityRecord | null> {
       if (!isDatabaseConfigured()) return null;
       const db = getDb();
       const [row] = await db
@@ -81,12 +92,31 @@ export function createDrizzleAgentRepository(): AgentRepository {
           id: schema.agentIdentities.id,
           name: schema.agentIdentities.name,
           scopes: schema.agentIdentities.scopes,
+          founderUserId: schema.agentIdentities.founderUserId,
+          email: schema.users.email,
+          active: schema.users.isActive,
           revokedAt: schema.agentIdentities.revokedAt,
         })
         .from(schema.agentIdentities)
+        .leftJoin(
+          schema.users,
+          eq(schema.users.id, schema.agentIdentities.founderUserId),
+        )
         .where(eq(schema.agentIdentities.tokenHash, tokenHash))
         .limit(1);
-      return row ?? null;
+      if (!row) return null;
+      const { email, active, ...agent } = row;
+      if (!agent.founderUserId) return agent;
+      if (
+        !active ||
+        !email ||
+        !isEmailAllowlisted(
+          email,
+          parseAllowedEmails(process.env.ALLOWED_FOUNDER_EMAILS),
+        )
+      )
+        return null;
+      return { ...agent, founderEmail: email };
     },
     async touchLastUsed(agentId: string): Promise<void> {
       if (!isDatabaseConfigured()) return;
@@ -141,6 +171,9 @@ export async function authenticateAgentHeader(
 
   const tokenHash = hashToken(rawToken);
   const agent = await repo.findByTokenHash(tokenHash);
+  // Personal tokens use the founder-aware MCP handlers, never the generic REST routes.
+  if (agent?.founderUserId)
+    throw new AgentAuthError("Use the personal MCP connection", 403);
   const verdict = verifyAgentPermissions(agent, requiredScope);
 
   if (!verdict.allowed) {

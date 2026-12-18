@@ -555,18 +555,16 @@ it("only offers live unplanned posts, separates personal decisions and supplies 
     expect(await opportunities({ kind: "linkedin" })).toMatchObject({
       total: 1,
     });
-    await db
-      .insert(s.weeklyCommitments)
-      .values({
-        week: planWeeks(now).current,
-        source: "linkedin",
-        sourceId: post.id,
-        ownerId: owner,
-        updatedBy: owner,
-        subject: "Test",
-        action: "Review",
-        outcome: "Reply",
-      });
+    await db.insert(s.weeklyCommitments).values({
+      week: planWeeks(now).current,
+      source: "linkedin",
+      sourceId: post.id,
+      ownerId: owner,
+      updatedBy: owner,
+      subject: "Test",
+      action: "Review",
+      outcome: "Reply",
+    });
     expect(await opportunities({ kind: "linkedin" })).toMatchObject({
       total: 0,
     });
@@ -602,5 +600,110 @@ it("requires read:context for discovery and invocation of all three weekly tools
         expect(res.body?.error).toMatchObject({ code: -32003 });
       }
     }
+  }
+});
+
+it("limits personal research to owned or explicitly planned people and rechecks after handover", async () => {
+  const [b] = await db
+    .insert(s.users)
+    .values({ email: "other@example.org" })
+    .returning();
+  const personal = (name: string, args: unknown = {}, founder = b.id) =>
+    runProspectTool(db, agent, name, args, now, founder);
+  await db.update(s.warmListItems).set({ sharedWithBothFounders: true });
+  expect(await personal(list)).toMatchObject({ total: 0 });
+  expect(await personal(list, {}, owner)).toMatchObject({ total: 2 });
+  await expect(personal(list, { ownerId: owner })).rejects.toThrow(
+    "restricted",
+  );
+  await expect(personal(opps, { ownerId: owner })).rejects.toThrow(
+    "restricted",
+  );
+  await expect(personal(read, { prospectId: key })).rejects.toThrow("inactive");
+  await expect(personal(submit, finding())).rejects.toThrow("inactive");
+  const [inv] = await db.select().from(s.breakfastInvitations);
+  await db
+    .insert(s.weeklyCommitments)
+    .values({
+      week: planWeeks(now).current,
+      ownerId: b.id,
+      updatedBy: b.id,
+      source: "invitation",
+      sourceId: inv.id,
+      subject: "Review",
+      action: "Ask",
+      outcome: "Reply",
+    });
+  expect(await personal(list)).toMatchObject({
+    total: 1,
+    items: [{ prospectId: key, researchBasis: "weekly_commitment" }],
+  });
+  expect(
+    await personal("batch_submit_prospect_findings", {
+      items: [finding(), { ...finding(), prospectId: unlinked }],
+    }),
+  ).toMatchObject({ results: [{ status: "created" }, { status: "error" }] });
+  const record = {
+    prospectId: unlinked,
+    channel: "linkedin",
+    status: "complete",
+    checkedAt: time(1),
+    runId: "personal",
+    findingCount: 0,
+  };
+  await expect(personal(check, record)).rejects.toThrow("inactive");
+  expect(
+    await personal(check, { items: [{ ...record, prospectId: key }, record] }),
+  ).toMatchObject({ results: [{ status: "recorded" }, { status: "error" }] });
+  expect(await personal(opps)).toMatchObject({ items: [{ prospectId: key }] });
+  await db.update(s.weeklyCommitments).set({ status: "parked" });
+  expect(await personal(list)).toMatchObject({ total: 0 });
+  await db.update(s.weeklyCommitments).set({ status: "open", ownerId: owner });
+  expect(await personal(opps)).toMatchObject({ items: [] });
+  await expect(personal(submit, finding())).rejects.toThrow("inactive");
+  expect(await db.select().from(s.prospectFindings)).toHaveLength(1);
+  expect(await db.select().from(s.prospectChecks)).toHaveLength(1);
+});
+it("requires a personal credential for writes and never exposes unrelated workspace tools to personal credentials", async () => {
+  for (const [founderUserId, scopes] of [
+    [null, ["read:context", "write:intelligence"]],
+    [owner, ["read:context"]],
+    [owner, ["read:context", "write:intelligence"]],
+  ] as const) {
+    const ctx = {
+      agent: {
+        id: agent,
+        name: "Connection",
+        scopes: [...scopes],
+        founderUserId,
+        revokedAt: null,
+      },
+      recordAudit: vi.fn(),
+    };
+    const rpc = (method: string, params = {}) =>
+      handleMcpJsonRpc({ jsonrpc: "2.0", id: 1, method, params }, ctx);
+    const tools = (
+      (await rpc("tools/list")).body?.result as { tools: { name: string }[] }
+    ).tools.map((t) => t.name);
+    expect(tools.includes(submit)).toBe(
+      !!founderUserId && ctx.agent.scopes.includes("write:intelligence"),
+    );
+    expect(tools.includes("get_weekly_briefing")).toBe(!founderUserId);
+    expect(tools).toContain("get_contact_warnings");
+    expect(tools).toContain("get_agent_access");
+    if (!tools.includes(submit))
+      expect(
+        (await rpc("tools/call", { name: submit, arguments: finding() })).body
+          ?.error,
+      ).toMatchObject({ code: -32003 });
+    if (founderUserId)
+      expect(
+        (
+          await rpc("tools/call", {
+            name: "get_weekly_briefing",
+            arguments: {},
+          })
+        ).body?.error,
+      ).toMatchObject({ code: -32003 });
   }
 });

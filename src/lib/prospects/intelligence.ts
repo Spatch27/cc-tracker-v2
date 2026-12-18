@@ -244,9 +244,14 @@ function present(row: typeof f.$inferSelect) {
     })),
   };
 }
-async function intelligence(db: AppDatabase, args: unknown, now: Date) {
+async function intelligence(
+  db: AppDatabase,
+  args: unknown,
+  now: Date,
+  boundOwner?: string,
+) {
   const v = parse(history, args),
-    d = await directory(db, now);
+    d = await directory(db, now, boundOwner);
   validTarget(d, v.prospectId);
   // Keep provisional evidence labelled separately after a confirmed Warm link.
   const ids = [
@@ -270,24 +275,31 @@ async function intelligence(db: AppDatabase, args: unknown, now: Date) {
     .limit(10);
   return {
     prospect: d.targets.get(v.prospectId),
-    checks: checks.map(c=>({...c, provisional:c.prospectId.startsWith("warm:")})),
-    items: rows
-      .slice(0, v.limit)
-      .map((row) => ({
-        ...present(row),
-        provisional: row.prospectId.startsWith("warm:"),
-      })),
+    checks: checks.map((c) => ({
+      ...c,
+      provisional: c.prospectId.startsWith("warm:"),
+    })),
+    items: rows.slice(0, v.limit).map((row) => ({
+      ...present(row),
+      provisional: row.prospectId.startsWith("warm:"),
+    })),
     nextOffset: rows.length > v.limit ? v.offset + v.limit : null,
   };
 }
-async function engagement(db: AppDatabase, args: unknown, now: Date) {
+async function engagement(
+  db: AppDatabase,
+  args: unknown,
+  now: Date,
+  boundOwner?: string,
+) {
   const v = parse(opportunities, args),
-    d = await directory(db, now);
+    d = await directory(db, now, boundOwner);
   const ids = [...d.targets.values()]
     .filter(
       (x) =>
         x.identity === "linked" &&
-        (!v.ownerId ||
+        (boundOwner ||
+          !v.ownerId ||
           x.memberships.some((m) => m.ownerId === v.ownerId || m.shared)),
     )
     .map((x) => x.prospectId);
@@ -308,12 +320,10 @@ async function engagement(db: AppDatabase, args: unknown, now: Date) {
         .offset(v.offset)
     : [];
   return {
-    items: rows
-      .slice(0, v.limit)
-      .map((row) => ({
-        ...present(row),
-        prospect: d.targets.get(row.prospectId),
-      })),
+    items: rows.slice(0, v.limit).map((row) => ({
+      ...present(row),
+      prospect: d.targets.get(row.prospectId),
+    })),
     nextOffset: rows.length > v.limit ? v.offset + v.limit : null,
   };
 }
@@ -323,15 +333,24 @@ export async function runProspectTool(
   name: string,
   args: unknown,
   now = new Date(),
+  boundOwner?: string,
 ) {
   try {
+    if (
+      boundOwner &&
+      args &&
+      typeof args === "object" &&
+      "ownerId" in args &&
+      args.ownerId !== boundOwner
+    )
+      throw new Invalid("This connection is restricted to its founder.");
     switch (name) {
       case "get_prospect_watchlist":
-        return await watchlist(db, now, parse(watch, args));
+        return await watchlist(db, now, parse(watch, args), boundOwner);
       case "submit_prospect_finding":
         return await storeFinding(
           db,
-          await directory(db, now),
+          await directory(db, now, boundOwner),
           agentId,
           args,
           now,
@@ -342,7 +361,7 @@ export async function runProspectTool(
         if (checks && !(args && typeof args === "object" && "items" in args))
           return await recordCheck(
             db,
-            await directory(db, now),
+            await directory(db, now, boundOwner),
             agentId,
             args,
             now,
@@ -351,7 +370,7 @@ export async function runProspectTool(
           z.object({ items: z.array(z.unknown()).min(1).max(50) }).strict(),
           args,
         );
-        const d = await directory(db, now),
+        const d = await directory(db, now, boundOwner),
           results = [];
         for (const [index, item] of items.entries()) {
           try {
@@ -375,9 +394,9 @@ export async function runProspectTool(
       }
 
       case "get_prospect_intelligence":
-        return await intelligence(db, args, now);
+        return await intelligence(db, args, now, boundOwner);
       case "get_engagement_opportunities":
-        return await engagement(db, args, now);
+        return await engagement(db, args, now, boundOwner);
       default:
         throw new Invalid("Unknown prospect tool.");
     }

@@ -444,3 +444,60 @@ it("keeps the weekly plan read-only, resolves explicit identities and rejects am
     vi.unstubAllEnvs();
   }
 });
+
+it("binds the founder across all weekly reads and leaves unassigned work out", async () => {
+  vi.stubEnv(
+    "ALLOWED_FOUNDER_EMAILS",
+    "first@test.example,second@test.example",
+  );
+  try {
+    await warm({ nextFollowUpDate: ago(2), sharedWithBothFounders: true });
+    const [w] = await db.select().from(s.warmListItems);
+    const tool = (
+      name: Parameters<typeof runWeeklyTool>[1],
+      args: unknown = {},
+      id = owner,
+    ) => runWeeklyTool(db, name, args, now, id);
+    for (const n of [
+      "get_weekly_plan",
+      "get_weekly_risks",
+      "get_weekly_opportunities",
+    ] as const) {
+      await expect(
+        tool(n, { ownerEmail: "second@test.example" }),
+      ).rejects.toThrow("restricted");
+      await expect(tool(n, { ownerUserId: other })).rejects.toThrow(
+        "restricted",
+      );
+      expect(await tool(n)).toMatchObject({ ownerUserId: owner });
+    }
+    expect(await tool("get_weekly_risks")).toMatchObject({ total: 0 });
+    await db
+      .insert(s.weeklyCommitments)
+      .values({
+        week: "2026-12-14",
+        ownerId: other,
+        updatedBy: owner,
+        source: "warm",
+        sourceId: w.id,
+        subject: "Check",
+        action: "Review",
+        outcome: "Contact",
+      });
+    expect(await tool("get_weekly_plan")).toMatchObject({ total: 0 });
+    expect(await tool("get_weekly_plan", {}, other)).toMatchObject({
+      total: 1,
+    });
+    expect(await tool("get_weekly_risks", {}, other)).toMatchObject({
+      total: 1,
+    });
+    expect(await tool("get_weekly_risks")).toMatchObject({ total: 0 });
+    await db
+      .update(s.users)
+      .set({ isActive: false })
+      .where(eq(s.users.id, owner));
+    await expect(tool("get_weekly_plan")).rejects.toThrow("restricted");
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});

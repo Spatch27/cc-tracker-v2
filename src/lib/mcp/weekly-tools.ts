@@ -1,8 +1,9 @@
-import { eq, inArray } from "drizzle-orm";
+import { prospectKeys } from "../prospects/commitment-keys";
+import { eq } from "drizzle-orm";
 import { z } from "zod";
 import { schema as s, type AppDatabase } from "@/db";
 import { parseAllowedEmails } from "../auth";
-import { readPlan, type Plan } from "../weekly-plan";
+import { readPlan } from "../weekly-plan";
 import { loadWeeklyInsights } from "../weekly-insights";
 import { weeklySelection } from "../weekly-selection";
 import { founderPosts, sharedThemes } from "../prospects/research";
@@ -13,12 +14,13 @@ const common = {
     type: "string",
     format: "uuid",
     description:
-      "Active founder ID. Use either this or ownerEmail. Omit both for the team without personal dismissals.",
+      "Active founder ID. Use either this or ownerEmail. Omit both for your bound founder, or team on workspace connections.",
   },
   ownerEmail: {
     type: "string",
     format: "email",
-    description: "Active founder email. Includes shared work.",
+    description:
+      "Founder email. A personal connection can only select its own founder.",
   },
   offset: { type: "integer", minimum: 0, default: 0 },
   limit: { type: "integer", minimum: 1, maximum: 50, default: 20 },
@@ -87,7 +89,7 @@ const schemas = {
     .extend({ kind: z.enum(kinds).default("all") })
     .strict(),
 };
-type Row = Plan["rows"][number];
+
 function page<T>(items: T[], input: { offset: number; limit: number }) {
   const end = input.offset + input.limit;
   return {
@@ -97,54 +99,17 @@ function page<T>(items: T[], input: { offset: number; limit: number }) {
   };
 }
 
-// Resolve explicit links only. A company or free-text commitment does not identify a person.
-async function prospectKeys(db: AppDatabase, rows: Row[]) {
-  const keys = new Map<string, string>();
-  const ids = (kind: string) =>
-    rows.flatMap((r) =>
-      r.source === kind && r.sourceId && !r.suppressed ? [r.sourceId] : [],
-    );
-  await Promise.all(
-    (["warm", "invitation", "followup", "linkedin"] as const).map(
-      async (kind) => {
-        const selected = ids(kind);
-        if (!selected.length) return;
-        if (kind === "linkedin") {
-          const f = s.prospectFindings;
-          for (const r of await db
-            .select({ id: f.id, key: f.prospectId })
-            .from(f)
-            .where(inArray(f.id, selected)))
-            keys.set(kind + ":" + r.id, r.key);
-          return;
-        }
-        const t = {
-          warm: s.warmListItems,
-          invitation: s.breakfastInvitations,
-          followup: s.followUpActions,
-        }[kind];
-        for (const r of await db
-          .select({ id: t.id, person: t.folkPersonLinkId })
-          .from(t)
-          .where(inArray(t.id, selected))) {
-          if (r.person) keys.set(kind + ":" + r.id, "person:" + r.person);
-          else if (kind === "warm") keys.set(kind + ":" + r.id, "warm:" + r.id);
-        }
-      },
-    ),
-  );
-  return keys;
-}
 export async function runWeeklyTool(
   db: AppDatabase,
   name: Tool,
   args: unknown,
   now = new Date(),
+  boundOwner?: string,
 ) {
   const parsed = schemas[name].safeParse(args);
   if (!parsed.success || (parsed.data.ownerEmail && parsed.data.ownerUserId))
     throw Error(
-      "Invalid weekly filters. Use one founder email or ID, or omit both for the team.",
+      "Invalid weekly filters. Use one founder email or ID, or omit both for the default view.",
     );
   const input = parsed.data;
   const allowed = parseAllowedEmails(process.env.ALLOWED_FOUNDER_EMAILS);
@@ -158,9 +123,19 @@ export async function runWeeklyTool(
   const founder = founders.find(
     (f) =>
       allowed.includes(f.email.toLowerCase()) &&
-      (input.ownerUserId === f.id ||
-        input.ownerEmail?.toLowerCase() === f.email.toLowerCase()),
+      (boundOwner
+        ? boundOwner === f.id
+        : input.ownerUserId === f.id ||
+          input.ownerEmail?.toLowerCase() === f.email.toLowerCase()),
   );
+  if (
+    boundOwner &&
+    (!founder ||
+      (input.ownerUserId && input.ownerUserId !== boundOwner) ||
+      (input.ownerEmail &&
+        input.ownerEmail.toLowerCase() !== founder.email.toLowerCase()))
+  )
+    throw Error("This connection is restricted to its founder.");
   if (!founder && (input.ownerEmail || input.ownerUserId))
     throw Error("Unknown or inactive founder.");
   const owner = founder?.id ?? "all";
@@ -177,6 +152,7 @@ export async function runWeeklyTool(
       timeZone: "Europe/London",
       generatedAt: now.toISOString(),
       ownerUserId: owner,
+      connectionMode: boundOwner ? "personal" : "workspace",
       view: founder ? "personal" : "team_without_personal_filters",
     };
     const rows = plan.rows.filter((r) => r.week === week);
@@ -209,15 +185,16 @@ export async function runWeeklyTool(
         ? loadWeeklyInsights(db, founder?.id ?? null, now)
         : undefined,
       opportunities && (kind === "all" || kind === "linkedin")
-        ? founderPosts(db, founder?.id ?? null, now)
+        ? founderPosts(db, founder?.id ?? null, now, boundOwner)
         : [],
       opportunities && (kind === "all" || kind === "theme")
-        ? sharedThemes(db, owner, now)
+        ? sharedThemes(db, owner, now, boundOwner)
         : undefined,
     ]);
     const relationships = weeklySelection(report, owner, rows)
       .filter(
         (x) =>
+          (!boundOwner || x.ownerId === boundOwner) &&
           !x.dismissed &&
           x.category === (opportunities ? "Opportunities" : "Risks"),
       )
@@ -236,7 +213,8 @@ export async function runWeeklyTool(
           !rows.some(
             (r) => r.source === "linkedin" && r.sourceId === post.id,
           ) &&
-          (!founder ||
+          (boundOwner ||
+            !founder ||
             post.prospect.memberships.some(
               (m) => m.shared || m.ownerId === owner,
             )),

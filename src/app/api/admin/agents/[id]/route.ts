@@ -1,4 +1,4 @@
-import { eq } from "drizzle-orm";
+import { and, eq, isNull, or } from "drizzle-orm";
 import { getDb, isDatabaseConfigured, schema } from "@/db";
 import { errorResponse } from "@/lib/api-auth";
 import { requireFounderSession } from "@/lib/auth";
@@ -19,12 +19,22 @@ export async function DELETE(
       );
     }
 
+    if (!founder.userId)
+      return Response.json({ error: "Founder unavailable." }, { status: 403 });
     const { id } = await context.params;
     const db = getDb();
     const [agent] = await db
       .update(schema.agentIdentities)
       .set({ revokedAt: new Date() })
-      .where(eq(schema.agentIdentities.id, id))
+      .where(
+        and(
+          eq(schema.agentIdentities.id, id),
+          or(
+            isNull(schema.agentIdentities.founderUserId),
+            eq(schema.agentIdentities.founderUserId, founder.userId),
+          ),
+        ),
+      )
       .returning({
         id: schema.agentIdentities.id,
         name: schema.agentIdentities.name,
@@ -32,7 +42,10 @@ export async function DELETE(
       });
 
     if (!agent) {
-      return Response.json({ error: "Agent identity not found" }, { status: 404 });
+      return Response.json(
+        { error: "Agent identity not found" },
+        { status: 404 },
+      );
     }
 
     await recordAuditEvent({
