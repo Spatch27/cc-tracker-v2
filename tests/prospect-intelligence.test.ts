@@ -12,7 +12,7 @@ import {
   researchHistory,
   decidePost,
 } from "@/lib/prospects/research";
-import { saveCommitment, planWeeks } from "@/lib/weekly-plan";
+import { saveCommitment, planWeeks, readPlan } from "@/lib/weekly-plan";
 import { prospectTools } from "@/lib/mcp/prospect-tools";
 const now = new Date("2026-12-18T03:00Z");
 const time = (hours: number) => new Date(+now - hours * 3600000).toISOString();
@@ -412,6 +412,33 @@ it("allows one shared weekly commitment per live post and never logs outreach", 
     ).rejects.toThrow("no longer available");
     await db.update(s.folkPeopleLink).set({ contactSuppressed: true });
     expect(await founderPosts(db, owner, now)).toHaveLength(0);
+    const row = (await readPlan(db, now)).rows.find(
+      (r) => r.sourceId === post.id,
+    )!;
+    expect(row.suppressed).toBe(true);
+    const edit = {
+      mode: "edit",
+      id: row.id,
+      revision: row.revision,
+      week: create.week,
+      ownerId: owner,
+      subject: create.subject,
+      action: create.action,
+      outcome: create.outcome,
+      status: "open",
+      evidence: "",
+    };
+    await expect(saveCommitment(db, owner, edit, now)).rejects.toThrow(
+      "Do not contact",
+    );
+    expect(
+      await saveCommitment(
+        db,
+        owner,
+        { ...edit, status: "parked", evidence: "Suppressed" },
+        now,
+      ),
+    ).toMatchObject({ status: "parked" });
     await expect(saveCommitment(db, owner, create, now)).rejects.toThrow(
       "no longer available",
     );

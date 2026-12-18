@@ -29,6 +29,20 @@ async function suppressedSources(db: AppDatabase) {
       for (const row of rows) blocked.add(kind + ":" + row.id);
     }),
   );
+  // LinkedIn commitments reference a finding, which stores a namespaced person ID.
+  const finding = schema.prospectFindings;
+  const posts = await db
+    .selectDistinct({ id: finding.id })
+    .from(table)
+    .innerJoin(finding, eq(table.sourceId, finding.id))
+    .innerJoin(
+      person,
+      eq(finding.prospectId, sql`'person:' || ${person.id}::text`),
+    )
+    .where(
+      and(eq(table.source, "linkedin"), eq(person.contactSuppressed, true)),
+    );
+  for (const post of posts) blocked.add("linkedin:" + post.id);
   return blocked;
 }
 
