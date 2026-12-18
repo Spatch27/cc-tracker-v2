@@ -4,14 +4,39 @@ import Link from "next/link";
 import type { SharedThemes } from "@/lib/prospects/research";
 import { dateLabel } from "./research-history";
 
+const reviewLabels = {
+  job_move: [
+    "Possible job move",
+    "Verify the role change before any outreach",
+    "Decide whether to update the relationship and research a successor",
+  ],
+  reconnection: [
+    "Reason to reconnect",
+    "Check recent contact and consider a personal reconnection",
+    "Agree whether there is a reason for a conversation",
+  ],
+  commercial: [
+    "Commercial signal",
+    "Check the signal against the account and relationship history",
+    "Decide whether the evidence warrants a conversation",
+  ],
+  context: [
+    "Account news",
+    "Review the news and its relevance to this relationship",
+    "Decide whether this changes the account plan",
+  ],
+};
 export function SharedThemePanel({
   owner,
   onPlan,
+  onReview,
 }: {
   owner: string;
   onPlan: (label: string) => void;
+  onReview: (subject: string, action: string, outcome: string) => void;
 }) {
   const [data, setData] = useState<SharedThemes | null>();
+  const [maxReviews, setMaxReviews] = useState(3);
   const [limit, setLimit] = useState(3);
   const [retry, setRetry] = useState(0);
   useEffect(() => {
@@ -33,18 +58,18 @@ export function SharedThemePanel({
   }, [owner, retry]);
   return (
     <section
-      aria-label="Shared prospect themes"
+      aria-label="Prospect research"
       className="space-y-3 rounded-xl border border-border bg-surface p-4 text-sm"
     >
       <h3 className="font-semibold">
-        Shared prospect themes{" "}
+        Prospect research{" "}
         <span className="text-xs font-normal text-muted">· Last 90 days</span>
       </h3>
       {data === undefined ? (
-        <p role="status">Loading themes…</p>
+        <p role="status">Loading research…</p>
       ) : data === null ? (
         <p role="alert">
-          Themes unavailable.{" "}
+          Research unavailable.{" "}
           <button
             className="text-accent"
             onClick={() => {
@@ -57,12 +82,99 @@ export function SharedThemePanel({
         </p>
       ) : (
         <>
+          <div className="flex flex-wrap gap-x-5 gap-y-1 text-sm">
+            <span>
+              <strong>{data.coverage.checked}</strong> checked
+            </span>
+            <span>
+              <strong>{data.coverage.withFindings}</strong> with findings
+            </span>
+            <span className="text-muted">
+              {data.coverage.partialChannels} partial ·{" "}
+              {data.coverage.failedChannels} failed channel checks
+            </span>
+          </div>
           <p className="text-xs text-muted">
-            {data.covered === 1
-              ? "1 linked prospect has"
-              : data.covered + " linked prospects have"}{" "}
-            research in this view. A theme needs at least two prospects and two
-            distinct sources.
+            Linked prospects only. Checked means at least one channel’s latest
+            check was complete. Findings include older evidence within 90 days.
+          </p>
+          <h4 className="font-medium">
+            Research to review · {data.reviews.length}
+          </h4>
+          {!data.reviews.length && (
+            <p className="text-muted">No current research to review.</p>
+          )}
+          {data.reviews.slice(0, maxReviews).map((item) => {
+            const [label, action, outcome] = reviewLabels[item.signal];
+            return (
+              <article
+                key={item.id}
+                className="rounded-lg border border-border p-3 space-y-2 [overflow-wrap:anywhere]"
+              >
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                  <span className="text-xs font-semibold text-accent">
+                    {label}
+                  </span>
+                  <Link
+                    className="font-semibold hover:underline"
+                    href={"/contacts/" + item.person}
+                  >
+                    {item.name}
+                    {item.company ? " · " + item.company : ""} →
+                  </Link>
+                </div>
+                {item.reports.map((r, i) => (
+                  <p key={i}>{r.summary}</p>
+                ))}
+                {item.interpretation && (
+                  <p className="text-muted">
+                    Interpretation · {item.interpretation}
+                  </p>
+                )}
+                {item.signal === "job_move" && (
+                  <p className="text-warning">
+                    Verify the role before outreach. The employer shown is the
+                    tracker record.
+                  </p>
+                )}
+                <div className="flex flex-wrap justify-between items-center gap-2 text-xs">
+                  <span className="text-muted">
+                    <a
+                      href={item.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="text-accent hover:underline"
+                    >
+                      {item.author} ↗
+                    </a>{" "}
+                    · {dateLabel(item.published)} · Review by{" "}
+                    {dateLabel(item.until)}
+                  </span>
+                  <button
+                    className="rounded-lg bg-accent px-3 py-2 font-semibold text-black"
+                    onClick={() =>
+                      onReview(item.name + " · " + label, action, outcome)
+                    }
+                  >
+                    Add to plan
+                  </button>
+                </div>
+              </article>
+            );
+          })}
+          {maxReviews < data.reviews.length && (
+            <button
+              className="text-accent"
+              onClick={() => setMaxReviews((n) => n + 5)}
+            >
+              Show more research ({data.reviews.length - maxReviews})
+            </button>
+          )}
+          <h4 className="font-medium border-t border-border pt-3">
+            Shared prospect themes
+          </h4>
+          <p className="text-xs text-muted">
+            A theme needs at least two prospects and two distinct sources.
           </p>
           {!data.themes.length ? (
             <p>No shared themes yet.</p>

@@ -33,7 +33,7 @@ const statusLabels = {
 } as const;
 const weeks = ["current", "previous"] as const;
 const statuses = ["open", "waiting", "moved", "parked"] as const;
-const kinds = ["all", "relationship", "linkedin", "theme"] as const;
+const kinds = ["all", "relationship", "linkedin", "theme", "research"] as const;
 export const weeklyTools = [
   {
     name: "get_weekly_plan",
@@ -59,7 +59,7 @@ export const weeklyTools = [
   {
     name: "get_weekly_opportunities",
     description:
-      "Read current relationship opportunities, LinkedIn posts awaiting review and shared research themes. Suggestions only. Themes do not establish intent. Follow nextOffset.",
+      "Read current relationship opportunities, LinkedIn posts awaiting review, individual research for review (kind research) and shared research themes. Verify job moves before any outreach. Suggestions only. Themes do not establish intent. Follow nextOffset.",
     requiredScope: "read:context",
     inputSchema: {
       type: "object",
@@ -187,7 +187,8 @@ export async function runWeeklyTool(
       opportunities && (kind === "all" || kind === "linkedin")
         ? founderPosts(db, founder?.id ?? null, now, boundOwner)
         : [],
-      opportunities && (kind === "all" || kind === "theme")
+      opportunities &&
+      (kind === "all" || kind === "theme" || kind === "research")
         ? sharedThemes(db, owner, now, boundOwner)
         : undefined,
     ]);
@@ -225,22 +226,32 @@ export async function runWeeklyTool(
         source: "linkedin",
         sourceId: post.id,
       }));
-    const themes = (research?.themes ?? []).map(({ items, ...theme }) => ({
-      ...theme,
-      kind: "theme",
-      evidence: items.slice(0, 3).map(({ person, name, url, published }) => ({
-        prospectId: "person:" + person,
-        name,
-        url,
-        published,
-      })),
-      moreEvidence: items.length > 3,
-    }));
-    const items = [...relationships, ...linked, ...themes];
+    const themes = (kind === "research" ? [] : (research?.themes ?? [])).map(
+      ({ items, ...theme }) => ({
+        ...theme,
+        kind: "theme",
+        evidence: items.slice(0, 3).map(({ person, name, url, published }) => ({
+          prospectId: "person:" + person,
+          name,
+          url,
+          published,
+        })),
+        moreEvidence: items.length > 3,
+      }),
+    );
+    const reviews =
+      kind === "theme"
+        ? []
+        : (research?.reviews ?? []).map((item) => ({
+            ...item,
+            kind: "research",
+          }));
+    const items = [...relationships, ...linked, ...reviews, ...themes];
     return {
       ...context,
       incompleteHistoryCount: report?.incomplete ?? null,
       researchCoverage: research?.covered ?? null,
+      researchCoverageDetails: research?.coverage ?? null,
       ...page(items, input),
     };
   } catch {

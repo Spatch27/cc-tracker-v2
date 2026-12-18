@@ -724,6 +724,7 @@ export const weeklyCommitments = pgTable("weekly_commitments", {
 ]);
 
 export interface ProspectAssessment {
+  signal?: "job_move" | "reconnection" | "commercial";
   observedAt: string;
   summary: string;
   interpretation?: string;

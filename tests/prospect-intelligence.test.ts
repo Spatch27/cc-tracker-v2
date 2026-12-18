@@ -486,6 +486,135 @@ const articleFor = (prospectId: string, days = 40) => ({
   themes: [" ai "],
   commentAngle: undefined,
 });
+it("separates the observation error from publication and expiry boundaries in batches", async () => {
+  const web = articleFor(key, 28);
+  const result = await call("batch_submit_prospect_findings", {
+    items: [
+      { ...web, observedAt: new Date(+now + 33000).toISOString() },
+      {
+        ...web,
+        observedAt: new Date(+now + 24000).toISOString(),
+        relevantUntil: time(-48),
+      },
+      { ...web, observedAt: time(29 * 24) },
+      { ...web, relevantUntil: web.publishedAt },
+      {
+        ...web,
+        relevantUntil: new Date(+now + 48 * 3600000 + 1).toISOString(),
+      },
+      { ...web, relevantUntil: time(-48), observedAt: now.toISOString() },
+    ],
+  });
+  expect(result).toMatchObject({
+    results: [
+      ...[
+        "observedAt",
+        "observedAt",
+        "publishedAt",
+        "after publishedAt",
+        "30 days",
+      ].map((x) => ({ status: "error", error: expect.stringContaining(x) })),
+      { status: "created" },
+    ],
+  });
+});
+it("keeps web evidence for 30 days, posts for seven and expired evidence in history", async () => {
+  await call(submit, articleFor(key, 28));
+  await call(submit, finding());
+  const data = await sharedThemes(db, owner, now);
+  expect(data.reviews).toMatchObject([{ signal: "context", until: time(-48) }]);
+  expect((await founderPosts(db, owner, now))[0].until).toBe(time(-144));
+  expect((await sharedThemes(db, owner, new Date(time(-48)))).reviews).toEqual(
+    [],
+  );
+  expect((await sharedThemes(db, owner, new Date(time(-48)))).covered).toBe(1);
+});
+it("keeps sourced job moves out of comment prompts and separates review from themes", async () => {
+  vi.stubEnv("ALLOWED_FOUNDER_EMAILS", "test@example.org");
+  try {
+    await call(submit, {
+      ...finding(),
+      signal: "job_move",
+      publishedAt: time(24 * 21),
+      relevantUntil: time(-24),
+    });
+    expect(await founderPosts(db, owner, now)).toEqual([]);
+    expect(await call(opps)).toMatchObject({ items: [] });
+    expect(
+      await runWeeklyTool(
+        db,
+        "get_weekly_opportunities",
+        { kind: "research" },
+        now,
+        owner,
+      ),
+    ).toMatchObject({
+      total: 1,
+      items: [{ kind: "research", signal: "job_move", prospectId: key }],
+      researchCoverageDetails: { checked: 0, withFindings: 1 },
+    });
+    expect(
+      await runWeeklyTool(
+        db,
+        "get_weekly_opportunities",
+        { kind: "theme" },
+        now,
+        owner,
+      ),
+    ).toMatchObject({ total: 0 });
+    await db
+      .update(s.folkPeopleLink)
+      .set({ contactSuppressed: true })
+      .where(eq(s.folkPeopleLink.id, person));
+    expect((await sharedThemes(db, owner, now)).reviews).toEqual([]);
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+it("counts people separately from latest channel outcomes, excluding provisional and stale checks", async () => {
+  const other = await addProspectForTheme();
+  const base = {
+    prospectId: key,
+    channel: "web",
+    status: "complete",
+    findingCount: 0,
+    checkedAt: time(12),
+    runId: "first",
+  };
+  for (const v of [
+    base,
+    { ...base, channel: "linkedin" },
+    { ...base, prospectId: other },
+    {
+      ...base,
+      prospectId: other,
+      runId: "retry",
+      checkedAt: time(1),
+      status: "failed",
+      note: "blocked",
+    },
+    {
+      ...base,
+      prospectId: other,
+      channel: "linkedin",
+      status: "partial",
+      note: "partial",
+    },
+    { ...base, prospectId: unlinked },
+    { ...base, channel: "linkedin", runId: "old", checkedAt: time(91 * 24) },
+  ])
+    await call(check, v);
+  expect((await sharedThemes(db, owner, now)).coverage).toMatchObject({
+    attempted: 2,
+    checked: 1,
+    withFindings: 0,
+    failedChannels: 1,
+    partialChannels: 1,
+  });
+  expect(
+    (await sharedThemes(db, "all", now, crypto.randomUUID())).coverage.checked,
+  ).toBe(0);
+});
 it("requires distinct people and distinct canonical sources even across agents and memberships", async () => {
   const other = await addProspectForTheme();
   await call(submit, finding());
@@ -509,7 +638,7 @@ it("excludes provisional identities and the 90-day boundary from shared topics",
   await call(submit, articleFor(key));
   await call(submit, articleFor(unlinked));
   await call(submit, articleFor(await addProspectForTheme(), 90));
-  expect(await sharedThemes(db, "all", now)).toEqual({
+  expect(await sharedThemes(db, "all", now)).toMatchObject({
     covered: 1,
     themes: [],
   });
@@ -622,18 +751,16 @@ it("limits personal research to owned or explicitly planned people and rechecks 
   await expect(personal(read, { prospectId: key })).rejects.toThrow("inactive");
   await expect(personal(submit, finding())).rejects.toThrow("inactive");
   const [inv] = await db.select().from(s.breakfastInvitations);
-  await db
-    .insert(s.weeklyCommitments)
-    .values({
-      week: planWeeks(now).current,
-      ownerId: b.id,
-      updatedBy: b.id,
-      source: "invitation",
-      sourceId: inv.id,
-      subject: "Review",
-      action: "Ask",
-      outcome: "Reply",
-    });
+  await db.insert(s.weeklyCommitments).values({
+    week: planWeeks(now).current,
+    ownerId: b.id,
+    updatedBy: b.id,
+    source: "invitation",
+    sourceId: inv.id,
+    subject: "Review",
+    action: "Ask",
+    outcome: "Reply",
+  });
   expect(await personal(list)).toMatchObject({
     total: 1,
     items: [{ prospectId: key, researchBasis: "weekly_commitment" }],

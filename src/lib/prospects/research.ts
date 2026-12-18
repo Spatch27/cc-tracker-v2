@@ -39,6 +39,7 @@ function eligible(row: Finding, target: Prospect | undefined, now: Date) {
     !target ||
     target.identity !== "linked" ||
     row.kind !== "linkedin_post" ||
+    Object.values(row.assessments).some((a) => a.signal === "job_move") ||
     row.relevantUntil <= now ||
     row.publishedAt > now
   )
@@ -274,7 +275,9 @@ export async function sharedThemes(
   now = new Date(),
   boundOwner?: string,
 ) {
-  const [{ targets }, rows, names] = await Promise.all([
+  const start = new Date(+now - 90 * day);
+  const c = s.prospectChecks;
+  const [{ targets }, rows, names, checks] = await Promise.all([
     directory(db, now, boundOwner),
     db
       .select()
@@ -287,7 +290,37 @@ export async function sharedThemes(
       )
       .orderBy(desc(f.publishedAt), f.id),
     agentNames(db),
+    db
+      .selectDistinctOn([c.prospectId, c.channel], {
+        prospectId: c.prospectId,
+        status: c.status,
+      })
+      .from(c)
+      .where(and(gt(c.checkedAt, start), lte(c.checkedAt, now)))
+      .orderBy(
+        c.prospectId,
+        c.channel,
+        desc(c.checkedAt),
+        desc(c.recordedAt),
+        c.id,
+      ),
   ]);
+  const visible = (target?: Prospect): target is Prospect =>
+    target?.identity === "linked" &&
+    (!!boundOwner ||
+      owner === "all" ||
+      target.memberships.some((m) => m.shared || m.ownerId === owner));
+  const attempted = new Set<string>(),
+    completed = new Set<string>();
+  let partial = 0,
+    failed = 0;
+  for (const check of checks) {
+    if (!visible(targets.get(check.prospectId))) continue;
+    attempted.add(check.prospectId);
+    if (check.status === "complete") completed.add(check.prospectId);
+    else if (check.status === "partial") partial++;
+    else failed++;
+  }
   type Entry = {
     person: string;
     name: string;
@@ -308,16 +341,18 @@ export async function sharedThemes(
       items: Entry[];
     }
   >();
+  const reviews: (Entry & {
+    id: string;
+    prospectId: string;
+    until: string;
+    signal: "job_move" | "reconnection" | "commercial" | "context";
+    sourceKind: string;
+    interpretation?: string;
+  })[] = [];
   const covered = new Set<string>();
   for (const row of rows) {
     const target = targets.get(row.prospectId);
-    if (
-      target?.identity !== "linked" ||
-      (!boundOwner &&
-        owner !== "all" &&
-        !target.memberships.some((m) => m.shared || m.ownerId === owner))
-    )
-      continue;
+    if (!visible(target)) continue;
     const item = evidence(row, names);
     if (
       !item.url ||
@@ -326,6 +361,31 @@ export async function sharedThemes(
     )
       continue;
     covered.add(row.prospectId);
+    const report =
+      item.reports.find((r) => r.signal === "job_move") ??
+      item.reports.find((r) => r.signal) ??
+      item.reports[0];
+    if (
+      report &&
+      row.relevantUntil > now &&
+      (row.kind !== "linkedin_post" || report.signal)
+    ) {
+      reviews.push({
+        id: row.id,
+        prospectId: row.prospectId,
+        person: row.prospectId.slice(7),
+        name: target.name,
+        company: target.company,
+        published: item.published,
+        until: item.until,
+        url: item.url,
+        author: item.author,
+        sourceKind: row.kind,
+        reports: item.reports,
+        interpretation: report.interpretation,
+        signal: report.signal ?? "context",
+      });
+    }
     const labels = new Map<string, string>();
     for (const report of item.reports)
       for (const label of report.themes) {
@@ -381,6 +441,18 @@ export async function sharedThemes(
         b.sources - a.sources ||
         a.label.localeCompare(b.label),
     );
-  return { covered: covered.size, themes };
+  return {
+    covered: covered.size,
+    themes,
+    reviews,
+    coverage: {
+      days: 90,
+      attempted: attempted.size,
+      checked: completed.size,
+      withFindings: covered.size,
+      partialChannels: partial,
+      failedChannels: failed,
+    },
+  };
 }
 export type SharedThemes = Awaited<ReturnType<typeof sharedThemes>>;

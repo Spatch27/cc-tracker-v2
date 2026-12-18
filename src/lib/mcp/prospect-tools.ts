@@ -14,7 +14,8 @@ const timestamp = {
 const ownerId = {
   type: "string",
   format: "uuid",
-  description: "Founder ID. Personal connections only cover active owned or explicitly committed prospects.",
+  description:
+    "Founder ID. Personal connections only cover active owned or explicitly committed prospects.",
 };
 const channel = { type: "string", enum: ["linkedin", "web"] };
 const limit = { type: "integer", minimum: 1, maximum: 100, default: 25 };
@@ -36,11 +37,21 @@ const finding = {
         "Direct source permalink, never search results or profile pages.",
     },
     publishedAt: timestamp,
-    observedAt: timestamp,
+    observedAt: {
+      ...timestamp,
+      description:
+        "Actual observation timestamp including time zone. Never round up or use a future time.",
+    },
+    signal: {
+      type: "string",
+      enum: ["job_move", "reconnection", "commercial"],
+      description:
+        "Optional evidence for founder review. Use job_move for a sourced role change, reconnection for a reason to reconnect or commercial for a business development. Keep kind accurate. Never infer a new employer. For older LinkedIn news explicitly set relevantUntil within 30 days of publication.",
+    },
     relevantUntil: {
       ...timestamp,
       description:
-        "Defaults to seven days after publication, maximum 30 days after publication.",
+        "Defaults to 7 days for linkedin_post and 30 days for web, measured from publication. Maximum 30 days from publishedAt.",
     },
     summary: {
       ...short,

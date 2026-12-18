@@ -40,6 +40,15 @@ export function Evidence({ item }: { item: ResearchHistory["items"][number] }) {
           <div className="text-xs text-muted">
             {report.agent} · Observed {dateLabel(report.observedAt)}
           </div>
+          {report.signal && (
+            <span className="text-xs font-medium text-accent">
+              {report.signal === "job_move"
+                ? "Possible job move · Verify before outreach"
+                : report.signal === "reconnection"
+                  ? "Reason to reconnect"
+                  : "Commercial signal"}
+            </span>
+          )}
           <p>{report.summary}</p>
           {report.interpretation && (
             <p className="text-muted">
@@ -49,14 +58,16 @@ export function Evidence({ item }: { item: ResearchHistory["items"][number] }) {
               {report.interpretation}
             </p>
           )}
-          {report.commentAngle && !item.provisional && (
-            <div className="rounded-lg bg-accent/10 p-3">
-              <span className="mb-1 block text-xs font-semibold text-accent">
-                Suggested comment angle
-              </span>
-              {report.commentAngle}
-            </div>
-          )}
+          {report.commentAngle &&
+            !item.provisional &&
+            !item.reports.some((r) => r.signal === "job_move") && (
+              <div className="rounded-lg bg-accent/10 p-3">
+                <span className="mb-1 block text-xs font-semibold text-accent">
+                  Suggested comment angle
+                </span>
+                {report.commentAngle}
+              </div>
+            )}
         </div>
       ))}
     </div>

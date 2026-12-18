@@ -40,6 +40,7 @@ const finding = z
     publishedAt: date,
     observedAt: date,
     relevantUntil: date.optional(),
+    signal: z.enum(["job_move", "reconnection", "commercial"]).optional(),
     summary: text(1500),
     interpretation: text(1000).optional(),
     themes: z.array(text(70)).max(10).default([]),
@@ -132,16 +133,17 @@ async function storeFinding(
     observed = new Date(v.observedAt);
   const relevantUntil = v.relevantUntil
     ? new Date(v.relevantUntil)
-    : new Date(+publishedAt + 7 * day);
-  if (
-    observed > now ||
-    publishedAt > observed ||
-    relevantUntil <= publishedAt ||
-    +relevantUntil > +publishedAt + 30 * day
-  )
+    : new Date(+publishedAt + (v.kind === "linkedin_post" ? 7 : 30) * day);
+  if (observed > now)
     throw new Invalid(
-      "Check publication, observation and relevance dates (maximum window 30 days).",
+      "observedAt is in the future. Use the actual observation time without rounding up.",
     );
+  if (publishedAt > observed)
+    throw new Invalid("publishedAt must be on or before observedAt.");
+  if (relevantUntil <= publishedAt)
+    throw new Invalid("relevantUntil must be after publishedAt.");
+  if (+relevantUntil > +publishedAt + 30 * day)
+    throw new Invalid("relevantUntil cannot exceed 30 days from publishedAt.");
   const { sourceKey, sourceUrl } = canonicalSource(
     v.sourceUrl,
     v.kind === "linkedin_post",
@@ -149,6 +151,7 @@ async function storeFinding(
   const assessments = {
     [agentId]: {
       observedAt: observed.toISOString(),
+      signal: v.signal,
       summary: v.summary,
       interpretation: v.interpretation,
       themes: [...new Set(v.themes)],
@@ -312,6 +315,7 @@ async function engagement(
             inArray(f.prospectId, ids),
             eq(f.kind, "linkedin_post"),
             gt(f.relevantUntil, now),
+            sql`not jsonb_path_exists(${f.assessments}, '$.* ? (@.signal == "job_move")')`,
             sql`jsonb_path_exists(${f.assessments}, '$.*.commentAngle')`,
           ),
         )

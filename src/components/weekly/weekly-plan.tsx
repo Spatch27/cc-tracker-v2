@@ -556,6 +556,17 @@ export function WeeklyPlan({
               <SharedThemePanel
                 key={data.ownerUserId + data.generatedAt + reload}
                 owner={data.ownerUserId}
+                onReview={(subject, action, outcome) =>
+                  start({
+                    source: "manual",
+                    sourceId: null,
+                    ownerId: owner,
+                    subject,
+                    action,
+                    outcome,
+                    hint: "",
+                  })
+                }
                 onPlan={(label) =>
                   start({
                     source: "manual",
