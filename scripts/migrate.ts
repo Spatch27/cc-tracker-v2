@@ -1,8 +1,5 @@
-import path from "node:path";
+import { migrateDatabase } from "../src/db/migrate";
 import { config } from "dotenv";
-import { neon } from "@neondatabase/serverless";
-import { drizzle } from "drizzle-orm/neon-http";
-import { migrate } from "drizzle-orm/neon-http/migrator";
 
 async function main() {
   if (!process.env.DATABASE_URL) {
@@ -15,11 +12,7 @@ async function main() {
     process.exit(1);
   }
 
-  const sql = neon(databaseUrl);
-  const db = drizzle(sql);
-  const migrationsFolder = path.join(process.cwd(), "drizzle");
-
-  await migrate(db, { migrationsFolder });
+  await migrateDatabase(databaseUrl);
   console.log("Drizzle migrations applied cleanly and journal updated.");
 }
 

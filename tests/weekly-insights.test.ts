@@ -63,26 +63,22 @@ beforeEach(async () => {
       })
       .returning()
   )[0].id;
-  await db
-    .insert(s.goldAccountContacts)
-    .values({
-      folkPersonLinkId: person,
-      goldAccountId: account,
-      roleCategory: "cmo",
-      coverageStatus: "mapped",
-    });
+  await db.insert(s.goldAccountContacts).values({
+    folkPersonLinkId: person,
+    goldAccountId: account,
+    roleCategory: "cmo",
+    coverageStatus: "mapped",
+  });
 });
 const read = () => loadWeeklyInsights(db, owner, now);
 const codes = async () => (await read()).items.map((x) => x.code);
 async function warm(extra: Partial<typeof s.warmListItems.$inferInsert> = {}) {
-  await db
-    .insert(s.warmListItems)
-    .values({
-      folkPersonLinkId: person,
-      ownerUserId: other,
-      fullName: "Sample Person",
-      ...extra,
-    });
+  await db.insert(s.warmListItems).values({
+    folkPersonLinkId: person,
+    ownerUserId: other,
+    fullName: "Sample Person",
+    ...extra,
+  });
 }
 async function touch(
   days: number,
@@ -208,13 +204,11 @@ it("separates attendance from invitations and suppresses guest follow-up after a
       status: "completed",
     })
     .returning();
-  await db
-    .insert(s.breakfastInvitations)
-    .values({
-      eventId: ev.id,
-      folkPersonLinkId: person,
-      responseStatus: "accepted",
-    });
+  await db.insert(s.breakfastInvitations).values({
+    eventId: ev.id,
+    folkPersonLinkId: person,
+    responseStatus: "accepted",
+  });
   expect(await codes()).toEqual([]);
   await db
     .update(s.breakfastInvitations)
@@ -228,15 +222,13 @@ it("flags stale breakfast chases without waiting 48 hours and handles a bounced 
     .insert(s.breakfastEvents)
     .values({ title: "Sample", eventDate: ago(-7), locale: "London" })
     .returning();
-  await db
-    .insert(s.breakfastInvitations)
-    .values({
-      eventId: ev.id,
-      folkPersonLinkId: person,
-      responseStatus: "no_response",
-      invitedAt: ago(6),
-      inviteChannel: "email",
-    });
+  await db.insert(s.breakfastInvitations).values({
+    eventId: ev.id,
+    folkPersonLinkId: person,
+    responseStatus: "no_response",
+    invitedAt: ago(6),
+    inviteChannel: "email",
+  });
   await touch(1);
   expect((await read()).items[0].source).toBe("invitation");
   await db.update(s.breakfastInvitations).set({ emailBounced: true });
@@ -269,4 +261,47 @@ it("respects upcoming meetings, quiet periods and newer company evidence", async
   expect(await codes()).toContain("QUIET");
   await touch(-4, { channel: "meeting", activitySubtype: "meeting_accepted" });
   expect(await codes()).not.toContain("QUIET");
+});
+
+it("uses older verified company and participant history without turning auto replies into touches", async () => {
+  const old = await touch(142, { folkPersonLinkId: null });
+  await db
+    .insert(s.outreachActivityParticipants)
+    .values({ activityId: old.id, folkPersonLinkId: person });
+  await touch(111, { activitySubtype: "auto_reply" });
+  expect((await read()).items.find((x) => x.code === "GOLD_QUIET")?.at).toBe(
+    ago(142).toISOString(),
+  );
+  await warm();
+  expect((await read()).items.find((x) => x.code === "QUIET")?.at).toBe(
+    ago(142).toISOString(),
+  );
+  await touch(120, { visibilityRestricted: true });
+  expect(await codes()).not.toContain("QUIET");
+});
+it("shows a verified signal alongside an intro and despite an open task, excluding DNC follow-ups", async () => {
+  await warm();
+  await db
+    .insert(s.buyingSignals)
+    .values({
+      goldAccountId: account,
+      signalType: "other",
+      title: "New CMO",
+      signalDate: ago(1),
+    });
+  expect(await codes()).toEqual(expect.arrayContaining(["INTRO", "SIGNAL"]));
+  await db
+    .insert(s.followUpActions)
+    .values({
+      ownerUserId: owner,
+      title: "Review",
+      folkPersonLinkId: person,
+      goldAccountId: account,
+      dueDate: ago(2),
+    });
+  expect(await codes()).toContain("SIGNAL");
+  await db.update(s.folkPeopleLink).set({ contactSuppressed: true });
+  expect(await codes()).toEqual([]);
+  await db.update(s.followUpActions).set({ status: "needs_review" });
+  expect(await codes()).toEqual([]);
 });

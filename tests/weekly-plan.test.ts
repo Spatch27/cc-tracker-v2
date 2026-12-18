@@ -5,6 +5,14 @@ import { expect, it, vi } from "vitest";
 import { schema, type AppDatabase } from "@/db";
 import { readPlan, saveCommitment, planWeeks } from "@/lib/weekly-plan";
 
+it("rolls over at UK midnight during BST", () => {
+  expect(planWeeks(new Date("2027-07-04T22:59:59Z")).current).toBe(
+    "2027-06-28",
+  );
+  expect(planWeeks(new Date("2027-07-04T23:00:00Z")).current).toBe(
+    "2027-07-05",
+  );
+});
 it("keeps Sunday and Monday in separate plans across the year boundary", () => {
   expect(planWeeks(new Date("2027-01-03T23:59:59Z")).current).toBe(
     "2026-12-28",
@@ -52,6 +60,33 @@ it("persists founder decisions, checks evidence, protects concurrent edits and k
     await expect(save({ ...create, week: "2026-12-07" })).rejects.toThrow(
       "week",
     );
+    const [blocked] = await db
+      .insert(schema.folkPeopleLink)
+      .values({
+        folkPersonId: "blocked",
+        fullName: "Suppressed",
+        contactSuppressed: true,
+      })
+      .returning();
+    const [warm] = await db
+      .insert(schema.warmListItems)
+      .values({ fullName: "Suppressed", folkPersonLinkId: blocked.id })
+      .returning();
+    const [task] = await db
+      .insert(schema.followUpActions)
+      .values({
+        ownerUserId: a.id,
+        folkPersonLinkId: blocked.id,
+        dueDate: now,
+        title: "Review",
+      })
+      .returning();
+    await expect(
+      save({ ...create, source: "warm", sourceId: warm.id }),
+    ).rejects.toThrow("Do not contact");
+    await expect(
+      save({ ...create, source: "followup", sourceId: task.id }),
+    ).rejects.toThrow("Do not contact");
     const row = await save(create);
     const edit = {
       week: create.week,

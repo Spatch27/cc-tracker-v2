@@ -115,10 +115,11 @@ function ResearchBody({ prospectId }: { prospectId: string }) {
         {data.checks.length
           ? data.checks.map((c) => (
               <span
-                key={c.channel}
+                key={c.channel + c.source}
                 className={c.status !== "complete" ? "text-warning" : ""}
               >
                 {c.channel === "linkedin" ? "LinkedIn" : "Web"} ·{" "}
+                {c.provisional && "Unverified Warm record · "}
                 {dateLabel(c.at)} · {c.status} · {c.count} findings
               </span>
             ))

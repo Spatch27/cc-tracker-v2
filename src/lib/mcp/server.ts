@@ -1430,7 +1430,10 @@ export function createDefaultMcpHandlers(agent: AgentIdentityRecord): McpToolHan
   return {
     ...Object.fromEntries(prospectTools.map(({ name }) => [
       name,
-      (args: Record<string, unknown>) => runProspectTool(getDb(), agent.id, name, args),
+      (args: Record<string, unknown>) => {
+        if (!isDatabaseConfigured()) throw new Error("Database is not configured");
+        return runProspectTool(getDb(), agent.id, name, args);
+      },
     ])),
     async list_breakfasts(args) {
       if (!isDatabaseConfigured()) throw new Error("Database is not configured");

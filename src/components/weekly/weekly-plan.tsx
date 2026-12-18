@@ -57,18 +57,18 @@ function candidates(d: WeeklyBriefingPayload, ownerId: string): Candidate[] {
             ? "Overdue follow-up"
             : "Follow-up due",
     })),
-    ...(d.warmPlanOptions ?? []).map((w) => ({
-      source: "warm",
-      sourceId: w.id,
-      subject: w.fullName,
-      action: w.nextAction || "",
-      ownerId: w.ownerUserId || ownerId,
-      hint: w.suppressed
-        ? "Do not contact"
-        : [w.companyOrRole, w.dueBucket.replaceAll("_", " ")]
-            .filter(Boolean)
-            .join(" · "),
-    })),
+    ...(d.warmPlanOptions ?? [])
+      .filter((w) => !w.suppressed)
+      .map((w) => ({
+        source: "warm",
+        sourceId: w.id,
+        subject: w.fullName,
+        action: w.nextAction || "",
+        ownerId: w.ownerUserId || ownerId,
+        hint: [w.companyOrRole, w.dueBucket.replaceAll("_", " ")]
+          .filter(Boolean)
+          .join(" · "),
+      })),
     ...d.breakfasts.map((b) => ({
       source: "breakfast",
       sourceId: b.id,
@@ -198,7 +198,7 @@ export function WeeklyPlan({
   const active = sorted.find((r) => r.id === selected) || sorted[0];
   const postFor = (r: Candidate | Row) =>
     r.source === "linkedin"
-      ? posts.items.find((x) => x.id === r.sourceId)
+      ? posts.context.find((x) => x.id === r.sourceId)
       : undefined;
   const activePost = active && postFor(active);
   const options = candidates(data, owner);
@@ -216,7 +216,9 @@ export function WeeklyPlan({
     );
   function start(item: Candidate | Row) {
     setDraft(item);
-    setStatus("status" in item ? item.status : "open");
+    setStatus(
+      "status" in item ? (item.suppressed ? "parked" : item.status) : "open",
+    );
     setNote("");
     setSaveError("");
   }
@@ -681,7 +683,10 @@ export function WeeklyPlan({
                     }
                   >
                     <span className="flex flex-wrap items-center justify-between gap-2">
-                      <b className="break-all text-sm">{r.subject}</b>
+                      <b className="break-words text-sm">
+                        {r.suppressed && "Do not contact · "}
+                        {r.subject}
+                      </b>
                       <span
                         className={
                           r.status === "moved"
@@ -747,6 +752,11 @@ export function WeeklyPlan({
                           : "Loading post…"}
                     </p>
                   ))}
+                {active.suppressed && (
+                  <p className="text-warning">
+                    Do not contact · Park this commitment.
+                  </p>
+                )}
                 {active.evidence && (
                   <div>
                     <p className="mb-1 flex items-center gap-1 text-xs text-muted">
@@ -765,6 +775,7 @@ export function WeeklyPlan({
                       <button
                         className={primary}
                         disabled={
+                          active.suppressed ||
                           !!existing(active) ||
                           (active.source === "linkedin" && !activePost?.live)
                         }
@@ -783,11 +794,13 @@ export function WeeklyPlan({
                           })
                         }
                       >
-                        {active.source === "linkedin" && !activePost?.live
-                          ? "Post unavailable"
-                          : existing(active)
-                            ? "Already planned"
-                            : "Carry into this week"}
+                        {active.suppressed
+                          ? "Do not contact"
+                          : active.source === "linkedin" && !activePost?.live
+                            ? "Post unavailable"
+                            : existing(active)
+                              ? "Already planned"
+                              : "Carry into this week"}
                       </button>
                     )
                   ) : (

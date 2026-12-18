@@ -1,4 +1,5 @@
 import { asc, count, desc, eq, inArray } from "drizzle-orm";
+import { londonDay } from "./plan-weeks";
 import type { AppDatabase } from "@/db";
 import { schema } from "@/db";
 import {
@@ -140,8 +141,8 @@ export async function getWeeklyBriefingData(
   },
 ): Promise<WeeklyBriefingPayload> {
   const now = params?.now ?? new Date();
-  const startOfToday = getStartOfTodayUtc(now);
-  const endOfWeek = getEndOfCurrentWeekUtc(now);
+  const startOfToday = getStartOfTodayUtc(londonDay(now));
+  const endOfWeek = getEndOfCurrentWeekUtc(londonDay(now));
   const ownerFilter = params?.ownerUserId?.trim() || "all";
 
   const [
@@ -360,7 +361,7 @@ export async function getWeeklyBriefingData(
     (w) => w.status === "active" || w.status === "waiting",
   );
   const warmListDue = warmActiveItems.filter(
-    (w) => w.dueBucket === "overdue" || w.dueBucket === "due_this_week",
+    (w) => !w.folkPerson?.contactSuppressed && (w.dueBucket === "overdue" || w.dueBucket === "due_this_week"),
   );
   const warmListUpcomingCount = warmActiveItems.filter(
     (w) => w.dueBucket === "upcoming",
@@ -371,6 +372,7 @@ export async function getWeeklyBriefingData(
       if (ownerFilter !== "all" && a.ownerUserId !== ownerFilter) {
         return false;
       }
+      if (a.folkPersonLinkId && personMap.get(a.folkPersonLinkId)?.contactSuppressed) return false;
       if (a.status === "needs_review") return true;
       return a.dueDate.getTime() <= endOfWeek.getTime();
     })

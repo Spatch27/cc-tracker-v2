@@ -2,6 +2,7 @@ import { and, eq, inArray, desc, lte, gt, or, isNotNull } from "drizzle-orm";
 import { schema as s, type AppDatabase } from "@/db";
 import { directory, type Prospect } from "./watchlist";
 import { canonicalSource } from "./intelligence";
+import { planWeeks } from "../plan-weeks";
 import { z } from "zod";
 
 const f = s.prospectFindings,
@@ -88,27 +89,44 @@ export async function founderPosts(
   userId: string,
   now = new Date(),
 ) {
+  const weeks = planWeeks(now);
+  const table = s.weeklyCommitments;
+  const planned = db
+    .selectDistinct({ id: table.sourceId })
+    .from(table)
+    .where(
+      and(
+        eq(table.source, "linkedin"),
+        inArray(table.week, [weeks.current, weeks.previous]),
+      ),
+    )
+    .as("planned_posts");
   const [{ targets }, names, rows] = await Promise.all([
     directory(db, now),
     agentNames(db),
     db
-      .select({ row: f, decision: p.decision })
+      .select({ row: f, decision: p.decision, plannedId: planned.id })
       .from(f)
       .leftJoin(p, and(eq(p.findingId, f.id), eq(p.userId, userId)))
+      .leftJoin(planned, eq(planned.id, f.id))
       .where(
         and(
           eq(f.kind, "linkedin_post"),
           lte(f.publishedAt, now),
-          or(gt(f.relevantUntil, now), isNotNull(p.decision)),
+          or(
+            gt(f.relevantUntil, now),
+            eq(p.decision, "saved"),
+            isNotNull(planned.id),
+          ),
         ),
       )
       .orderBy(f.relevantUntil, f.id),
   ]);
-  return rows.flatMap(({ row, decision }) => {
+  return rows.flatMap(({ row, decision, plannedId }) => {
     const prospect = targets.get(row.prospectId);
     if (!prospect || prospect.identity !== "linked") return [];
     const live = eligible(row, prospect, now);
-    if (!live && decision !== "saved") return [];
+    if (!live && !plannedId && decision !== "saved") return [];
     return [
       {
         ...evidence(row, names),
@@ -204,20 +222,25 @@ export async function researchHistory(
       .orderBy(desc(f.publishedAt), f.id),
     agentNames(db),
     db
-      .selectDistinctOn([t.channel], {
+      .selectDistinctOn([t.channel, t.prospectId], {
+        source: t.prospectId,
         channel: t.channel,
         status: t.status,
         at: t.checkedAt,
         count: t.findingCount,
       })
       .from(t)
-      .where(eq(t.prospectId, prospectId))
-      .orderBy(t.channel, desc(t.checkedAt), desc(t.recordedAt)),
+      .where(inArray(t.prospectId, ids))
+      .orderBy(t.channel, t.prospectId, desc(t.checkedAt), desc(t.recordedAt)),
   ]);
   return {
     items: rows.map((x) => evidence(x, names)),
     themes: recurringThemes(rows, now),
-    checks: checks.map((c) => ({ ...c, at: c.at.toISOString() })),
+    checks: checks.map((c) => ({
+      ...c,
+      provisional: c.source.startsWith("warm:"),
+      at: c.at.toISOString(),
+    })),
   };
 }
 export type ResearchHistory = NonNullable<

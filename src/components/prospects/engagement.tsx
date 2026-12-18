@@ -92,6 +92,10 @@ export function usePosts(reload: string, owner: string, current: Row[]) {
   }
   return {
     items,
+    context: (posts ?? []).map((post) => ({
+      ...post,
+      live: post.live && Date.parse(post.until) > clock,
+    })),
     ready: !!posts,
     failed,
     error,

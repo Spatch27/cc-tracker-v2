@@ -1,5 +1,5 @@
 import { getDb } from "@/db";
-import { requireFounderSession } from "@/lib/auth";
+import { AuthError, requireFounderSession } from "@/lib/auth";
 import { errorResponse } from "@/lib/api-auth";
 import { loadWeeklyInsights } from "@/lib/weekly-insights";
 
@@ -13,6 +13,10 @@ export async function GET() {
       headers: { "Cache-Control": "private, no-store" },
     });
   } catch (err) {
-    return errorResponse(err);
+    if (err instanceof AuthError) return errorResponse(err);
+    return Response.json(
+      { error: "Weekly data unavailable." },
+      { status: 503 },
+    );
   }
 }

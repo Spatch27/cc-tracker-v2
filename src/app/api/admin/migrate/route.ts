@@ -1,6 +1,5 @@
-import path from "node:path";
-import { migrate } from "drizzle-orm/neon-http/migrator";
-import { getDb, isDatabaseConfigured } from "@/db";
+import { migrateDatabase } from "@/db/migrate";
+import { AuthError } from "@/lib/auth";
 import { errorResponse } from "@/lib/api-auth";
 import { requireFounderSession } from "@/lib/auth";
 import { recordAuditEvent } from "@/lib/governance/audit";
@@ -10,16 +9,15 @@ export const dynamic = "force-dynamic";
 export async function POST() {
   try {
     const founder = await requireFounderSession();
-    if (!isDatabaseConfigured()) {
+    const url = process.env.DATABASE_URL?.trim();
+    if (!url) {
       return Response.json(
         { error: "DATABASE_URL is not configured in environment variables." },
         { status: 503 },
       );
     }
 
-    const db = getDb();
-    const migrationsFolder = path.join(process.cwd(), "drizzle");
-    await migrate(db, { migrationsFolder });
+    await migrateDatabase(url);
 
     try {
       await recordAuditEvent({
@@ -35,9 +33,16 @@ export async function POST() {
 
     return Response.json({
       ok: true,
-      message: "Postgres schema is up to date (all 22 tables verified).",
+      message: "Postgres schema is up to date.",
     });
   } catch (err) {
-    return errorResponse(err);
+    if (err instanceof AuthError) return errorResponse(err);
+    return Response.json(
+      {
+        error:
+          "Migration unavailable. Check the migration journal before retrying.",
+      },
+      { status: 503 },
+    );
   }
 }

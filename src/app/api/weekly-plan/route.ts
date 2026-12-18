@@ -1,7 +1,8 @@
 import { getDb } from "@/db";
-import { requireFounderSession } from "@/lib/auth";
+import { AuthError, requireFounderSession } from "@/lib/auth";
 import { errorResponse } from "@/lib/api-auth";
-import { readPlan, saveCommitment } from "@/lib/weekly-plan";
+import { UnavailablePost } from "@/lib/prospects/research";
+import { PlanInputError, readPlan, saveCommitment } from "@/lib/weekly-plan";
 import { ZodError } from "zod";
 
 export const dynamic = "force-dynamic";
@@ -11,7 +12,11 @@ export async function GET() {
     await requireFounderSession();
     return Response.json(await readPlan(getDb()));
   } catch (err) {
-    return errorResponse(err);
+    if (err instanceof AuthError) return errorResponse(err);
+    return Response.json(
+      { error: "Weekly data unavailable." },
+      { status: 503 },
+    );
   }
 }
 
@@ -35,11 +40,17 @@ export async function POST(request: Request) {
       );
     return Response.json(saved);
   } catch (err) {
-    if (err instanceof ZodError)
+    if (err instanceof PlanInputError || err instanceof UnavailablePost)
+      return Response.json({ error: err.message }, { status: 400 });
+    if (err instanceof ZodError || err instanceof SyntaxError)
       return Response.json(
         { error: "Check all plan fields." },
         { status: 400 },
       );
-    return errorResponse(err);
+    if (err instanceof AuthError) return errorResponse(err);
+    return Response.json(
+      { error: "Weekly data unavailable." },
+      { status: 503 },
+    );
   }
 }

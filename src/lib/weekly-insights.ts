@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { desc, eq, gte, inArray, isNull, and } from "drizzle-orm";
+import { desc, eq, gte, inArray, isNull, and, lt, gt, or } from "drizzle-orm";
 import { schema as s, type AppDatabase } from "@/db";
 import {
   isAccountOnHold,
@@ -14,7 +14,7 @@ import {
   RECENT_INBOUND_REPLY_DAYS,
   SYNC_STALE_HOURS,
 } from "@/lib/relationships/warnings";
-import { getStartOfTodayUtc } from "@/lib/warm-list/rules";
+import { londonDay } from "./plan-weeks";
 import { planWeeks } from "@/lib/weekly-plan";
 
 const DAY = 86400000;
@@ -59,7 +59,7 @@ export async function loadWeeklyInsights(
 ): Promise<WeeklyInsights> {
   const scopeKey = "weekly:" + planWeeks(now).current;
   const since = (days: number) => new Date(now.getTime() - days * DAY);
-  const today = getStartOfTodayUtc(now);
+  const today = londonDay(now);
   const p = s.folkPeopleLink,
     g = s.goldAccounts,
     w = s.warmListItems,
@@ -69,6 +69,24 @@ export async function loadWeeklyInsights(
     e = s.breakfastEvents,
     c = s.goldAccountContacts,
     b = s.buyingSignals;
+  const activityColumns = {
+    id: a.id,
+    person: a.folkPersonLinkId,
+    owner: a.ownerUserId,
+    goldAccountId: a.goldAccountId,
+    companyLinkIdAtTime: a.companyLinkIdAtTime,
+    channel: a.channel,
+    direction: a.direction,
+    occurredAt: a.occurredAt,
+    sourceSystem: a.sourceSystem,
+    activitySubtype: a.activitySubtype,
+    executionStatus: a.executionStatus,
+    subject: a.subject,
+    bodyPreview: a.bodyPreview,
+    private: a.visibilityRestricted,
+    thread: a.conversationKey,
+    reply: a.replyToActivityId,
+  };
   const [
     dismissed,
     people,
@@ -155,24 +173,7 @@ export async function loadWeeklyInsights(
       .from(i)
       .innerJoin(e, eq(e.id, i.eventId)),
     db
-      .select({
-        id: a.id,
-        person: a.folkPersonLinkId,
-        owner: a.ownerUserId,
-        goldAccountId: a.goldAccountId,
-        companyLinkIdAtTime: a.companyLinkIdAtTime,
-        channel: a.channel,
-        direction: a.direction,
-        occurredAt: a.occurredAt,
-        sourceSystem: a.sourceSystem,
-        activitySubtype: a.activitySubtype,
-        executionStatus: a.executionStatus,
-        subject: a.subject,
-        bodyPreview: a.bodyPreview,
-        private: a.visibilityRestricted,
-        thread: a.conversationKey,
-        reply: a.replyToActivityId,
-      })
+      .select(activityColumns)
       .from(a)
       .where(gte(a.occurredAt, since(91)))
       .orderBy(desc(a.occurredAt), a.id),
@@ -300,15 +301,19 @@ export async function loadWeeklyInsights(
     ids.add(row.person);
     links.set(row.id, ids);
   }
-  const events = activities.map((x) => ({
+  const describe = (
+    x: (typeof activities)[number],
+    participants = links.get(x.id),
+  ) => ({
     ...x,
-    ids: new Set([...(links.get(x.id) ?? []), ...(x.person ? [x.person] : [])]),
+    ids: new Set([...(participants ?? []), ...(x.person ? [x.person] : [])]),
     meaning: classifyOutreachActivityMeaning(x, now),
     uncertain:
       x.private ||
       x.activitySubtype === "uncertain" ||
       x.executionStatus === "outcome_unknown",
-  }));
+  });
+  const events = activities.map((x) => describe(x));
   const real = (x: (typeof events)[number]) =>
     !x.uncertain &&
     x.occurredAt <= now &&
@@ -323,7 +328,125 @@ export async function loadWeeklyInsights(
       ? null
       : (x.chased ?? x.sent);
   const liveInvites = invites.filter((x) => x.eventStatus !== "cancelled");
+  // Older evidence is needed only for quiet dates. Keep the conversation
+  // rules bounded and reduce each page to verified/uncertain timestamps.
+  type Stamp = { id: string; occurredAt: Date };
+  const historical = new Map<string, Stamp>();
+  const uncertain = new Map<string, Date>();
+  const recentlyVerified = events.filter(real);
+  const verifiedPeople = new Set(recentlyVerified.flatMap((x) => [...x.ids]));
+  const quietAccounts = active.filter(
+    (acc) =>
+      !recentlyVerified.some((event) =>
+        isActivityReliablyAttributedToCompany(event, {
+          goldAccountId: acc.id,
+          folkCompanyLinkId: acc.company,
+        }),
+      ),
+  );
+  const warmIds = [
+    ...new Set(
+      warm.flatMap((w) =>
+        w.person &&
+        !verifiedPeople.has(w.person) &&
+        !peopleMap.get(w.person)?.dnc &&
+        w.temperature !== "cold"
+          ? [w.person]
+          : [],
+      ),
+    ),
+  ];
+  const participantsTable = s.outreachActivityParticipants;
+  const companies = new Set(quietAccounts.map((acc) => acc.company));
+  const peopleIds = new Set(warmIds);
+  const cutoff = since(91);
+  let cursor: string | undefined;
+  while (warmIds.length || quietAccounts.length) {
+    const batch: typeof activities = await db
+      .select(activityColumns)
+      .from(a)
+      .where(
+        and(
+          lt(a.occurredAt, cutoff),
+          cursor ? gt(a.id, cursor) : undefined,
+          or(
+            inArray(a.folkPersonLinkId, warmIds),
+            inArray(a.companyLinkIdAtTime, [...companies]),
+            inArray(
+              a.goldAccountId,
+              quietAccounts.map((acc) => acc.id),
+            ),
+            inArray(
+              a.id,
+              db
+                .select({ id: participantsTable.activityId })
+                .from(participantsTable)
+                .where(inArray(participantsTable.folkPersonLinkId, warmIds)),
+            ),
+          ),
+        ),
+      )
+      .orderBy(a.id)
+      .limit(500);
+    if (!batch.length) break;
+    const extra = new Map<string, Set<string>>();
+    if (warmIds.length) {
+      const rows = await db
+        .select({
+          person: participantsTable.folkPersonLinkId,
+          id: participantsTable.activityId,
+        })
+        .from(participantsTable)
+        .where(
+          and(
+            inArray(
+              participantsTable.activityId,
+              batch.map((x) => x.id),
+            ),
+            inArray(participantsTable.folkPersonLinkId, warmIds),
+          ),
+        );
+      for (const row of rows) {
+        const ids = extra.get(row.id) ?? new Set<string>();
+        ids.add(row.person);
+        extra.set(row.id, ids);
+      }
+    }
+    for (const row of batch) {
+      const event = describe(row, extra.get(row.id));
+      const keys = [...event.ids]
+        .filter((id) => peopleIds.has(id))
+        .map((id) => "person:" + id);
+      const account =
+        event.goldAccountId && accountMap.get(event.goldAccountId);
+      if (event.companyLinkIdAtTime && companies.has(event.companyLinkIdAtTime))
+        keys.push("company:" + event.companyLinkIdAtTime);
+      else if (
+        account &&
+        isActivityReliablyAttributedToCompany(event, {
+          goldAccountId: account.id,
+          folkCompanyLinkId: account.company,
+        })
+      )
+        keys.push("account:" + account.id);
+      for (const key of keys) {
+        if (
+          real(event) &&
+          +(historical.get(key)?.occurredAt ?? 0) < +row.occurredAt
+        )
+          historical.set(key, { id: row.id, occurredAt: row.occurredAt });
+        if (
+          (event.uncertain || event.meaning === "uncertain_communication") &&
+          +(uncertain.get(key) ?? 0) < +row.occurredAt
+        )
+          uncertain.set(key, row.occurredAt);
+      }
+    }
+    if (batch.length < 500) break;
+    cursor = batch[batch.length - 1].id;
+  }
   for (const x of actions) {
+    if (x.person && peopleMap.get(x.person)?.dnc) continue;
     if (x.account && !accountMap.has(x.account)) continue;
     if (x.status === "needs_review") {
       add(
@@ -580,13 +703,18 @@ export async function loadWeeklyInsights(
     } else if (warmItem && warmItem.temperature !== "cold") {
       const last = [
         warmItem.last,
-        touches[0]?.occurredAt,
+        touches[0]?.occurredAt ?? historical.get("person:" + id)?.occurredAt,
         attended?.eventDate,
         ...breakfasts.map(sentAt),
       ]
         .filter((v): v is Date => !!v)
         .sort((l, r) => +r - +l)[0];
-      if (last && last <= since(42) && !unknownAfter(last)) {
+      if (
+        last &&
+        last <= since(42) &&
+        !unknownAfter(last) &&
+        +(uncertain.get("person:" + id) ?? 0) < +last
+      ) {
         add(
           warmSource(warmItem),
           "Opportunities",
@@ -605,7 +733,10 @@ export async function loadWeeklyInsights(
     }
   }
   for (const acc of active) {
-    if (actions.some((x) => x.account === acc.id)) continue;
+    const hasAction = actions.some(
+      (x) =>
+        x.account === acc.id && (!x.person || !peopleMap.get(x.person)?.dnc),
+    );
     const src = gold(acc);
     const current = people.filter(
       (x) => x.company === acc.company && !former(x.id, acc.id),
@@ -618,7 +749,7 @@ export async function loadWeeklyInsights(
         x.temperature !== "cold" &&
         current.some((y) => y.id === x.person && !y.dnc),
     );
-    if (route) {
+    if (route && !hasAction) {
       add(
         src,
         "Opportunities",
@@ -634,7 +765,6 @@ export async function loadWeeklyInsights(
         "Check with the Warm List owner whether an introduction makes sense",
         "Get an introduction to the relevant decision maker",
       );
-      continue;
     }
     const related = events.filter((x) =>
       isActivityReliablyAttributedToCompany(x, {
@@ -643,7 +773,12 @@ export async function loadWeeklyInsights(
       }),
     );
     if (related.some(scheduled)) continue;
-    const latest = related.find(real);
+    const keys = ["company:" + acc.company, "account:" + acc.id];
+    const latest =
+      related.find(real) ??
+      keys
+        .flatMap((k) => historical.get(k) ?? [])
+        .sort((l, r) => +r.occurredAt - +l.occurredAt)[0];
     const signal = signals.find(
       (x) => x.account === acc.id && x.at && x.at <= now,
     );
@@ -665,6 +800,7 @@ export async function loadWeeklyInsights(
       );
       continue;
     }
+    if (route || hasAction) continue;
     if (!fresh(acc)) {
       incomplete.add(acc.id);
       continue;
@@ -672,6 +808,7 @@ export async function loadWeeklyInsights(
     const last = latest?.occurredAt ?? acc.created;
     if (
       last <= since(30) &&
+      keys.every((k) => +(uncertain.get(k) ?? 0) < +last) &&
       !related.some((x) => x.occurredAt >= last && x.uncertain) &&
       !events.some(
         (x) =>

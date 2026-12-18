@@ -3,7 +3,9 @@ import { z } from "zod";
 import { schema, type AppDatabase } from "@/db";
 import { requireAvailablePost } from "@/lib/prospects/research";
 import { parseAllowedEmails } from "@/lib/auth";
-import { getEndOfCurrentWeekUtc } from "@/lib/warm-list/rules";
+import { planWeeks } from "./plan-weeks";
+export { planWeeks };
+export class PlanInputError extends Error {}
 
 const table = schema.weeklyCommitments;
 const sources = {
@@ -13,12 +15,21 @@ const sources = {
   invitation: schema.breakfastInvitations,
   breakfast: schema.breakfastEvents,
 };
-export function planWeeks(now = new Date()) {
-  const monday = getEndOfCurrentWeekUtc(now);
-  monday.setUTCDate(monday.getUTCDate() - 6);
-  const current = monday.toISOString().slice(0, 10);
-  monday.setUTCDate(monday.getUTCDate() - 7);
-  return { current, previous: monday.toISOString().slice(0, 10) };
+async function suppressedSources(db: AppDatabase) {
+  const person = schema.folkPeopleLink;
+  const blocked = new Set<string>();
+  await Promise.all(
+    (["warm", "followup", "invitation"] as const).map(async (kind) => {
+      const source = sources[kind];
+      const rows = await db
+        .select({ id: source.id })
+        .from(source)
+        .innerJoin(person, eq(person.id, source.folkPersonLinkId))
+        .where(eq(person.contactSuppressed, true));
+      for (const row of rows) blocked.add(kind + ":" + row.id);
+    }),
+  );
+  return blocked;
 }
 
 export async function readPlan(db: AppDatabase, now = new Date()) {
@@ -28,7 +39,14 @@ export async function readPlan(db: AppDatabase, now = new Date()) {
     .from(table)
     .where(inArray(table.week, [weeks.current, weeks.previous]))
     .orderBy(asc(table.createdAt));
-  return { ...weeks, rows };
+  const blocked = await suppressedSources(db);
+  return {
+    ...weeks,
+    rows: rows.map((row) => ({
+      ...row,
+      suppressed: blocked.has(row.source + ":" + row.sourceId),
+    })),
+  };
 }
 
 export type Plan = Awaited<ReturnType<typeof readPlan>>;
@@ -74,9 +92,9 @@ export async function saveCommitment(
 ) {
   const v = input.parse(body);
   if (v.week !== planWeeks(now).current)
-    throw new Error("This week has changed. Refresh the plan.");
+    throw new PlanInputError("This week has changed. Refresh the plan.");
   if (v.status !== "open" && !v.evidence)
-    throw new Error("Add an update before changing status.");
+    throw new PlanInputError("Add an update before changing status.");
   const [owner] = await db
     .select()
     .from(schema.users)
@@ -87,7 +105,7 @@ export async function saveCommitment(
       owner.email.toLowerCase(),
     )
   )
-    throw new Error("Select an active founder.");
+    throw new PlanInputError("Select an active founder.");
   const fields = {
     ownerId: v.ownerId,
     subject: v.subject,
@@ -100,7 +118,7 @@ export async function saveCommitment(
   };
   if (v.mode === "create") {
     if (v.source === "linkedin") {
-      if (!v.sourceId) throw new Error("Missing post.");
+      if (!v.sourceId) throw new PlanInputError("Missing post.");
       await requireAvailablePost(db, v.sourceId, now);
     } else if (v.source === "manual") {
       if (v.sourceId !== null) {
@@ -115,17 +133,24 @@ export async function saveCommitment(
             ),
           );
         if (!past || past.status === "moved")
-          throw new Error("Invalid carry-over.");
+          throw new PlanInputError("Invalid carry-over.");
       }
     } else {
-      if (!v.sourceId) throw new Error("Missing source.");
+      if (!v.sourceId) throw new PlanInputError("Missing source.");
       const source = sources[v.source];
       const [row] = await db
         .select({ id: source.id })
         .from(source)
         .where(eq(source.id, v.sourceId));
-      if (!row) throw new Error("Source no longer exists.");
+      if (!row) throw new PlanInputError("Source no longer exists.");
     }
+    if (
+      ["warm", "followup", "invitation"].includes(v.source) &&
+      (await suppressedSources(db)).has(v.source + ":" + v.sourceId)
+    )
+      throw new PlanInputError(
+        "Do not contact. This source cannot be planned.",
+      );
     const [created] = await db
       .insert(table)
       .values({
@@ -138,10 +163,16 @@ export async function saveCommitment(
       .returning();
     return created ?? null;
   }
+  const [prior] = await db.select().from(table).where(eq(table.id, v.id));
+  if (
+    prior &&
+    v.status !== "parked" &&
+    (await suppressedSources(db)).has(prior.source + ":" + prior.sourceId)
+  )
+    throw new PlanInputError("Do not contact. Park this commitment.");
   if (v.status === "moved") {
-    const [prior] = await db.select().from(table).where(eq(table.id, v.id));
     if (prior && prior.status !== "moved" && prior.evidence === v.evidence)
-      throw new Error("Describe the new outcome.");
+      throw new PlanInputError("Describe the new outcome.");
   }
   const [edited] = await db
     .update(table)

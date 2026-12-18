@@ -181,6 +181,14 @@ it("keeps a single canonical source across two agents and does not overwrite ori
   expect(await db.select().from(s.weeklyCommitments)).toHaveLength(0);
 });
 it("retains expired research and keeps provisional evidence separate after linking", async () => {
+  await call(check, {
+    prospectId: unlinked,
+    channel: "linkedin",
+    status: "complete",
+    runId: "before-link",
+    findingCount: 1,
+    checkedAt: time(2),
+  });
   await call(submit, { ...finding(), prospectId: unlinked });
   await call(submit, { ...finding(), publishedAt: time(200) });
   expect(await call(opps)).toMatchObject({ items: [] });
@@ -188,10 +196,14 @@ it("retains expired research and keeps provisional evidence separate after linki
     .update(s.warmListItems)
     .set({ folkPersonLinkId: person })
     .where(eq(s.warmListItems.id, unlinked.slice(5)));
+  expect((await researchHistory(db, key, now))?.checks).toMatchObject([
+    { provisional: true },
+  ]);
   await expect(
     call(submit, { ...finding(), prospectId: unlinked }),
   ).rejects.toThrow("inactive");
   expect(await call(read, { prospectId: key })).toMatchObject({
+    checks: [{ provisional: true }],
     items: [{ provisional: true }, { provisional: false }],
   });
   expect(await call(opps)).toMatchObject({ items: [] });
@@ -386,6 +398,10 @@ it("allows one shared weekly commitment per live post and never logs outreach", 
     });
     expect(await saveCommitment(db, owner, create, now)).toBeNull();
     const later = new Date(time(-192));
+    expect(await founderPosts(db, owner, later)).toMatchObject([
+      { id: post.id, live: false, url: post.url, reports: post.reports },
+    ]);
+    expect(await founderPosts(db, owner, new Date(time(-24 * 18)))).toEqual([]);
     await expect(
       saveCommitment(
         db,
@@ -426,13 +442,11 @@ async function addProspectForTheme() {
     .insert(s.folkPeopleLink)
     .values({ fullName: "Other", folkPersonId: "per_other" })
     .returning();
-  await db
-    .insert(s.warmListItems)
-    .values({
-      fullName: "Other",
-      folkPersonLinkId: other.id,
-      ownerUserId: owner,
-    });
+  await db.insert(s.warmListItems).values({
+    fullName: "Other",
+    folkPersonLinkId: other.id,
+    ownerUserId: owner,
+  });
   return "person:" + other.id;
 }
 const articleFor = (prospectId: string, days = 40) => ({

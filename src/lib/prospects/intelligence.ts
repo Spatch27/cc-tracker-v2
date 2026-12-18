@@ -265,12 +265,12 @@ async function intelligence(db: AppDatabase, args: unknown, now: Date) {
   const checks = await db
     .select()
     .from(t)
-    .where(eq(t.prospectId, v.prospectId))
+    .where(inArray(t.prospectId, ids))
     .orderBy(desc(t.checkedAt), t.id)
     .limit(10);
   return {
     prospect: d.targets.get(v.prospectId),
-    checks,
+    checks: checks.map(c=>({...c, provisional:c.prospectId.startsWith("warm:")})),
     items: rows
       .slice(0, v.limit)
       .map((row) => ({
