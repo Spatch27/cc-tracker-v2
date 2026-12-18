@@ -54,7 +54,7 @@ export interface WeeklyInsights {
 // Read projections in batches. No per-prospect API calls, CRM sync or writes.
 export async function loadWeeklyInsights(
   db: AppDatabase,
-  viewer: string,
+  viewer: string | null,
   now = new Date(),
 ): Promise<WeeklyInsights> {
   const scopeKey = "weekly:" + planWeeks(now).current;

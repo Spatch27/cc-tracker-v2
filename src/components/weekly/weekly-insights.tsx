@@ -1,5 +1,6 @@
 "use client";
 
+import { weeklySelection } from "@/lib/weekly-selection";
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { ArrowRight, RotateCcw } from "lucide-react";
@@ -70,22 +71,7 @@ export function useWeeklyInsights(reload: string) {
     }
   }
   function forOwner(owner: string, current: Row[]): Resolved[] {
-    return (report?.items ?? []).flatMap((item) => {
-      const planned = current.find(
-        (r) => r.source === item.source && r.sourceId === item.sourceId,
-      );
-      const id = planned?.ownerId ?? item.ownerId;
-      if (item.code !== "OVERLAP" && id && owner !== "all" && owner !== id)
-        return [];
-      if (
-        planned &&
-        (item.category === "Opportunities" ||
-          planned.status === "moved" ||
-          planned.status === "parked")
-      )
-        return [];
-      return [{ ...item, ownerId: id, planned }];
-    });
+    return weeklySelection(report, owner, current);
   }
   return { report, failed, error, busy, toggle, forOwner };
 }

@@ -1,3 +1,5 @@
+import { runWeeklyTool } from "@/lib/mcp/weekly-tools";
+import { vi } from "vitest";
 import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
 import { readMigrationFiles } from "drizzle-orm/migrator";
@@ -33,7 +35,7 @@ afterAll(async () => {
 });
 beforeEach(async () => {
   await pg.exec(
-    "TRUNCATE folk_companies_link,folk_people_link,breakfast_events,warning_acknowledgements CASCADE",
+    "TRUNCATE weekly_commitments,folk_companies_link,folk_people_link,breakfast_events,warning_acknowledgements CASCADE",
   );
   company = (
     await db
@@ -281,27 +283,164 @@ it("uses older verified company and participant history without turning auto rep
 });
 it("shows a verified signal alongside an intro and despite an open task, excluding DNC follow-ups", async () => {
   await warm();
-  await db
-    .insert(s.buyingSignals)
-    .values({
-      goldAccountId: account,
-      signalType: "other",
-      title: "New CMO",
-      signalDate: ago(1),
-    });
+  await db.insert(s.buyingSignals).values({
+    goldAccountId: account,
+    signalType: "other",
+    title: "New CMO",
+    signalDate: ago(1),
+  });
   expect(await codes()).toEqual(expect.arrayContaining(["INTRO", "SIGNAL"]));
-  await db
-    .insert(s.followUpActions)
-    .values({
-      ownerUserId: owner,
-      title: "Review",
-      folkPersonLinkId: person,
-      goldAccountId: account,
-      dueDate: ago(2),
-    });
+  await db.insert(s.followUpActions).values({
+    ownerUserId: owner,
+    title: "Review",
+    folkPersonLinkId: person,
+    goldAccountId: account,
+    dueDate: ago(2),
+  });
   expect(await codes()).toContain("SIGNAL");
   await db.update(s.folkPeopleLink).set({ contactSuppressed: true });
   expect(await codes()).toEqual([]);
   await db.update(s.followUpActions).set({ status: "needs_review" });
   expect(await codes()).toEqual([]);
+});
+
+it("routes a risk to the new owner, respects personal dismissals and hides a resolved risk", async () => {
+  vi.stubEnv(
+    "ALLOWED_FOUNDER_EMAILS",
+    "first@test.example,second@test.example",
+  );
+  try {
+    await warm({ nextFollowUpDate: ago(3) });
+    const [w] = await db.select().from(s.warmListItems);
+    const [r] = await db
+      .insert(s.weeklyCommitments)
+      .values({
+        ownerId: owner,
+        updatedBy: other,
+        week: "2026-12-14",
+        source: "warm",
+        sourceId: w.id,
+        subject: "Example",
+        action: "Ask",
+        outcome: "Introduction",
+        status: "waiting",
+        evidence: "Asked",
+      })
+      .returning();
+    const risks = (ownerUserId?: string) =>
+      runWeeklyTool(db, "get_weekly_risks", { ownerUserId }, now);
+    expect(await risks(other)).toMatchObject({ total: 0 });
+    expect(await risks(owner)).toMatchObject({
+      items: [
+        {
+          code: "WARM_DUE",
+          commitmentId: r.id,
+          commitmentStatus: "waiting",
+          ownerId: owner,
+        },
+      ],
+    });
+    const report = await read();
+    const item = report.items.find((x) => x.code === "WARM_DUE")!;
+    await acknowledgeWarning(db, {
+      userId: owner,
+      scopeKey: report.scopeKey,
+      warningCode: item.code,
+      fingerprint: item.fingerprint,
+    });
+    expect(await risks(owner)).toMatchObject({ total: 0 });
+    expect(await risks()).toMatchObject({ total: 1 });
+    await db
+      .update(s.weeklyCommitments)
+      .set({ status: "moved" })
+      .where(eq(s.weeklyCommitments.id, r.id));
+    expect(await risks()).toMatchObject({ total: 0 });
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+it("keeps the weekly plan read-only, resolves explicit identities and rejects ambiguous selectors", async () => {
+  vi.stubEnv(
+    "ALLOWED_FOUNDER_EMAILS",
+    "first@test.example,second@test.example",
+  );
+  try {
+    await warm();
+    const [w] = await db.select().from(s.warmListItems);
+    const base = {
+      ownerId: owner,
+      updatedBy: owner,
+      week: "2026-12-14",
+      subject: "Client",
+      action: "Ask",
+      outcome: "Introduction",
+    };
+    const [r] = await db
+      .insert(s.weeklyCommitments)
+      .values([
+        {
+          ...base,
+          source: "warm",
+          sourceId: w.id,
+          status: "waiting",
+          createdAt: ago(1),
+          evidence: "Sent",
+        },
+        { ...base, source: "manual", ownerId: other },
+        {
+          ...base,
+          source: "manual",
+          week: "2026-12-07",
+          status: "parked",
+          evidence: "Later",
+        },
+      ])
+      .returning();
+    const plan = (args: unknown) =>
+      runWeeklyTool(db, "get_weekly_plan", args, now);
+    expect(
+      await plan({ ownerEmail: "FIRST@test.example", status: "waiting" }),
+    ).toMatchObject({
+      total: 1,
+      items: [
+        {
+          id: r.id,
+          prospectId: "person:" + person,
+          statusLabel: "Action taken",
+          evidence: "Sent",
+        },
+      ],
+    });
+    expect(await plan({ limit: 1 })).toMatchObject({ total: 2, nextOffset: 1 });
+    expect(await plan({ offset: 1 })).toMatchObject({
+      nextOffset: null,
+      items: [{ prospectId: null }],
+    });
+    expect(await plan({ week: "previous" })).toMatchObject({
+      total: 1,
+      items: [{ status: "parked" }],
+    });
+    for (const args of [
+      { ownerUserId: owner, ownerEmail: "first@test.example" },
+      { ownerEmail: "unknown@example.org" },
+      { week: "tomorrow" },
+      { mode: "edit" },
+      { limit: 100 },
+    ])
+      await expect(plan(args)).rejects.toThrow();
+    await db.update(s.folkPeopleLink).set({ contactSuppressed: true });
+    expect(await plan({ ownerUserId: owner })).toMatchObject({
+      items: [{ suppressed: true, prospectId: null }],
+    });
+    expect(
+      (
+        await db
+          .select()
+          .from(s.weeklyCommitments)
+          .where(eq(s.weeklyCommitments.id, r.id))
+      )[0],
+    ).toEqual(r);
+  } finally {
+    vi.unstubAllEnvs();
+  }
 });

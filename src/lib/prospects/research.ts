@@ -1,4 +1,14 @@
-import { and, eq, inArray, desc, lte, gt, or, isNotNull } from "drizzle-orm";
+import {
+  and,
+  eq,
+  inArray,
+  desc,
+  lte,
+  gt,
+  or,
+  isNotNull,
+  isNull,
+} from "drizzle-orm";
 import { schema as s, type AppDatabase } from "@/db";
 import { directory, type Prospect } from "./watchlist";
 import { canonicalSource } from "./intelligence";
@@ -86,7 +96,7 @@ function evidence(row: Finding, names: Map<string, string>) {
 
 export async function founderPosts(
   db: AppDatabase,
-  userId: string,
+  userId: string | null,
   now = new Date(),
 ) {
   const weeks = planWeeks(now);
@@ -107,7 +117,13 @@ export async function founderPosts(
     db
       .select({ row: f, decision: p.decision, plannedId: planned.id })
       .from(f)
-      .leftJoin(p, and(eq(p.findingId, f.id), eq(p.userId, userId)))
+      .leftJoin(
+        p,
+        and(
+          eq(p.findingId, f.id),
+          userId ? eq(p.userId, userId) : isNull(p.userId),
+        ),
+      )
       .leftJoin(planned, eq(planned.id, f.id))
       .where(
         and(

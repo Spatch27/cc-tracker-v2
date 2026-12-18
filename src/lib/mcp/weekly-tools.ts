@@ -1,0 +1,273 @@
+import { eq, inArray } from "drizzle-orm";
+import { z } from "zod";
+import { schema as s, type AppDatabase } from "@/db";
+import { parseAllowedEmails } from "../auth";
+import { readPlan, type Plan } from "../weekly-plan";
+import { loadWeeklyInsights } from "../weekly-insights";
+import { weeklySelection } from "../weekly-selection";
+import { founderPosts, sharedThemes } from "../prospects/research";
+import type { McpToolDefinition } from "./server";
+
+const common = {
+  ownerUserId: {
+    type: "string",
+    format: "uuid",
+    description:
+      "Active founder ID. Use either this or ownerEmail. Omit both for the team without personal dismissals.",
+  },
+  ownerEmail: {
+    type: "string",
+    format: "email",
+    description: "Active founder email. Includes shared work.",
+  },
+  offset: { type: "integer", minimum: 0, default: 0 },
+  limit: { type: "integer", minimum: 1, maximum: 50, default: 20 },
+};
+const statusLabels = {
+  open: "Open",
+  waiting: "Action taken",
+  moved: "Moved",
+  parked: "Parked",
+} as const;
+const weeks = ["current", "previous"] as const;
+const statuses = ["open", "waiting", "moved", "parked"] as const;
+const kinds = ["all", "relationship", "linkedin", "theme"] as const;
+export const weeklyTools = [
+  {
+    name: "get_weekly_plan",
+    description:
+      "Read the founders’ agreed This Week commitments, owner, action, intended outcome and latest evidence. UK week. Waiting means action taken, moved means confirmed progress. Never pursue suppressed work. Follow nextOffset.",
+    requiredScope: "read:context",
+    inputSchema: {
+      type: "object",
+      properties: {
+        ...common,
+        week: { type: "string", enum: weeks, default: "current" },
+        status: { type: "string", enum: statuses },
+      },
+    },
+  },
+  {
+    name: "get_weekly_risks",
+    description:
+      "Read current weekly commercial risks and evidence, including overlapping follow-ups and links to planned work. Check incomplete history before outreach. Follow nextOffset.",
+    requiredScope: "read:context",
+    inputSchema: { type: "object", properties: common },
+  },
+  {
+    name: "get_weekly_opportunities",
+    description:
+      "Read current relationship opportunities, LinkedIn posts awaiting review and shared research themes. Suggestions only. Themes do not establish intent. Follow nextOffset.",
+    requiredScope: "read:context",
+    inputSchema: {
+      type: "object",
+      properties: {
+        ...common,
+        kind: { type: "string", enum: kinds, default: "all" },
+      },
+    },
+  },
+] as const satisfies readonly McpToolDefinition[];
+type Tool = (typeof weeklyTools)[number]["name"];
+const base = z.object({
+  ownerUserId: z.string().uuid().optional(),
+  ownerEmail: z.string().trim().email().optional(),
+  offset: z.number().int().nonnegative().default(0),
+  limit: z.number().int().min(1).max(50).default(20),
+});
+const schemas = {
+  get_weekly_plan: base
+    .extend({
+      week: z.enum(weeks).default("current"),
+      status: z.enum(statuses).optional(),
+    })
+    .strict(),
+  get_weekly_risks: base.strict(),
+  get_weekly_opportunities: base
+    .extend({ kind: z.enum(kinds).default("all") })
+    .strict(),
+};
+type Row = Plan["rows"][number];
+function page<T>(items: T[], input: { offset: number; limit: number }) {
+  const end = input.offset + input.limit;
+  return {
+    items: items.slice(input.offset, end),
+    total: items.length,
+    nextOffset: end < items.length ? end : null,
+  };
+}
+
+// Resolve explicit links only. A company or free-text commitment does not identify a person.
+async function prospectKeys(db: AppDatabase, rows: Row[]) {
+  const keys = new Map<string, string>();
+  const ids = (kind: string) =>
+    rows.flatMap((r) =>
+      r.source === kind && r.sourceId && !r.suppressed ? [r.sourceId] : [],
+    );
+  await Promise.all(
+    (["warm", "invitation", "followup", "linkedin"] as const).map(
+      async (kind) => {
+        const selected = ids(kind);
+        if (!selected.length) return;
+        if (kind === "linkedin") {
+          const f = s.prospectFindings;
+          for (const r of await db
+            .select({ id: f.id, key: f.prospectId })
+            .from(f)
+            .where(inArray(f.id, selected)))
+            keys.set(kind + ":" + r.id, r.key);
+          return;
+        }
+        const t = {
+          warm: s.warmListItems,
+          invitation: s.breakfastInvitations,
+          followup: s.followUpActions,
+        }[kind];
+        for (const r of await db
+          .select({ id: t.id, person: t.folkPersonLinkId })
+          .from(t)
+          .where(inArray(t.id, selected))) {
+          if (r.person) keys.set(kind + ":" + r.id, "person:" + r.person);
+          else if (kind === "warm") keys.set(kind + ":" + r.id, "warm:" + r.id);
+        }
+      },
+    ),
+  );
+  return keys;
+}
+export async function runWeeklyTool(
+  db: AppDatabase,
+  name: Tool,
+  args: unknown,
+  now = new Date(),
+) {
+  const parsed = schemas[name].safeParse(args);
+  if (!parsed.success || (parsed.data.ownerEmail && parsed.data.ownerUserId))
+    throw Error(
+      "Invalid weekly filters. Use one founder email or ID, or omit both for the team.",
+    );
+  const input = parsed.data;
+  const allowed = parseAllowedEmails(process.env.ALLOWED_FOUNDER_EMAILS);
+  const founders = await db
+    .select({ id: s.users.id, name: s.users.name, email: s.users.email })
+    .from(s.users)
+    .where(eq(s.users.isActive, true))
+    .catch(() => {
+      throw Error("Weekly data unavailable.");
+    });
+  const founder = founders.find(
+    (f) =>
+      allowed.includes(f.email.toLowerCase()) &&
+      (input.ownerUserId === f.id ||
+        input.ownerEmail?.toLowerCase() === f.email.toLowerCase()),
+  );
+  if (!founder && (input.ownerEmail || input.ownerUserId))
+    throw Error("Unknown or inactive founder.");
+  const owner = founder?.id ?? "all";
+  const ownerName = (id: string | null) =>
+    id ? (founders.find((f) => f.id === id)?.name ?? "Founder") : "Shared";
+  try {
+    const plan = await readPlan(db, now);
+    const week =
+      "week" in input && input.week === "previous"
+        ? plan.previous
+        : plan.current;
+    const context = {
+      week,
+      timeZone: "Europe/London",
+      generatedAt: now.toISOString(),
+      ownerUserId: owner,
+      view: founder ? "personal" : "team_without_personal_filters",
+    };
+    const rows = plan.rows.filter((r) => r.week === week);
+    if ("week" in input) {
+      const selected = rows.filter(
+        (r) =>
+          (!founder || r.ownerId === owner) &&
+          (!("status" in input) || !input.status || input.status === r.status),
+      );
+      selected.sort(
+        (a, b) => +a.createdAt - +b.createdAt || a.id.localeCompare(b.id),
+      );
+      const result = page(selected, input);
+      const keys = await prospectKeys(db, result.items);
+      return {
+        ...context,
+        ...result,
+        items: result.items.map((r) => ({
+          ...r,
+          ownerName: ownerName(r.ownerId),
+          statusLabel: statusLabels[r.status as keyof typeof statusLabels],
+          prospectId: keys.get(r.source + ":" + r.sourceId) ?? null,
+        })),
+      };
+    }
+    const opportunities = "kind" in input;
+    const kind = opportunities ? input.kind : "relationship";
+    const [report, posts, research] = await Promise.all([
+      kind === "all" || kind === "relationship"
+        ? loadWeeklyInsights(db, founder?.id ?? null, now)
+        : undefined,
+      opportunities && (kind === "all" || kind === "linkedin")
+        ? founderPosts(db, founder?.id ?? null, now)
+        : [],
+      opportunities && (kind === "all" || kind === "theme")
+        ? sharedThemes(db, owner, now)
+        : undefined,
+    ]);
+    const relationships = weeklySelection(report, owner, rows)
+      .filter(
+        (x) =>
+          !x.dismissed &&
+          x.category === (opportunities ? "Opportunities" : "Risks"),
+      )
+      .map(({ planned, ...item }) => ({
+        ...item,
+        kind: "relationship",
+        ownerName: ownerName(item.ownerId),
+        commitmentId: planned?.id ?? null,
+        commitmentStatus: planned?.status ?? null,
+      }));
+    const linked = posts
+      .filter(
+        (post) =>
+          post.live &&
+          post.decision === "open" &&
+          !rows.some(
+            (r) => r.source === "linkedin" && r.sourceId === post.id,
+          ) &&
+          (!founder ||
+            post.prospect.memberships.some(
+              (m) => m.shared || m.ownerId === owner,
+            )),
+      )
+      .map((post) => ({
+        ...post,
+        kind: "linkedin",
+        source: "linkedin",
+        sourceId: post.id,
+      }));
+    const themes = (research?.themes ?? []).map(({ items, ...theme }) => ({
+      ...theme,
+      kind: "theme",
+      evidence: items.slice(0, 3).map(({ person, name, url, published }) => ({
+        prospectId: "person:" + person,
+        name,
+        url,
+        published,
+      })),
+      moreEvidence: items.length > 3,
+    }));
+    const items = [...relationships, ...linked, ...themes];
+    return {
+      ...context,
+      incompleteHistoryCount: report?.incomplete ?? null,
+      researchCoverage: research?.covered ?? null,
+      ...page(items, input),
+    };
+  } catch {
+    throw Error(
+      "Weekly data unavailable. Retry before assuming there is no work.",
+    );
+  }
+}

@@ -1,3 +1,4 @@
+import { runWeeklyTool, weeklyTools } from "@/lib/mcp/weekly-tools";
 import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
 import { readMigrationFiles } from "drizzle-orm/migrator";
@@ -49,7 +50,7 @@ afterAll(async () => {
 });
 beforeEach(async () => {
   await pg.exec(
-    "TRUNCATE folk_companies_link,folk_people_link,breakfast_events,prospect_findings,prospect_checks CASCADE",
+    "TRUNCATE weekly_commitments,folk_companies_link,folk_people_link,breakfast_events,prospect_findings,prospect_checks CASCADE",
   );
   const company = (
     await db
@@ -525,4 +526,81 @@ it("compares distinct prospects by publication date and shows only reports suppo
     people: 2,
   });
   expect(theme.items[0].reports).toHaveLength(1);
+});
+
+it("only offers live unplanned posts, separates personal decisions and supplies theme evidence", async () => {
+  vi.stubEnv("ALLOWED_FOUNDER_EMAILS", "test@example.org");
+  try {
+    await call(submit, finding());
+    await call(submit, articleFor(await addProspectForTheme()));
+    const opportunities = (args: unknown) =>
+      runWeeklyTool(db, "get_weekly_opportunities", args, now);
+    const [post] = await founderPosts(db, owner, now);
+    expect(await opportunities({ kind: "theme" })).toMatchObject({
+      total: 1,
+      items: [{ people: 2, sources: 2, evidence: expect.any(Array) }],
+    });
+    expect(
+      await opportunities({ kind: "linkedin", ownerUserId: owner }),
+    ).toMatchObject({ total: 1 });
+    await decidePost(
+      db,
+      owner,
+      { findingId: post.id, decision: "dismissed" },
+      now,
+    );
+    expect(
+      await opportunities({ kind: "linkedin", ownerUserId: owner }),
+    ).toMatchObject({ total: 0 });
+    expect(await opportunities({ kind: "linkedin" })).toMatchObject({
+      total: 1,
+    });
+    await db
+      .insert(s.weeklyCommitments)
+      .values({
+        week: planWeeks(now).current,
+        source: "linkedin",
+        sourceId: post.id,
+        ownerId: owner,
+        updatedBy: owner,
+        subject: "Test",
+        action: "Review",
+        outcome: "Reply",
+      });
+    expect(await opportunities({ kind: "linkedin" })).toMatchObject({
+      total: 0,
+    });
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+it("requires read:context for discovery and invocation of all three weekly tools", async () => {
+  for (const scopes of [["read:context"], ["write:intelligence"]]) {
+    const ctx = {
+      agent: { id: agent, name: "Test", scopes, revokedAt: null },
+      recordAudit: vi.fn(),
+    };
+    const list = await handleMcpJsonRpc(
+      { jsonrpc: "2.0", id: 1, method: "tools/list" },
+      ctx,
+    );
+    const names = (
+      list.body?.result as { tools: { name: string }[] }
+    ).tools.map((t) => t.name);
+    for (const { name } of weeklyTools) {
+      expect(names.includes(name)).toBe(scopes.includes("read:context"));
+      if (!scopes.includes("read:context")) {
+        const res = await handleMcpJsonRpc(
+          {
+            jsonrpc: "2.0",
+            id: 2,
+            method: "tools/call",
+            params: { name, arguments: {} },
+          },
+          ctx,
+        );
+        expect(res.body?.error).toMatchObject({ code: -32003 });
+      }
+    }
+  }
 });

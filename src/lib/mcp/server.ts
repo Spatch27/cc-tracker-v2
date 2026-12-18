@@ -1,5 +1,6 @@
 import { and, desc, eq, gte, inArray, or, type SQL } from "drizzle-orm";
 import { z } from "zod";
+import { weeklyTools, runWeeklyTool } from "./weekly-tools";
 import { prospectTools } from "./prospect-tools";
 import { runProspectTool } from "@/lib/prospects/intelligence";
 import { getDb, isDatabaseConfigured, schema } from "@/db";
@@ -140,6 +141,7 @@ export interface McpToolDefinition {
 }
 
 export const MCP_TOOLS: readonly McpToolDefinition[] = [
+  ...weeklyTools,
   ...prospectTools,
   {
     name: "list_breakfasts",
@@ -1428,6 +1430,13 @@ function summarizeCalendarCoverageStatus(syncNote: string | null | undefined) {
 
 export function createDefaultMcpHandlers(agent: AgentIdentityRecord): McpToolHandlers {
   return {
+    ...Object.fromEntries(weeklyTools.map(({ name }) => [
+      name,
+      (args: Record<string, unknown>) => {
+        if (!isDatabaseConfigured()) throw new Error("Database is not configured");
+        return runWeeklyTool(getDb(), name, args);
+      },
+    ])),
     ...Object.fromEntries(prospectTools.map(({ name }) => [
       name,
       (args: Record<string, unknown>) => {
