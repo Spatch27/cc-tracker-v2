@@ -1,0 +1,390 @@
+import { createHash } from "node:crypto";
+import { and, desc, eq, gt, inArray, sql } from "drizzle-orm";
+import { z } from "zod";
+import { schema as s, type AppDatabase } from "@/db";
+import { directory, linkedinHost, watchlist } from "./watchlist";
+
+const day = 86400000;
+const text = (max: number) => z.string().trim().min(1).max(max);
+const key = z.string().regex(/^(person|warm):[0-9a-f-]{36}$/);
+const channel = z.enum(["linkedin", "web"]);
+const date = z.string().datetime({ offset: true });
+const page = { limit: z.number().int().min(1).max(100).default(25) };
+const watch = z
+  .object({
+    ...page,
+    after: key.optional(),
+    channel: channel.default("linkedin"),
+    ownerId: z.string().uuid().optional(),
+    list: z.enum(["warm", "gold", "breakfast"]).optional(),
+    withProfile: z.boolean().optional(),
+  })
+  .strict();
+const check = z
+  .object({
+    prospectId: key,
+    channel,
+    checkedAt: date,
+    status: z.enum(["complete", "partial", "failed"]),
+    findingCount: z.number().int().min(0).max(10000),
+    runId: text(120),
+    note: text(500).optional(),
+  })
+  .strict();
+const finding = z
+  .object({
+    prospectId: key,
+    kind: z.enum(["linkedin_post", "article", "announcement", "other"]),
+    sourceUrl: text(2048).url(),
+    author: text(180),
+    publishedAt: date,
+    observedAt: date,
+    relevantUntil: date.optional(),
+    summary: text(1500),
+    interpretation: text(1000).optional(),
+    themes: z.array(text(70)).max(10).default([]),
+    commentAngle: text(700).optional(),
+  })
+  .strict();
+const history = z
+  .object({
+    prospectId: key,
+    ...page,
+    offset: z.number().int().nonnegative().default(0),
+  })
+  .strict();
+const opportunities = z
+  .object({
+    ...page,
+    offset: z.number().int().nonnegative().default(0),
+    ownerId: z.string().uuid().optional(),
+  })
+  .strict();
+const f = s.prospectFindings,
+  t = s.prospectChecks;
+class Invalid extends Error {}
+function parse<T extends z.ZodTypeAny>(schema: T, args: unknown): z.output<T> {
+  const v = schema.safeParse(args);
+  if (!v.success)
+    throw new Invalid(
+      "Invalid input. Check " +
+        v.error.issues.map((x) => x.path.join(".") || "fields").join(", "),
+    );
+  return v.data;
+}
+export function canonicalSource(raw: string, post: boolean) {
+  const u = new URL(raw);
+  if (
+    !["http:", "https:"].includes(u.protocol) ||
+    !u.hostname.includes(".") ||
+    u.username ||
+    u.password ||
+    u.port
+  )
+    throw new Invalid("Use a public web URL without credentials.");
+  u.hash = "";
+  for (const k of [...u.searchParams.keys()])
+    if (
+      /^(utm_.*|trk|trackingId|fbclid|gclid|lipi|originalSubdomain)$/i.test(k)
+    )
+      u.searchParams.delete(k);
+  u.searchParams.sort();
+  const linkedin = linkedinHost(u.hostname);
+  const activity = linkedin
+    ? decodeURIComponent(u.pathname).match(
+        /(?:activity[-:]|ugcPost:|share:)(\d{10,24})(?!\d)/i,
+      )?.[1]
+    : null;
+  if (
+    post &&
+    (!linkedin ||
+      !activity ||
+      !/^\/(posts\/[^/]+|feed\/update\/urn(?::|%3A)li(?::|%3A).+)/i.test(
+        u.pathname,
+      ))
+  )
+    throw new Invalid("Supply a direct LinkedIn post URL.");
+  if (linkedin) {
+    u.hostname = "www.linkedin.com";
+    u.protocol = "https:";
+    if (activity) u.search = "";
+  }
+  const sourceKey = createHash("sha256")
+    .update(activity ? "linkedin:" + activity : u.href)
+    .digest("hex");
+  return { sourceKey, sourceUrl: u.href };
+}
+type Directory = Awaited<ReturnType<typeof directory>>;
+function validTarget(d: Directory, id: string) {
+  if (!d.targets.has(id))
+    throw new Invalid("Unknown or inactive prospect. Refresh the watchlist.");
+}
+async function storeFinding(
+  db: AppDatabase,
+  d: Directory,
+  agentId: string,
+  args: unknown,
+  now: Date,
+) {
+  const v = parse(finding, args);
+  validTarget(d, v.prospectId);
+  const publishedAt = new Date(v.publishedAt),
+    observed = new Date(v.observedAt);
+  const relevantUntil = v.relevantUntil
+    ? new Date(v.relevantUntil)
+    : new Date(+publishedAt + 7 * day);
+  if (
+    observed > now ||
+    publishedAt > observed ||
+    relevantUntil <= publishedAt ||
+    +relevantUntil > +publishedAt + 30 * day
+  )
+    throw new Invalid(
+      "Check publication, observation and relevance dates (maximum window 30 days).",
+    );
+  const { sourceKey, sourceUrl } = canonicalSource(
+    v.sourceUrl,
+    v.kind === "linkedin_post",
+  );
+  const assessments = {
+    [agentId]: {
+      observedAt: observed.toISOString(),
+      summary: v.summary,
+      interpretation: v.interpretation,
+      themes: [...new Set(v.themes)],
+      commentAngle: v.commentAngle,
+    },
+  };
+  const where = and(eq(f.prospectId, v.prospectId), eq(f.sourceKey, sourceKey));
+  const [created] = await db
+    .insert(f)
+    .values({
+      prospectId: v.prospectId,
+      sourceKey,
+      sourceUrl,
+      author: v.author,
+      kind: v.kind,
+      publishedAt,
+      relevantUntil,
+      firstAgentId: agentId,
+      assessments,
+    })
+    .onConflictDoNothing()
+    .returning({ id: f.id });
+  if (created) return { id: created.id, status: "created" };
+  // Keep the first evidence and expiry. Merge a second agent's assessment atomically.
+  const [merged] = await db
+    .update(f)
+    .set({
+      assessments: sql`${f.assessments} || ${JSON.stringify(assessments)}::jsonb`,
+    })
+    .where(and(where, sql`not jsonb_exists(${f.assessments}, ${agentId})`))
+    .returning({ id: f.id });
+  if (merged) return { id: merged.id, status: "corroborated" };
+  const [prior] = await db.select({ id: f.id }).from(f).where(where);
+  return { id: prior.id, status: "duplicate" };
+}
+async function recordCheck(
+  db: AppDatabase,
+  d: Directory,
+  agentId: string,
+  args: unknown,
+  now: Date,
+) {
+  const v = parse(check, args);
+  const checkedAt = new Date(v.checkedAt);
+  if (
+    checkedAt > now ||
+    (v.status === "failed" && v.findingCount !== 0) ||
+    (v.status !== "complete" && !v.note)
+  )
+    throw new Invalid(
+      "Incomplete checks need a note. Failed checks must have zero findings. Check the timestamp.",
+    );
+  validTarget(d, v.prospectId);
+  const [row] = await db
+    .insert(t)
+    .values({ ...v, agentId, checkedAt })
+    .onConflictDoNothing()
+    .returning({ id: t.id });
+  if (row) return { id: row.id, status: "recorded" };
+  const [prior] = await db
+    .select()
+    .from(t)
+    .where(
+      and(
+        eq(t.agentId, agentId),
+        eq(t.prospectId, v.prospectId),
+        eq(t.channel, v.channel),
+        eq(t.runId, v.runId),
+      ),
+    );
+  if (
+    prior.status !== v.status ||
+    prior.findingCount !== v.findingCount ||
+    +prior.checkedAt !== +checkedAt ||
+    prior.note !== (v.note ?? null)
+  )
+    throw new Invalid("Run ID already used for different check data.");
+  return { id: prior.id, status: "duplicate" };
+}
+
+function present(row: typeof f.$inferSelect) {
+  return {
+    id: row.id,
+    prospectId: row.prospectId,
+    sourceUrl: row.sourceUrl,
+    author: row.author,
+    kind: row.kind,
+    publishedAt: row.publishedAt,
+    relevantUntil: row.relevantUntil,
+    assessments: Object.entries(row.assessments).map(([agentId, a]) => ({
+      agentId,
+      ...a,
+    })),
+  };
+}
+async function intelligence(db: AppDatabase, args: unknown, now: Date) {
+  const v = parse(history, args),
+    d = await directory(db, now);
+  validTarget(d, v.prospectId);
+  // Keep provisional evidence labelled separately after a confirmed Warm link.
+  const ids = [
+    v.prospectId,
+    ...[...d.aliases]
+      .filter(([, target]) => target === v.prospectId)
+      .map(([alias]) => alias),
+  ];
+  const rows = await db
+    .select()
+    .from(f)
+    .where(inArray(f.prospectId, ids))
+    .orderBy(desc(f.publishedAt), f.id)
+    .limit(v.limit + 1)
+    .offset(v.offset);
+  const checks = await db
+    .select()
+    .from(t)
+    .where(eq(t.prospectId, v.prospectId))
+    .orderBy(desc(t.checkedAt), t.id)
+    .limit(10);
+  return {
+    prospect: d.targets.get(v.prospectId),
+    checks,
+    items: rows
+      .slice(0, v.limit)
+      .map((row) => ({
+        ...present(row),
+        provisional: row.prospectId.startsWith("warm:"),
+      })),
+    nextOffset: rows.length > v.limit ? v.offset + v.limit : null,
+  };
+}
+async function engagement(db: AppDatabase, args: unknown, now: Date) {
+  const v = parse(opportunities, args),
+    d = await directory(db, now);
+  const ids = [...d.targets.values()]
+    .filter(
+      (x) =>
+        x.identity === "linked" &&
+        (!v.ownerId ||
+          x.memberships.some((m) => m.ownerId === v.ownerId || m.shared)),
+    )
+    .map((x) => x.prospectId);
+  const rows = ids.length
+    ? await db
+        .select()
+        .from(f)
+        .where(
+          and(
+            inArray(f.prospectId, ids),
+            eq(f.kind, "linkedin_post"),
+            gt(f.relevantUntil, now),
+            sql`jsonb_path_exists(${f.assessments}, '$.*.commentAngle')`,
+          ),
+        )
+        .orderBy(f.relevantUntil, f.id)
+        .limit(v.limit + 1)
+        .offset(v.offset)
+    : [];
+  return {
+    items: rows
+      .slice(0, v.limit)
+      .map((row) => ({
+        ...present(row),
+        prospect: d.targets.get(row.prospectId),
+      })),
+    nextOffset: rows.length > v.limit ? v.offset + v.limit : null,
+  };
+}
+export async function runProspectTool(
+  db: AppDatabase,
+  agentId: string,
+  name: string,
+  args: unknown,
+  now = new Date(),
+) {
+  try {
+    switch (name) {
+      case "get_prospect_watchlist":
+        return await watchlist(db, now, parse(watch, args));
+      case "submit_prospect_finding":
+        return await storeFinding(
+          db,
+          await directory(db, now),
+          agentId,
+          args,
+          now,
+        );
+      case "record_prospect_check":
+      case "batch_submit_prospect_findings": {
+        const checks = name === "record_prospect_check";
+        if (checks && !(args && typeof args === "object" && "items" in args))
+          return await recordCheck(
+            db,
+            await directory(db, now),
+            agentId,
+            args,
+            now,
+          );
+        const { items } = parse(
+          z.object({ items: z.array(z.unknown()).min(1).max(50) }).strict(),
+          args,
+        );
+        const d = await directory(db, now),
+          results = [];
+        for (const [index, item] of items.entries()) {
+          try {
+            const write = checks ? recordCheck : storeFinding;
+            results.push({
+              index,
+              ...(await write(db, d, agentId, item, now)),
+            });
+          } catch (error) {
+            results.push({
+              index,
+              status: "error",
+              error:
+                error instanceof Invalid
+                  ? error.message
+                  : "Could not store this item.",
+            });
+          }
+        }
+        return { results };
+      }
+
+      case "get_prospect_intelligence":
+        return await intelligence(db, args, now);
+      case "get_engagement_opportunities":
+        return await engagement(db, args, now);
+      default:
+        throw new Invalid("Unknown prospect tool.");
+    }
+  } catch (error) {
+    if (error instanceof Invalid) throw error;
+    throw new Error(
+      "Prospect intelligence unavailable. Check the input and retry.",
+    );
+  }
+}

@@ -85,6 +85,13 @@
       "when": 1797544881609,
       "tag": "0011_weekly_plan",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1797564493241,
+      "tag": "0012_prospect_intelligence",
+      "breakpoints": true
     }
   ]
 }

@@ -1,5 +1,7 @@
 import { and, desc, eq, gte, inArray, or, type SQL } from "drizzle-orm";
 import { z } from "zod";
+import { prospectTools } from "./prospect-tools";
+import { runProspectTool } from "@/lib/prospects/intelligence";
 import { getDb, isDatabaseConfigured, schema } from "@/db";
 import { createFolkClientFromEnv } from "@/lib/folk/client";
 import {
@@ -138,6 +140,7 @@ export interface McpToolDefinition {
 }
 
 export const MCP_TOOLS: readonly McpToolDefinition[] = [
+  ...prospectTools,
   {
     name: "list_breakfasts",
     description:
@@ -1425,6 +1428,10 @@ function summarizeCalendarCoverageStatus(syncNote: string | null | undefined) {
 
 export function createDefaultMcpHandlers(agent: AgentIdentityRecord): McpToolHandlers {
   return {
+    ...Object.fromEntries(prospectTools.map(({ name }) => [
+      name,
+      (args: Record<string, unknown>) => runProspectTool(getDb(), agent.id, name, args),
+    ])),
     async list_breakfasts(args) {
       if (!isDatabaseConfigured()) throw new Error("Database is not configured");
       const db = getDb();

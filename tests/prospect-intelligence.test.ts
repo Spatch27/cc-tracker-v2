@@ -1,0 +1,300 @@
+import { PGlite } from "@electric-sql/pglite";
+import { drizzle } from "drizzle-orm/pglite";
+import { readMigrationFiles } from "drizzle-orm/migrator";
+import { beforeAll, afterAll, beforeEach, expect, it, vi } from "vitest";
+import { eq } from "drizzle-orm";
+import { schema as s, type AppDatabase } from "@/db";
+import { runProspectTool, canonicalSource } from "@/lib/prospects/intelligence";
+import { handleMcpJsonRpc } from "@/lib/mcp/server";
+import { prospectTools } from "@/lib/mcp/prospect-tools";
+const now = new Date("2026-12-18T03:00Z");
+const time = (hours: number) => new Date(+now - hours * 3600000).toISOString();
+const pg = new PGlite();
+const db = drizzle(pg) as unknown as AppDatabase;
+let owner: string,
+  agent: string,
+  second: string,
+  person: string,
+  key: string,
+  unlinked: string;
+beforeAll(async () => {
+  for (const migration of readMigrationFiles({ migrationsFolder: "drizzle" }))
+    for (const sql of migration.sql) await pg.exec(sql);
+  owner = (
+    await db.insert(s.users).values({ email: "test@example.org" }).returning()
+  )[0].id;
+  const ids = await db
+    .insert(s.agentIdentities)
+    .values(
+      ["Claude", "Grok"].map((name) => ({
+        name,
+        tokenPrefix: name,
+        tokenHash: name,
+        scopes: ["write:intelligence"],
+      })),
+    )
+    .returning();
+  agent = ids[0].id;
+  second = ids[1].id;
+}, 30000);
+afterAll(async () => {
+  await pg.close();
+});
+beforeEach(async () => {
+  await pg.exec(
+    "TRUNCATE folk_companies_link,folk_people_link,breakfast_events,prospect_findings,prospect_checks CASCADE",
+  );
+  const company = (
+    await db
+      .insert(s.folkCompaniesLink)
+      .values({ name: "Example", folkCompanyId: "com_1" })
+      .returning()
+  )[0].id;
+  const account = (
+    await db
+      .insert(s.goldAccounts)
+      .values({ ownerUserId: owner, folkCompanyLinkId: company })
+      .returning()
+  )[0].id;
+  person = (
+    await db
+      .insert(s.folkPeopleLink)
+      .values({
+        fullName: "Sample Person",
+        folkPersonId: "per_1",
+        linkedinUrl: "in/sample",
+        folkCompanyLinkId: company,
+      })
+      .returning()
+  )[0].id;
+  key = "person:" + person;
+  await db
+    .insert(s.goldAccountContacts)
+    .values({
+      folkPersonLinkId: person,
+      goldAccountId: account,
+      roleCategory: "cmo",
+      coverageStatus: "mapped",
+    });
+  const [ev] = await db
+    .insert(s.breakfastEvents)
+    .values({ title: "Test", locale: "London", eventDate: new Date(time(-24)) })
+    .returning();
+  await db
+    .insert(s.breakfastInvitations)
+    .values({ eventId: ev.id, folkPersonLinkId: person });
+  const rows = await db
+    .insert(s.warmListItems)
+    .values([
+      {
+        fullName: "Sample Person",
+        ownerUserId: owner,
+        folkPersonLinkId: person,
+      },
+      { fullName: "Sample Person", ownerUserId: owner },
+    ])
+    .returning();
+  unlinked = "warm:" + rows[1].id;
+});
+const call = (name: string, args: unknown = {}, id = agent) =>
+  runProspectTool(db, id, name, args, now);
+const finding = () => ({
+  prospectId: key,
+  kind: "linkedin_post",
+  sourceUrl:
+    "https://www.linkedin.com/posts/sample_activity-1234567890123456789-abc?utm_source=test",
+  summary: "Mentions AI adoption",
+  author: "Sample Person",
+  publishedAt: time(24),
+  observedAt: time(2),
+  interpretation: "Could be exploring training",
+  themes: ["AI"],
+  commentAngle: "Ask about team adoption",
+});
+const submit = "submit_prospect_finding",
+  read = "get_prospect_intelligence",
+  list = "get_prospect_watchlist",
+  check = "record_prospect_check",
+  opps = "get_engagement_opportunities";
+it("combines confirmed cross-list memberships and pages same-name unlinked identities separately", async () => {
+  const first = await call(list, { limit: 1 });
+  expect(first).toMatchObject({
+    total: 2,
+    nextCursor: key,
+    items: [
+      {
+        prospectId: key,
+        linkedinUrl: "https://www.linkedin.com/in/sample",
+        memberships: [
+          { list: "gold" },
+          { list: "warm" },
+          { list: "breakfast" },
+        ],
+      },
+    ],
+  });
+  expect(await call(list, { after: key })).toMatchObject({
+    items: [{ prospectId: unlinked, identity: "unlinked", linkedinUrl: null }],
+    nextCursor: null,
+  });
+  expect(await call(list, { withProfile: true })).toMatchObject({ total: 1 });
+});
+it("respects holds, job moves, suppression and archived memberships at write and read time", async () => {
+  await db.update(s.goldAccounts).set({ holdUntil: new Date(time(-48)) });
+  expect(await call(list, { list: "gold" })).toMatchObject({ total: 0 });
+  await db.update(s.goldAccounts).set({ holdUntil: null });
+  await db.update(s.goldAccountContacts).set({ coverageStatus: "former" });
+  expect(await call(list, { list: "gold" })).toMatchObject({ total: 0 });
+  await call(submit, finding());
+  await db.update(s.folkPeopleLink).set({ contactSuppressed: true });
+  expect(await call(opps)).toMatchObject({ items: [] });
+  await expect(call(submit, finding())).rejects.toThrow("inactive");
+  await db.update(s.warmListItems).set({ status: "parked" });
+  expect(await call(list)).toMatchObject({ total: 0 });
+});
+it("keeps a single canonical source across two agents and does not overwrite original evidence", async () => {
+  const first = await call(submit, finding());
+  expect(first).toMatchObject({ status: "created" });
+  expect(
+    await call(submit, { ...finding(), summary: "changed" }),
+  ).toMatchObject({ status: "duplicate" });
+  const secondReport = {
+    ...finding(),
+    summary: "Another view",
+    sourceUrl:
+      "https://linkedin.com/feed/update/urn:li:activity:1234567890123456789/?trk=share",
+  };
+  expect(await call(submit, secondReport, second)).toMatchObject({
+    status: "corroborated",
+  });
+  const rows = await db.select().from(s.prospectFindings);
+  expect(rows).toHaveLength(1);
+  expect(rows[0].assessments[agent].summary).toBe(finding().summary);
+  expect(rows[0].assessments[second].summary).toBe("Another view");
+  expect(await call(opps)).toMatchObject({ items: [{ id: rows[0].id }] });
+  expect(await db.select().from(s.outreachActivities)).toHaveLength(0);
+  expect(await db.select().from(s.weeklyCommitments)).toHaveLength(0);
+});
+it("retains expired research and keeps provisional evidence separate after linking", async () => {
+  await call(submit, { ...finding(), prospectId: unlinked });
+  await call(submit, { ...finding(), publishedAt: time(200) });
+  expect(await call(opps)).toMatchObject({ items: [] });
+  await db
+    .update(s.warmListItems)
+    .set({ folkPersonLinkId: person })
+    .where(eq(s.warmListItems.id, unlinked.slice(5)));
+  await expect(
+    call(submit, { ...finding(), prospectId: unlinked }),
+  ).rejects.toThrow("inactive");
+  expect(await call(read, { prospectId: key })).toMatchObject({
+    items: [{ provisional: true }, { provisional: false }],
+  });
+  expect(await call(opps)).toMatchObject({ items: [] });
+});
+it("keeps successful zero-result checks separate from failed or partial checks across channels", async () => {
+  const v = {
+    prospectId: key,
+    channel: "linkedin",
+    status: "complete",
+    runId: "run1",
+    findingCount: 0,
+    checkedAt: time(12),
+  };
+  expect(
+    await call(check, { items: [v, { ...v, status: "failed", runId: "bad" }] }),
+  ).toMatchObject({ results: [{ status: "recorded" }, { status: "error" }] });
+  expect(await call(check, v)).toMatchObject({ status: "duplicate" });
+  await expect(call(check, { ...v, findingCount: 1 })).rejects.toThrow(
+    "Run ID",
+  );
+  await call(check, {
+    ...v,
+    status: "partial",
+    runId: "run2",
+    note: "incomplete",
+    checkedAt: time(6),
+  });
+  await call(check, {
+    ...v,
+    status: "failed",
+    runId: "run3",
+    note: "no access",
+    checkedAt: time(2),
+  });
+  expect(await call(list, { withProfile: true })).toMatchObject({
+    items: [
+      { lastCheck: { status: "failed" }, lastSuccessfulCheckAt: time(12) },
+    ],
+  });
+  expect(await call(list, { channel: "web", withProfile: true })).toMatchObject(
+    { items: [{ lastCheck: null, lastSuccessfulCheckAt: null }] },
+  );
+});
+it("validates sources and dates and gives independent batch results", async () => {
+  expect(() =>
+    canonicalSource("https://linkedin.com.invalid/posts/x", true),
+  ).toThrow();
+  expect(() =>
+    canonicalSource("https://user:pass@example.com/a", false),
+  ).toThrow();
+  expect(
+    await call("batch_submit_prospect_findings", {
+      items: [
+        finding(),
+        { ...finding(), publishedAt: time(-2) },
+        { ...finding(), sourceUrl: "javascript:alert(1)" },
+        finding(),
+      ],
+    }),
+  ).toMatchObject({
+    results: [
+      { status: "created" },
+      { status: "error" },
+      { status: "error" },
+      { status: "duplicate" },
+    ],
+  });
+  await expect(
+    call(check, {
+      prospectId: key,
+      channel: "web",
+      status: "failed",
+      findingCount: 0,
+      checkedAt: time(1),
+      runId: "t",
+    }),
+  ).rejects.toThrow("note");
+});
+it("exposes only authorised tools and denies writes to existing research agents", async () => {
+  const ctx = {
+    agent: {
+      id: agent,
+      name: "Test",
+      scopes: ["read:context", "propose:research"],
+      revokedAt: null,
+    },
+    recordAudit: vi.fn(),
+  };
+  const result = await handleMcpJsonRpc(
+    { jsonrpc: "2.0", id: 1, method: "tools/list" },
+    ctx,
+  );
+  const names = (
+    result.body?.result as { tools: { name: string }[] }
+  ).tools.map((t) => t.name);
+  for (const t of prospectTools)
+    expect(names.includes(t.name)).toBe(t.requiredScope === "read:context");
+  const denied = await handleMcpJsonRpc(
+    {
+      jsonrpc: "2.0",
+      id: 2,
+      method: "tools/call",
+      params: { name: submit, arguments: finding() },
+    },
+    ctx,
+  );
+  expect(denied.body?.error).toMatchObject({ code: -32003 });
+  expect(ctx.recordAudit).toHaveBeenCalledWith(
+    expect.objectContaining({ outcome: "denied" }),
+  );
+});

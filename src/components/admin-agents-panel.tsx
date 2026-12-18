@@ -123,12 +123,14 @@ export function AdminAgentsPanel({
             list_breakfasts, list_breakfast_invitees,
             get_breakfast_preread_context, list_gold_accounts,
             get_gold_account_context, get_proposal_status,
-            get_message_approval_status
+            get_message_approval_status, get_prospect_watchlist,
+            get_prospect_intelligence, get_engagement_opportunities
           </div>
           <div className="rounded-lg border border-border bg-surface-elevated p-2.5">
             <span className="text-foreground font-semibold block mb-1">
               write / propose scopes
             </span>
+            Prospect findings and checks (write:intelligence),
             submit_research_proposal &amp; propose_invitee_status_change
             (propose:research), submit_message_draft (draft:message),
             report_message_execution (report:execution), log_outreach_activity
@@ -197,7 +199,13 @@ export function AdminAgentsPanel({
         </div>
 
         <div className="space-y-2">
-          <span className="text-xs text-muted block">Allowed Scopes</span>
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs text-muted">Allowed Scopes</span>
+            <button type="button" className="text-xs text-accent hover:underline"
+              onClick={() => setSelectedScopes(["read:context", "write:intelligence"])}>
+              Use prospect research permissions
+            </button>
+          </div>
           <div className="flex flex-wrap gap-2">
             {AGENT_SCOPES.map((scope) => {
               const checked = selectedScopes.includes(scope);

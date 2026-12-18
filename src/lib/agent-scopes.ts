@@ -1,5 +1,6 @@
 export const AGENT_SCOPES = [
   "read:context",
+  "write:intelligence",
   "propose:research",
   "draft:message",
   "log:activity",

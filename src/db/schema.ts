@@ -721,3 +721,46 @@ export const weeklyCommitments = pgTable("weekly_commitments", {
   uniqueIndex("weekly_source_once").on(t.week, t.source, t.sourceId),
   index("weekly_by_owner").on(t.week, t.ownerId),
 ]);
+
+export interface ProspectAssessment {
+  observedAt: string;
+  summary: string;
+  interpretation?: string;
+  themes: string[];
+  commentAngle?: string;
+}
+
+// The prospect key is a tracker ID with an explicit person: or warm: namespace.
+// This keeps provisional Warm records distinct until a founder links them.
+export const prospectFindings = pgTable("prospect_findings", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  prospectId: text("prospect_id").notNull(),
+  sourceKey: text("source_key").notNull(),
+  sourceUrl: text("source_url").notNull(),
+  kind: text("kind").notNull(),
+  author: text("author").notNull(),
+  publishedAt: timestamp("published_at", { withTimezone: true }).notNull(),
+  relevantUntil: timestamp("relevant_until", { withTimezone: true }).notNull(),
+  firstAgentId: uuid("first_agent_id").notNull().references(() => agentIdentities.id),
+  assessments: jsonb("assessments").$type<Record<string, ProspectAssessment>>().notNull(),
+  createdAt: timestamp("created_at", {withTimezone:true}).defaultNow().notNull(),
+}, t => [
+  uniqueIndex("prospect_source_once").on(t.prospectId,t.sourceKey),
+  index("prospect_engagement_window").on(t.relevantUntil),
+]);
+
+export const prospectChecks = pgTable("prospect_checks", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  prospectId: text("prospect_id").notNull(),
+  agentId: uuid("agent_id").notNull().references(() => agentIdentities.id),
+  channel: text("channel").notNull(),
+  runId: text("run_id").notNull(),
+  status: text("status").notNull(),
+  findingCount: integer("finding_count").notNull(),
+  note: text("note"),
+  checkedAt: timestamp("checked_at", {withTimezone:true}).notNull(),
+  recordedAt: timestamp("recorded_at", {withTimezone:true}).defaultNow().notNull(),
+}, t => [
+  uniqueIndex("prospect_check_once").on(t.agentId,t.prospectId,t.channel,t.runId),
+  index("prospect_last_check").on(t.prospectId,t.channel,t.checkedAt),
+]);
