@@ -6,6 +6,12 @@ import { eq } from "drizzle-orm";
 import { schema as s, type AppDatabase } from "@/db";
 import { runProspectTool, canonicalSource } from "@/lib/prospects/intelligence";
 import { handleMcpJsonRpc } from "@/lib/mcp/server";
+import {
+  founderPosts,
+  researchHistory,
+  decidePost,
+} from "@/lib/prospects/research";
+import { saveCommitment, planWeeks } from "@/lib/weekly-plan";
 import { prospectTools } from "@/lib/mcp/prospect-tools";
 const now = new Date("2026-12-18T03:00Z");
 const time = (hours: number) => new Date(+now - hours * 3600000).toISOString();
@@ -68,14 +74,12 @@ beforeEach(async () => {
       .returning()
   )[0].id;
   key = "person:" + person;
-  await db
-    .insert(s.goldAccountContacts)
-    .values({
-      folkPersonLinkId: person,
-      goldAccountId: account,
-      roleCategory: "cmo",
-      coverageStatus: "mapped",
-    });
+  await db.insert(s.goldAccountContacts).values({
+    folkPersonLinkId: person,
+    goldAccountId: account,
+    roleCategory: "cmo",
+    coverageStatus: "mapped",
+  });
   const [ev] = await db
     .insert(s.breakfastEvents)
     .values({ title: "Test", locale: "London", eventDate: new Date(time(-24)) })
@@ -297,4 +301,121 @@ it("exposes only authorised tools and denies writes to existing research agents"
   expect(ctx.recordAudit).toHaveBeenCalledWith(
     expect.objectContaining({ outcome: "denied" }),
   );
+});
+
+it("counts distinct confirmed sources per theme over 90 days and preserves every assessment", async () => {
+  const post = (id: number, hours: number) => ({
+    ...finding(),
+    sourceUrl: finding().sourceUrl.replace(
+      "1234567890123456789",
+      "123456789012345678" + id,
+    ),
+    themes: ["   AI ", "ai", "Team   capacity"],
+    publishedAt: time(hours),
+  });
+  await call(submit, post(1, 24));
+  await call(submit, post(1, 24), second);
+  expect((await researchHistory(db, key, now))?.themes).toHaveLength(0);
+  await call(submit, post(2, 45 * 24));
+  await call(submit, post(3, 91 * 24));
+  await call(submit, { ...post(4, 48), prospectId: unlinked });
+  const profile = await researchHistory(db, key, now);
+  expect(profile?.themes).toHaveLength(2);
+  expect(profile?.themes[0]).toMatchObject({ recent: 1, previous: 1 });
+  expect(profile?.themes[0].ids).toHaveLength(2);
+  expect(profile?.items).toHaveLength(3);
+  expect(profile?.items[0].reports).toHaveLength(2);
+  expect(await founderPosts(db, owner, now)).toHaveLength(1);
+  expect((await researchHistory(db, unlinked, now))?.items[0].provisional).toBe(
+    true,
+  );
+});
+
+it("keeps bookmarks and dismissals personal and supports undo", async () => {
+  const [other] = await db
+    .insert(s.users)
+    .values({ email: "reviewer@example.org" })
+    .returning();
+  await call(submit, finding());
+  const [item] = await founderPosts(db, owner, now);
+  const decision = (v: string) =>
+    decidePost(db, owner, { decision: v, findingId: item.id }, now);
+  await decision("dismissed");
+  expect((await founderPosts(db, owner, now))[0].decision).toBe("dismissed");
+  expect((await founderPosts(db, other.id, now))[0].decision).toBe("open");
+  await decision("open");
+  expect((await founderPosts(db, owner, now))[0].decision).toBe("open");
+  await decision("saved");
+  const later = new Date(time(-192));
+  expect(await founderPosts(db, owner, later)).toMatchObject([
+    { decision: "saved", live: false },
+  ]);
+  expect(await founderPosts(db, other.id, later)).toHaveLength(0);
+  await expect(
+    decidePost(
+      db,
+      owner,
+      { decision: "saved", findingId: item.id, userId: other.id },
+      now,
+    ),
+  ).rejects.toThrow();
+});
+
+it("allows one shared weekly commitment per live post and never logs outreach", async () => {
+  vi.stubEnv("ALLOWED_FOUNDER_EMAILS", "test@example.org");
+  try {
+    await call(submit, finding());
+    const [post] = await founderPosts(db, owner, now);
+    const create = {
+      mode: "create",
+      week: planWeeks(now).current,
+      ownerId: owner,
+      source: "linkedin",
+      sourceId: post.id,
+      subject: "Example",
+      action: "Consider a comment",
+      outcome: "A response",
+      evidence: "",
+      status: "open",
+    };
+    expect(await saveCommitment(db, owner, create, now)).toMatchObject({
+      source: "linkedin",
+      sourceId: post.id,
+      status: "open",
+    });
+    expect(await saveCommitment(db, owner, create, now)).toBeNull();
+    const later = new Date(time(-192));
+    await expect(
+      saveCommitment(
+        db,
+        owner,
+        { ...create, week: planWeeks(later).current },
+        later,
+      ),
+    ).rejects.toThrow("no longer available");
+    await db.update(s.folkPeopleLink).set({ contactSuppressed: true });
+    expect(await founderPosts(db, owner, now)).toHaveLength(0);
+    await expect(saveCommitment(db, owner, create, now)).rejects.toThrow(
+      "no longer available",
+    );
+    expect(await db.select().from(s.outreachActivities)).toHaveLength(0);
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
+it("keeps articles, provisional findings and posts without an angle out of the weekly feed", async () => {
+  await call(submit, {
+    ...finding(),
+    kind: "article",
+    sourceUrl: "https://example.org/news",
+  });
+  await call(submit, { ...finding(), prospectId: unlinked });
+  await call(submit, { ...finding(), commentAngle: undefined });
+  expect(await founderPosts(db, owner, now)).toHaveLength(0);
+  for (const row of await db.select().from(s.prospectFindings)) {
+    await expect(
+      decidePost(db, owner, { findingId: row.id, decision: "saved" }, now),
+    ).rejects.toThrow("no longer available");
+  }
 });

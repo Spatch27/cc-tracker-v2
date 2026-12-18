@@ -1,6 +1,7 @@
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 import { schema, type AppDatabase } from "@/db";
+import { requireAvailablePost } from "@/lib/prospects/research";
 import { parseAllowedEmails } from "@/lib/auth";
 import { getEndOfCurrentWeekUtc } from "@/lib/warm-list/rules";
 
@@ -52,6 +53,7 @@ const input = z.discriminatedUnion("mode", [
         "invitation",
         "breakfast",
         "manual",
+        "linkedin",
       ]),
       sourceId: z.string().uuid().nullable(),
     })
@@ -97,7 +99,10 @@ export async function saveCommitment(
     updatedAt: now,
   };
   if (v.mode === "create") {
-    if (v.source === "manual") {
+    if (v.source === "linkedin") {
+      if (!v.sourceId) throw new Error("Missing post.");
+      await requireAvailablePost(db, v.sourceId, now);
+    } else if (v.source === "manual") {
       if (v.sourceId !== null) {
         const [past] = await db
           .select()

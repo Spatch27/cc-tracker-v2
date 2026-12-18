@@ -1,5 +1,7 @@
 "use client";
 
+import { ResearchHistoryPanel } from "@/components/prospects/research-history";
+
 import { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -628,6 +630,8 @@ export function ContactHistoryClient({
           </div>
         </div>
       )}
+
+      <ResearchHistoryPanel prospectId={"person:" + person.id} />
 
       {/* Gold List */}
       {memberships.length > 0 && (

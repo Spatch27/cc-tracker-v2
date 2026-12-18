@@ -764,3 +764,14 @@ export const prospectChecks = pgTable("prospect_checks", {
   uniqueIndex("prospect_check_once").on(t.agentId,t.prospectId,t.channel,t.runId),
   index("prospect_last_check").on(t.prospectId,t.channel,t.checkedAt),
 ]);
+
+export const prospectFindingPreferences = pgTable(
+  "prospect_finding_preferences",
+  {
+    userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+    findingId: uuid("finding_id").notNull().references(() => prospectFindings.id, { onDelete: "cascade" }),
+    decision: text("decision").$type<"saved" | "dismissed">().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [uniqueIndex("prospect_preference_once").on(t.userId,t.findingId)],
+);

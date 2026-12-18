@@ -1,5 +1,7 @@
 "use client";
 
+import { ResearchHistoryPanel } from "@/components/prospects/research-history";
+
 import { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -2036,6 +2038,8 @@ export function WarmListClient({
                 Open Folk Reconciliation →
               </Link>
             </div>
+
+            <ResearchHistoryPanel prospectId={"warm:" + standaloneHistoryItem.id} />
 
             <div className="grid grid-cols-2 gap-3 rounded-lg border border-border bg-surface-elevated p-3">
               <div>

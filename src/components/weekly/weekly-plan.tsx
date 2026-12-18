@@ -2,6 +2,11 @@
 
 import { useEffect, useState, type FormEvent } from "react";
 import { InsightList, useWeeklyInsights } from "./weekly-insights";
+import {
+  Engagement,
+  PostContext,
+  usePosts,
+} from "@/components/prospects/engagement";
 import Link from "next/link";
 import { ArrowRight, CheckCircle2, Plus, RefreshCw } from "lucide-react";
 import type { Plan } from "@/lib/weekly-plan";
@@ -19,6 +24,7 @@ const labels: Record<string, string> = {
   breakfast: "CMO Breakfast",
   invitation: "Breakfast chase",
   manual: "Other",
+  linkedin: "LinkedIn post",
 };
 const statuses: Record<string, string> = {
   open: "Open",
@@ -140,6 +146,12 @@ export function WeeklyPlan({
     setDraft(undefined);
     setReload((n) => n + 1);
   }
+  const current = plan?.rows.filter((r) => r.week === plan.current) ?? [];
+  const posts = usePosts(
+    data.generatedAt + ":" + reload,
+    data.ownerUserId,
+    current,
+  );
   if (!plan)
     return (
       <div
@@ -158,7 +170,7 @@ export function WeeklyPlan({
   const visible = (r: Row) => data.ownerUserId === "all" || r.ownerId === owner;
   const name = (id: string) =>
     data.founders.find((f) => f.id === id)?.name || "Former owner";
-  const current = plan.rows.filter((r) => r.week === plan.current);
+
   const findings = insights.forOwner(data.ownerUserId, current);
   const risks = findings.filter((x) => x.category === "Risks" && !x.dismissed);
   const opportunities = findings.filter(
@@ -183,6 +195,11 @@ export function WeeklyPlan({
     (a, b) => order.indexOf(a.status) - order.indexOf(b.status),
   );
   const active = sorted.find((r) => r.id === selected) || sorted[0];
+  const postFor = (r: Candidate | Row) =>
+    r.source === "linkedin"
+      ? posts.items.find((x) => x.id === r.sourceId)
+      : undefined;
+  const activePost = active && postFor(active);
   const options = candidates(data, owner);
   const choices = options.filter((c) =>
     [c.subject, c.action, labels[c.source], c.hint]
@@ -233,6 +250,12 @@ export function WeeklyPlan({
         }),
       });
       if (!response.ok) {
+        if (draft.source === "linkedin" && response.status === 400) {
+          setSaveError(
+            "Check your fields and refresh the plan. This post may no longer be eligible.",
+          );
+          return;
+        }
         setSaveError(
           response.status === 409
             ? "Plan changed or item already added. Cancel and refresh before editing again."
@@ -331,6 +354,11 @@ export function WeeklyPlan({
             {labels[draft.source]} ·{" "}
             {"id" in draft ? "Update commitment" : "New commitment"}
           </h3>
+          {draft.source === "linkedin" && postFor(draft) && (
+            <div className="sm:col-span-2">
+              <PostContext post={postFor(draft)!} />
+            </div>
+          )}
           {"hint" in draft && draft.hint && (
             <p className="text-sm text-muted sm:col-span-2">{draft.hint}</p>
           )}
@@ -475,7 +503,9 @@ export function WeeklyPlan({
                           : "bg-surface-elevated text-muted")
                       }
                     >
-                      {t === "Risks" ? risks.length : opportunities.length}
+                      {t === "Risks"
+                        ? risks.length
+                        : opportunities.length + posts.count}
                     </span>
                   )}
               </button>
@@ -491,6 +521,37 @@ export function WeeklyPlan({
               Some team history is stale or incomplete. Checks that depend on it
               skipped {insights.report.incomplete} records.
             </p>
+          )}
+          {tab === "Opportunities" && (
+            <>
+              <Engagement
+                state={posts}
+                name={name}
+                onPlan={(post, planned) => {
+                  if (planned) {
+                    setSelected(planned.id);
+                    setTab("Plan");
+                    return;
+                  }
+                  const preferred = post.prospect.memberships.find(
+                    (m) => m.ownerId,
+                  )?.ownerId;
+                  start({
+                    source: "linkedin",
+                    sourceId: post.id,
+                    subject: post.prospect.name,
+                    ownerId:
+                      data.ownerUserId === "all" ? (preferred ?? owner) : owner,
+                    action:
+                      "Review the LinkedIn post and decide whether to comment",
+                    outcome:
+                      "A substantive reply or an agreed next conversation",
+                    hint: "",
+                  });
+                }}
+              />
+              <h3 className="font-semibold">Relationship opportunities</h3>
+            </>
           )}
           {tab === "Risks" || tab === "Opportunities" ? (
             <InsightList
@@ -656,6 +717,18 @@ export function WeeklyPlan({
                   <p className="mb-1 text-xs text-muted">Next action</p>
                   {active.action}
                 </div>
+                {active.source === "linkedin" &&
+                  (activePost ? (
+                    <PostContext post={activePost} />
+                  ) : (
+                    <p className="text-xs text-muted">
+                      {posts.ready
+                        ? "Post no longer available for engagement. Check the contact history."
+                        : posts.failed
+                          ? "Research unavailable."
+                          : "Loading post…"}
+                    </p>
+                  ))}
                 {active.evidence && (
                   <div>
                     <p className="mb-1 flex items-center gap-1 text-xs text-muted">
@@ -673,7 +746,10 @@ export function WeeklyPlan({
                     active.status !== "moved" && (
                       <button
                         className={primary}
-                        disabled={!!existing(active)}
+                        disabled={
+                          !!existing(active) ||
+                          (active.source === "linkedin" && !activePost?.live)
+                        }
                         onClick={() =>
                           start({
                             source: active.source,
@@ -689,9 +765,11 @@ export function WeeklyPlan({
                           })
                         }
                       >
-                        {existing(active)
-                          ? "Already planned"
-                          : "Carry into this week"}
+                        {active.source === "linkedin" && !activePost?.live
+                          ? "Post unavailable"
+                          : existing(active)
+                            ? "Already planned"
+                            : "Carry into this week"}
                       </button>
                     )
                   ) : (
