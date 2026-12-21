@@ -6,7 +6,13 @@ import { z } from "zod";
 import { schema as s, type AppDatabase } from "@/db";
 import { planWeeks, saveCommitment, type Plan } from "./weekly-plan";
 
-export type TaskState = { label: string; version?: string; action?: string };
+export type TaskState = {
+  answered?: boolean;
+  closed?: boolean;
+  label: string;
+  version?: string;
+  action?: string;
+};
 type Row = Plan["rows"][number];
 const follow = s.followUpActions,
   warm = s.warmListItems,
@@ -23,7 +29,10 @@ function describe(
   const gold = "dueDate" in task;
   const name = gold ? "Gold follow-up" : "Warm reminder";
   if (gold && task.status !== "open")
-    return { label: name + " · " + task.status.replaceAll("_", " ") };
+    return {
+      closed: task.status === "completed" || task.status === "cancelled",
+      label: name + " · " + task.status.replaceAll("_", " "),
+    };
   if (!gold && !["active", "waiting"].includes(task.status))
     return { label: name + " · " + task.status };
   const due = gold ? task.dueDate : task.nextFollowUpDate;
@@ -97,6 +106,11 @@ export async function withTasks(
         return {
           ...r,
           task: {
+            answered:
+              !!i &&
+              (i.waitlistStatus !== "none" ||
+                !["no_response", "provisional"].includes(i.responseStatus) ||
+                i.attendanceOutcome !== "pending"),
             label:
               "Breakfast invitation · " +
               (i
@@ -208,23 +222,21 @@ export async function resolveInTransaction(
       .update(warm)
       .set({ nextFollowUpDate: null, updatedAt: now })
       .where(eq(warm.id, task.id));
-  await db
-    .insert(s.auditEvents)
-    .values({
-      actorType: "human",
-      actorUserId: actor,
-      action: gold ? "weekly_followup_completed" : "weekly_reminder_cleared",
-      entityType: gold ? "follow_up_action" : "warm_list_item",
-      entityId: task.id,
-      source: "weekly_plan",
-      metadataJson: { commitmentId: row.id, revision: saved.revision },
-      previousValueJson:
-        "dueDate" in task
-          ? { status: task.status }
-          : { nextFollowUpDate: task.nextFollowUpDate },
-      newValueJson: gold ? { status: "completed" } : { nextFollowUpDate: null },
-      outcome: "succeeded",
-    });
+  await db.insert(s.auditEvents).values({
+    actorType: "human",
+    actorUserId: actor,
+    action: gold ? "weekly_followup_completed" : "weekly_reminder_cleared",
+    entityType: gold ? "follow_up_action" : "warm_list_item",
+    entityId: task.id,
+    source: "weekly_plan",
+    metadataJson: { commitmentId: row.id, revision: saved.revision },
+    previousValueJson:
+      "dueDate" in task
+        ? { status: task.status }
+        : { nextFollowUpDate: task.nextFollowUpDate },
+    newValueJson: gold ? { status: "completed" } : { nextFollowUpDate: null },
+    outcome: "succeeded",
+  });
   return saved;
 }
 export async function resolveLinkedTask(actor: string, body: unknown) {

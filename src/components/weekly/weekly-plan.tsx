@@ -604,7 +604,10 @@ export function WeeklyPlan({
           <div className="flex gap-2">
             <button
               className={button}
-              onClick={refresh}
+              onClick={() => {
+                refresh();
+                void onSourceChange();
+              }}
               aria-label="Refresh plan"
             >
               <RefreshCw size={15} />
@@ -884,6 +887,10 @@ export function WeeklyPlan({
                     active && commitmentLink(active.source, active.sourceId);
 
                   const pending = ["open", "waiting"].includes(active.status);
+                  const replyPending =
+                    active.source === "invitation" && held(active.sourceId);
+                  const finished = active.task?.answered || active.task?.closed;
+                  const reviewFirst = finished || replyPending;
                   return (
                     <article
                       key={active.id}
@@ -911,7 +918,13 @@ export function WeeklyPlan({
                           {statuses[active.status]}
                         </span>
                       </header>
-                      <p>{active.action}</p>
+                      <p>
+                        {pending && reviewFirst
+                          ? replyPending
+                            ? "Check the reply before any follow-up."
+                            : "Review the outcome and update the plan."
+                          : active.action}
+                      </p>
                       {active.task && (
                         <p className="text-xs text-muted">
                           {active.task.label}
@@ -978,6 +991,7 @@ export function WeeklyPlan({
                               className={primary}
                               disabled={
                                 active.suppressed ||
+                                reviewFirst ||
                                 !!existing(active) ||
                                 expiredResearch ||
                                 (active.source === "linkedin" &&
@@ -1000,14 +1014,16 @@ export function WeeklyPlan({
                             >
                               {active.suppressed
                                 ? "Do not contact"
-                                : expiredResearch
-                                  ? "Evidence expired"
-                                  : active.source === "linkedin" &&
-                                      !activePost?.live
-                                    ? "Post unavailable"
-                                    : existing(active)
-                                      ? "Already planned"
-                                      : "Carry into this week"}
+                                : reviewFirst
+                                  ? "Review source"
+                                  : expiredResearch
+                                    ? "Evidence expired"
+                                    : active.source === "linkedin" &&
+                                        !activePost?.live
+                                      ? "Post unavailable"
+                                      : existing(active)
+                                        ? "Already planned"
+                                        : "Carry into this week"}
                             </button>
                           )
                         ) : (
@@ -1018,23 +1034,27 @@ export function WeeklyPlan({
                               onClick={() =>
                                 start(
                                   active,
-                                  active.status === "open"
-                                    ? "waiting"
-                                    : active.status === "parked"
-                                      ? "open"
-                                      : active.status,
+                                  pending && reviewFirst
+                                    ? "completed"
+                                    : active.status === "open"
+                                      ? "waiting"
+                                      : active.status === "parked"
+                                        ? "open"
+                                        : active.status,
                                 )
                               }
                             >
                               {active.suppressed
                                 ? "Park commitment"
-                                : active.status === "open"
-                                  ? "Record action"
-                                  : active.status === "waiting"
-                                    ? "Record response"
-                                    : active.status === "parked"
-                                      ? "Reopen"
-                                      : "Update"}
+                                : pending && reviewFirst
+                                  ? "Review plan"
+                                  : active.status === "open"
+                                    ? "Record action"
+                                    : active.status === "waiting"
+                                      ? "Record response"
+                                      : active.status === "parked"
+                                        ? "Reopen"
+                                        : "Update"}
                             </button>
                             {active.task?.version &&
                               !active.suppressed &&
@@ -1069,6 +1089,9 @@ export function WeeklyPlan({
                           View context
                         </summary>
                         <div className="mt-3 space-y-2">
+                          {pending && reviewFirst && (
+                            <p>Original action · {active.action}</p>
+                          )}
                           <div className="rounded-lg bg-accent/10 p-3">
                             <p className="mb-1 text-xs font-semibold text-accent">
                               What counts as progress
