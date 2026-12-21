@@ -1,3 +1,4 @@
+import { withTasks, resolveLinkedTask, TaskConflict } from "@/lib/weekly-tasks";
 import { getDb } from "@/db";
 import { AuthError, requireFounderSession } from "@/lib/auth";
 import { errorResponse } from "@/lib/api-auth";
@@ -9,8 +10,12 @@ export const dynamic = "force-dynamic";
 
 export async function GET() {
   try {
-    await requireFounderSession();
-    return Response.json(await readPlan(getDb()));
+    const actor = await requireFounderSession();
+    if (!actor.userId)
+      return Response.json({ error: "Founder unavailable." }, { status: 403 });
+    return Response.json(
+      await withTasks(getDb(), await readPlan(getDb()), actor.userId),
+    );
   } catch (err) {
     if (err instanceof AuthError) return errorResponse(err);
     return Response.json(
@@ -25,11 +30,13 @@ export async function POST(request: Request) {
     const actor = await requireFounderSession();
     if (!actor.userId)
       return Response.json({ error: "Founder unavailable." }, { status: 403 });
-    const saved = await saveCommitment(
-      getDb(),
-      actor.userId,
-      await request.json(),
-    );
+    const body = await request.json();
+    const saved =
+      body &&
+      typeof body === "object" &&
+      ("resolveTask" in body || body.mode === "resolve")
+        ? await resolveLinkedTask(actor.userId, body)
+        : await saveCommitment(getDb(), actor.userId, body);
     if (!saved)
       return Response.json(
         {
@@ -40,6 +47,11 @@ export async function POST(request: Request) {
       );
     return Response.json(saved);
   } catch (err) {
+    if (err instanceof TaskConflict)
+      return Response.json(
+        { error: "Refresh and review the linked task." },
+        { status: 409 },
+      );
     if (err instanceof PlanInputError || err instanceof UnavailablePost)
       return Response.json({ error: err.message }, { status: 400 });
     if (err instanceof ZodError || err instanceof SyntaxError)

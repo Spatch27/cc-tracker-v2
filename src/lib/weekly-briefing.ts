@@ -122,7 +122,7 @@ export interface WeeklyBriefingPayload {
   pendingReviewItems: WeeklyPendingReviewItem[];
   awaitingApprovalMessagesCount: number;
   breakfasts: WeeklyBreakfastSummary[];
-  breakfastReplies?: {eventId:string;eventTitle:string;invitationId:string;name:string;received:string;basis:string;suggestion:string|null}[];
+  breakfastReplies?: {eventId:string;eventTitle:string;invitationId:string;name:string;received:string;basis:string;suggestion:string|null;version?:string;excerpt?:string|null}[];
   breakfastChasesDue: WeeklyBreakfastChaseItem[];
   warmListDue: SerializedWarmListItem[];
   warmPlanOptions?: Array<Pick<SerializedWarmListItem,
@@ -226,7 +226,7 @@ export async function getWeeklyBriefingData(
   const breakfastReplies=invitationRows.flatMap(inv=>{
     const reply=pending.get(inv.id);
     const event=eventRows.find(e=>e.id===inv.eventId);
-    return reply && event ? [{eventId:event.id,eventTitle:event.title,invitationId:inv.id,name:personMap.get(inv.folkPersonLinkId)?.fullName??"Guest",received:reply.received,basis:reply.basis,suggestion:reply.suggestion}]:[];
+    return reply && event ? [{eventId:event.id,eventTitle:event.title,invitationId:inv.id,name:personMap.get(inv.folkPersonLinkId)?.fullName??"Guest",received:reply.received,basis:reply.basis,suggestion:reply.suggestion,...(params?.includePlanOptions?{version:reply.version,excerpt:reply.excerpt}:{})}]:[];
   });
   const breakfastChasesDue: WeeklyBreakfastChaseItem[] = [];
 

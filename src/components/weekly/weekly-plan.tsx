@@ -1,4 +1,6 @@
 "use client";
+import type { TaskState } from "@/lib/weekly-tasks";
+import { WeeklyReply } from "./weekly-reply";
 import { commitmentLink } from "@/components/founder-controls";
 import { OpportunityInbox, useInbox } from "./opportunity-inbox";
 
@@ -10,7 +12,8 @@ import { Plus, RefreshCw } from "lucide-react";
 import type { Plan } from "@/lib/weekly-plan";
 import type { WeeklyBriefingPayload } from "@/lib/weekly-briefing";
 
-type Row = Plan["rows"][number];
+type Row = Plan["rows"][number] & { task?: TaskState };
+type DisplayPlan = Omit<Plan, "rows"> & { rows: Row[] };
 type Candidate = Pick<
   Row,
   "source" | "sourceId" | "subject" | "action" | "ownerId"
@@ -106,18 +109,21 @@ export function WeeklyPlan({
   data,
   founder,
   onEditingChange,
+  onSourceChange,
 }: {
   data: WeeklyBriefingPayload;
   founder: string;
+  onSourceChange: () => Promise<void>;
   onEditingChange: (editing: boolean) => void;
 }) {
-  const [plan, setPlan] = useState<Plan>();
+  const [plan, setPlan] = useState<DisplayPlan>();
   const [reload, setReload] = useState(0);
   const insights = useWeeklyInsights(data.generatedAt + ":" + reload);
   const [error, setError] = useState("");
   const [tab, setTab] = useState("Plan");
   const [view, setView] = useState("all");
   const [selected, setSelected] = useState("");
+  const [resolveOnly, setResolveOnly] = useState(false);
   const [draft, setDraft] = useState<Candidate | Row>();
   const isEditing = !!draft;
   useEffect(() => {
@@ -134,7 +140,7 @@ export function WeeklyPlan({
     fetch("/api/weekly-plan", { cache: "no-store", signal: abort.signal })
       .then(async (r) => {
         if (!r.ok) throw Error();
-        return (await r.json()) as Plan;
+        return (await r.json()) as DisplayPlan;
       })
       .then((p) => {
         if (!abort.signal.aborted) {
@@ -184,8 +190,17 @@ export function WeeklyPlan({
   const name = (id: string) =>
     data.founders.find((f) => f.id === id)?.name || "Former owner";
 
-  const findings = insights.forOwner(data.ownerUserId, current);
+  const replies = data.breakfastReplies ?? [];
+  const held = (id: string | null) =>
+    replies.some((r) => r.invitationId === id);
+  const findings = insights
+    .forOwner(data.ownerUserId, current)
+    .filter(
+      (x) =>
+        !(x.source === "invitation" && x.code === "REPLY" && held(x.sourceId)),
+    );
   const risks = findings.filter((x) => x.category === "Risks" && !x.dismissed);
+  const riskCount = risks.length + replies.length;
   const team = current.filter(visible);
   const moved = team.filter((r) => r.status === "moved");
   const open = team.filter((r) => r.status === "open");
@@ -239,6 +254,7 @@ export function WeeklyPlan({
         : sourceKey(r) === sourceKey(c),
     );
   function start(item: Candidate | Row, next?: string) {
+    setResolveOnly(false);
     setDraft(item);
     setStatus(
       "status" in item
@@ -255,6 +271,7 @@ export function WeeklyPlan({
     if (!draft || !plan || busy) return;
     const form = Object.fromEntries(new FormData(e.currentTarget));
     if (
+      !resolveOnly &&
       status === "moved" &&
       "id" in draft &&
       draft.status !== "moved" &&
@@ -265,7 +282,11 @@ export function WeeklyPlan({
     }
     const identity =
       "id" in draft
-        ? { mode: "edit", id: draft.id, revision: draft.revision }
+        ? {
+            mode: resolveOnly ? "resolve" : "edit",
+            id: draft.id,
+            revision: draft.revision,
+          }
         : { mode: "create", source: draft.source, sourceId: draft.sourceId };
     setBusy(true);
     setSaveError("");
@@ -289,7 +310,7 @@ export function WeeklyPlan({
         }
         setSaveError(
           response.status === 409
-            ? "Plan changed or item already added. Cancel and refresh before editing again."
+            ? "The plan or linked task has changed. Cancel and refresh before trying again."
             : "Could not save. Check the fields and refresh if the week has changed.",
         );
         return;
@@ -299,6 +320,8 @@ export function WeeklyPlan({
         ...plan,
         rows: [...plan.rows.filter((r) => r.id !== saved.id), saved],
       });
+      if (form.resolveTask) await onSourceChange();
+      setReload((n) => n + 1);
       setSelected(saved.id);
       if (view !== saved.status) setView("all");
       setDraft(undefined);
@@ -308,9 +331,13 @@ export function WeeklyPlan({
         "Weekly plan saved for " +
           name(saved.ownerId) +
           (visible(saved) ? "." : ". Switch to Both to see it.") +
-          (["warm", "followup", "invitation"].includes(saved.source)
-            ? " The linked record is unchanged. Update it separately if needed."
-            : ""),
+          (form.resolveTask
+            ? saved.source === "warm"
+              ? " Warm reminder cleared."
+              : " Gold follow-up completed."
+            : ["warm", "followup", "invitation"].includes(saved.source)
+              ? " The linked record is unchanged. Update it separately if needed."
+              : ""),
       );
     } catch {
       setSaveError(
@@ -323,6 +350,11 @@ export function WeeklyPlan({
 
   const editing = draft && "id" in draft;
   const locked = editing && draft.suppressed;
+  const task = editing ? draft.task : undefined;
+  const canResolve =
+    task?.version &&
+    !locked &&
+    ["waiting", "moved", "completed"].includes(status);
   const editor = draft ? (
     <form
       onSubmit={save}
@@ -330,153 +362,195 @@ export function WeeklyPlan({
       aria-label="Commitment editor"
       className="grid min-w-0 gap-4 rounded-xl border border-border bg-surface p-5 text-xs sm:grid-cols-2"
     >
-      <h3 className="text-base font-semibold sm:col-span-2">
-        {labels[draft.source]} ·{" "}
-        {"id" in draft ? "Update commitment" : "New commitment"}
-      </h3>
-      {draft.source === "linkedin" && postFor(draft) && (
-        <div className="sm:col-span-2">
-          <PostContext post={postFor(draft)!} />
-        </div>
-      )}
-      {"hint" in draft && draft.hint && (
-        <p className="text-sm text-muted sm:col-span-2">{draft.hint}</p>
-      )}
-      <details open={!editing} className="sm:col-span-2">
-        <summary className="cursor-pointer font-medium text-accent">
-          Edit details or hand over
-        </summary>
-        <div className="mt-3 grid gap-3 sm:grid-cols-2">
+      {resolveOnly && canResolve ? (
+        <>
+          <h3 className="text-base font-semibold sm:col-span-2">
+            Resolve linked task
+          </h3>
+          <p className="sm:col-span-2">
+            {task.label} ·{" "}
+            {draft.source === "warm"
+              ? "Only the reminder date will be cleared. Contact history stays unchanged."
+              : "This closes the follow-up without sending a message."}{" "}
+            The Plan status stays unchanged.
+          </p>
+          <input type="hidden" name="resolveTask" value={task.version} />
+        </>
+      ) : (
+        <>
+          <h3 className="text-base font-semibold sm:col-span-2">
+            {labels[draft.source]} ·{" "}
+            {"id" in draft ? "Update commitment" : "New commitment"}
+          </h3>
+          {draft.source === "linkedin" && postFor(draft) && (
+            <div className="sm:col-span-2">
+              <PostContext post={postFor(draft)!} />
+            </div>
+          )}
+          {"hint" in draft && draft.hint && (
+            <p className="text-sm text-muted sm:col-span-2">{draft.hint}</p>
+          )}
+          <details open={!editing} className="sm:col-span-2">
+            <summary className="cursor-pointer font-medium text-accent">
+              Edit details or hand over
+            </summary>
+            <div className="mt-3 grid gap-3 sm:grid-cols-2">
+              <label>
+                Client, contact or event
+                <input
+                  className={input}
+                  name="subject"
+                  required
+                  maxLength={500}
+                  defaultValue={draft.subject}
+                />
+              </label>
+              <label>
+                Weekly owner
+                <select
+                  className={input}
+                  required
+                  name="ownerId"
+                  aria-label="Weekly owner"
+                  defaultValue={draft.ownerId}
+                >
+                  {data.founders.map((f) => (
+                    <option key={f.id} value={f.id}>
+                      {f.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                Next action
+                <textarea
+                  className={input}
+                  name="action"
+                  required
+                  maxLength={500}
+                  defaultValue={draft.action}
+                  placeholder="Ask for an introduction to the CMO"
+                />
+              </label>
+              <label>
+                What would count as progress?
+                <textarea
+                  className={input}
+                  name="outcome"
+                  required
+                  maxLength={500}
+                  defaultValue={"outcome" in draft ? draft.outcome : ""}
+                  placeholder="The introduction is made"
+                />
+              </label>
+            </div>
+            <p className="mt-2 text-muted">
+              Change the weekly owner to hand over this commitment. The original
+              record keeps its owner.
+            </p>
+          </details>
           <label>
-            Client, contact or event
-            <input
-              className={input}
-              name="subject"
-              required
-              maxLength={500}
-              defaultValue={draft.subject}
-            />
-          </label>
-          <label>
-            Weekly owner
+            What happened?
             <select
               className={input}
-              required
-              name="ownerId"
-              aria-label="Weekly owner"
-              defaultValue={draft.ownerId}
+              value={status}
+              onChange={(e) => setStatus(e.target.value)}
             >
-              {data.founders.map((f) => (
-                <option key={f.id} value={f.id}>
-                  {f.name}
-                </option>
-              ))}
+              {Object.entries(statuses)
+                .filter(([k]) => !locked || k === "parked")
+                .map(([k, v]) => (
+                  <option key={k} value={k}>
+                    {v}
+                  </option>
+                ))}
             </select>
           </label>
+          {status === "moved" &&
+            ["research", "linkedin"].includes(draft.source) && (
+              <label>
+                Research outcome
+                <select
+                  className={input}
+                  name="researchOutcome"
+                  defaultValue={
+                    "researchOutcome" in draft
+                      ? (draft.researchOutcome ?? "")
+                      : ""
+                  }
+                >
+                  <option value="">Other progress</option>
+                  <option value="conversation">Conversation</option>
+                  <option value="meeting">Meeting</option>
+                  <option value="opportunity">Commercial opportunity</option>
+                </select>
+              </label>
+            )}
           <label>
-            Next action
+            {status === "moved"
+              ? "What changed for the client?"
+              : status === "parked"
+                ? "Why pause this?"
+                : status === "completed"
+                  ? "How was this finished?"
+                  : status === "waiting"
+                    ? "What did you do or hear?"
+                    : "Latest update"}
             <textarea
               className={input}
-              name="action"
-              required
-              maxLength={500}
-              defaultValue={draft.action}
-              placeholder="Ask for an introduction to the CMO"
-            />
-          </label>
-          <label>
-            What would count as progress?
-            <textarea
-              className={input}
-              name="outcome"
-              required
-              maxLength={500}
-              defaultValue={"outcome" in draft ? draft.outcome : ""}
-              placeholder="The introduction is made"
-            />
-          </label>
-        </div>
-        <p className="mt-2 text-muted">
-          Change the weekly owner to hand over this commitment. The original
-          record keeps its owner.
-        </p>
-      </details>
-      <label>
-        What happened?
-        <select
-          className={input}
-          value={status}
-          onChange={(e) => setStatus(e.target.value)}
-        >
-          {Object.entries(statuses)
-            .filter(([k]) => !locked || k === "parked")
-            .map(([k, v]) => (
-              <option key={k} value={k}>
-                {v}
-              </option>
-            ))}
-        </select>
-      </label>
-      {status === "moved" &&
-        ["research", "linkedin"].includes(draft.source) && (
-          <label>
-            Research outcome
-            <select
-              className={input}
-              name="researchOutcome"
+              required={status !== "open"}
+              key={status}
+              name="evidence"
+              maxLength={1000}
               defaultValue={
-                "researchOutcome" in draft ? (draft.researchOutcome ?? "") : ""
+                "evidence" in draft && draft.status === status
+                  ? draft.evidence
+                  : ""
               }
-            >
-              <option value="">Other progress</option>
-              <option value="conversation">Conversation</option>
-              <option value="meeting">Meeting</option>
-              <option value="opportunity">Commercial opportunity</option>
-            </select>
+            />
           </label>
-        )}
-      <label>
-        {status === "moved"
-          ? "What changed for the client?"
-          : status === "parked"
-            ? "Why pause this?"
-            : status === "completed"
-              ? "How was this finished?"
-              : status === "waiting"
-                ? "What did you do or hear?"
-                : "Latest update"}
-        <textarea
-          className={input}
-          required={status !== "open"}
-          key={status}
-          name="evidence"
-          maxLength={1000}
-          defaultValue={
-            "evidence" in draft && draft.status === status ? draft.evidence : ""
-          }
-        />
-      </label>
 
-      {status === "waiting" && (
-        <label>
-          Review on
-          <input
-            className={input}
-            name="reviewOn"
-            type="date"
-            required
-            defaultValue={editing ? (draft.reviewOn ?? "") : ""}
-          />
-        </label>
+          {status === "waiting" && (
+            <label>
+              Review on
+              <input
+                className={input}
+                name="reviewOn"
+                type="date"
+                required
+                defaultValue={editing ? (draft.reviewOn ?? "") : ""}
+              />
+            </label>
+          )}
+          <p className="text-muted sm:col-span-2">
+            {status === "moved"
+              ? "Only record confirmed progress with the client. "
+              : status === "completed"
+                ? "Task finished without confirmed client progress. "
+                : ""}
+            {canResolve
+              ? "The linked task changes only if you tick the box."
+              : "Saving updates the weekly plan only."}{" "}
+            No message is sent.
+          </p>
+          {canResolve && (
+            <label className="rounded-lg border border-border p-3 text-sm sm:col-span-2">
+              <input
+                type="checkbox"
+                name="resolveTask"
+                value={task.version}
+                className="mr-2 accent-amber-500"
+              />
+              Also {task.action?.toLowerCase()}
+              <span className="mt-1 block text-xs text-muted">
+                {task.label}
+                {draft.source === "warm"
+                  ? " · Clears the date only. Contact history stays unchanged."
+                  : ""}
+              </span>
+            </label>
+          )}
+        </>
       )}
-      <p className="text-muted sm:col-span-2">
-        {status === "moved"
-          ? "Only record confirmed progress with the client. "
-          : status === "completed"
-            ? "Task finished without confirmed client progress. "
-            : ""}
-        Saving updates the weekly plan only. No message is sent.
-      </p>
       {saveError && (
         <p role="alert" className="text-danger sm:col-span-2">
           {saveError}
@@ -484,7 +558,7 @@ export function WeeklyPlan({
       )}
       <div className="flex gap-2">
         <button disabled={busy} className={primary}>
-          {busy ? "Saving…" : "Save commitment"}
+          {busy ? "Saving…" : resolveOnly ? task?.action : "Save commitment"}
         </button>
         <button
           type="button"
@@ -588,7 +662,7 @@ export function WeeklyPlan({
                     <span
                       className={
                         "ml-1 rounded px-1.5 py-0.5 text-xs " +
-                        (t === "Risks" && risks.length
+                        (t === "Risks" && riskCount
                           ? "bg-warning/10 text-warning"
                           : "bg-surface-elevated text-muted")
                       }
@@ -598,7 +672,7 @@ export function WeeklyPlan({
                         : t === "Opportunities"
                           ? inbox.count
                           : insights.report
-                            ? risks.length
+                            ? riskCount
                             : "…"}
                     </span>
                   )}
@@ -606,6 +680,16 @@ export function WeeklyPlan({
               );
             })}
           </div>
+          {tab !== "Risks" && replies.length > 0 && (
+            <button
+              disabled={editing}
+              onClick={() => setTab("Risks")}
+              className="text-xs text-warning"
+            >
+              Team · Breakfast replies to review ({replies.length}) · Chases
+              paused →
+            </button>
+          )}
           {insights.failed && (
             <p role="alert" className="text-xs text-warning">
               Commercial checks unavailable. Refresh the plan to retry.
@@ -625,6 +709,7 @@ export function WeeklyPlan({
               retry={refresh}
               onPlan={(saved) => {
                 setPlan({ ...plan, rows: [...plan.rows, saved] });
+                setReload((n) => n + 1);
                 setView("all");
                 setSelected(saved.id);
                 setTab("Plan");
@@ -639,38 +724,54 @@ export function WeeklyPlan({
               }}
             />
           ) : tab === "Risks" ? (
-            <InsightList
-              state={insights}
-              items={findings}
-              name={name}
-              labels={labels}
-              category={tab}
-              onPlan={(item) => {
-                if (item.planned) {
-                  if (!visible(item.planned)) {
-                    setNote(
-                      "Switch to Both to see the commitment owned by " +
-                        name(item.planned.ownerId) +
-                        ".",
-                    );
-                    return;
-                  }
-                  setView("all");
-                  setSelected(item.planned.id);
-                  setTab("Plan");
-                  return;
-                }
-                start({
-                  source: item.source,
-                  sourceId: item.sourceId,
-                  subject: item.subject,
-                  ownerId: item.ownerId ?? owner,
-                  action: item.action,
-                  outcome: item.outcome,
-                  hint: item.evidence,
-                });
-              }}
-            />
+            <>
+              {replies.map((reply) => (
+                <WeeklyReply
+                  key={reply.invitationId + reply.version}
+                  reply={reply}
+                  onReviewed={async (message) => {
+                    setNote(message);
+                    await onSourceChange();
+                    refresh();
+                  }}
+                />
+              ))}
+              {(!replies.length ||
+                findings.some((f) => f.category === "Risks")) && (
+                <InsightList
+                  state={insights}
+                  items={findings}
+                  name={name}
+                  labels={labels}
+                  category={tab}
+                  onPlan={(item) => {
+                    if (item.planned) {
+                      if (!visible(item.planned)) {
+                        setNote(
+                          "Switch to Both to see the commitment owned by " +
+                            name(item.planned.ownerId) +
+                            ".",
+                        );
+                        return;
+                      }
+                      setView("all");
+                      setSelected(item.planned.id);
+                      setTab("Plan");
+                      return;
+                    }
+                    start({
+                      source: item.source,
+                      sourceId: item.sourceId,
+                      subject: item.subject,
+                      ownerId: item.ownerId ?? owner,
+                      action: item.action,
+                      outcome: item.outcome,
+                      hint: item.evidence,
+                    });
+                  }}
+                />
+              )}
+            </>
           ) : tab === "Add" ? (
             <div className="space-y-3">
               <div className="flex flex-wrap items-center gap-3">
@@ -811,6 +912,21 @@ export function WeeklyPlan({
                         </span>
                       </header>
                       <p>{active.action}</p>
+                      {active.task && (
+                        <p className="text-xs text-muted">
+                          {active.task.label}
+                        </p>
+                      )}
+                      {active.source === "invitation" &&
+                        held(active.sourceId) && (
+                          <button
+                            disabled={editing}
+                            className="text-warning"
+                            onClick={() => setTab("Risks")}
+                          >
+                            Chase paused · Review reply →
+                          </button>
+                        )}
                       <p className="text-muted">
                         {active.evidence || "Aim · " + active.outcome}
                       </p>
@@ -920,6 +1036,22 @@ export function WeeklyPlan({
                                       ? "Reopen"
                                       : "Update"}
                             </button>
+                            {active.task?.version &&
+                              !active.suppressed &&
+                              ["moved", "completed"].includes(
+                                active.status,
+                              ) && (
+                                <button
+                                  disabled={editing}
+                                  className={button}
+                                  onClick={() => {
+                                    start(active);
+                                    setResolveOnly(true);
+                                  }}
+                                >
+                                  Resolve linked task
+                                </button>
+                              )}
                             {pending && !active.suppressed && (
                               <button
                                 className={button}
