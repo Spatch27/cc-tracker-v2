@@ -1,4 +1,5 @@
 "use client";
+import { MoreTools } from "@/components/founder-controls";
 
 import { useState } from "react";
 import Link from "next/link";
@@ -1066,56 +1067,58 @@ export function GoldAccountWorkspaceClient({
             Refresh from Folk
           </button>
 
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() =>
-              patchAccount({
-                status:
-                  ws.account.status === "active" ? "archived" : "active",
-              })
-            }
-            className="rounded-lg border border-border px-3 py-1.5 text-muted hover:text-foreground"
-          >
-            {ws.account.status === "active" ? "Archive" : "Restore"}
-          </button>
-
-          <button
-            type="button"
-            disabled={busy}
-            onClick={async () => {
-              const name = ws.company?.name ?? "this Gold account";
-              if (
-                !window.confirm(
-                  `Permanently delete ${name} from Gold Lists? Your Folk CRM company and contacts will not be affected.`,
-                )
-              ) {
-                return;
+          <MoreTools>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() =>
+                patchAccount({
+                  status:
+                    ws.account.status === "active" ? "archived" : "active",
+                })
               }
-              setBusy(true);
-              try {
-                const res = await fetch(`/api/gold-lists/${ws.account.id}`, {
-                  method: "DELETE",
-                });
-                if (!res.ok) {
-                  const data = await res.json();
-                  setBanner({
-                    kind: "error",
-                    text: data.error ?? "Failed to delete Gold account",
-                  });
+              className="rounded-lg border border-border px-3 py-1.5 text-muted hover:text-foreground"
+            >
+              {ws.account.status === "active" ? "Archive" : "Restore"}
+            </button>
+
+            <button
+              type="button"
+              disabled={busy}
+              onClick={async () => {
+                const name = ws.company?.name ?? "this Gold account";
+                if (
+                  !window.confirm(
+                    `Permanently delete ${name} from Gold Lists? Your Folk CRM company and contacts will not be affected.`,
+                  )
+                ) {
                   return;
                 }
-                router.push("/gold-lists");
-                router.refresh();
-              } finally {
-                setBusy(false);
-              }
-            }}
-            className="inline-flex items-center gap-1 rounded-lg border border-danger/40 bg-danger/10 px-3 py-1.5 text-danger hover:bg-danger/20"
-          >
-            <Trash2 className="h-3.5 w-3.5" />
-            Delete
-          </button>
+                setBusy(true);
+                try {
+                  const res = await fetch(`/api/gold-lists/${ws.account.id}`, {
+                    method: "DELETE",
+                  });
+                  if (!res.ok) {
+                    const data = await res.json();
+                    setBanner({
+                      kind: "error",
+                      text: data.error ?? "Failed to delete Gold account",
+                    });
+                    return;
+                  }
+                  router.push("/gold-lists");
+                  router.refresh();
+                } finally {
+                  setBusy(false);
+                }
+              }}
+              className="inline-flex items-center gap-1 rounded-lg border border-danger/40 bg-danger/10 px-3 py-1.5 text-danger hover:bg-danger/20"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              Delete
+            </button>
+          </MoreTools>
         </div>
       </div>
 
@@ -1160,7 +1163,7 @@ export function GoldAccountWorkspaceClient({
               {ws.account.fit.summaryLabel}
             </span>
             <span className="rounded-full border border-border bg-surface-elevated px-2.5 py-0.5 text-[11px] text-muted">
-              Picture: {coveredDimensions.length} / 4 T·P·D·T
+              Team, process, data and technology · {coveredDimensions.length} of 4 covered
             </span>
             <span className="rounded-full border border-border bg-surface-elevated px-2.5 py-0.5 text-[11px] text-muted">
               {activeContacts.length} active
@@ -1307,7 +1310,7 @@ export function GoldAccountWorkspaceClient({
               min={0}
               value={teamSize}
               onChange={(e) => setTeamSize(e.target.value)}
-              placeholder="Marketing team size (ICP > 10)"
+              placeholder="Marketing team size (target over 10)"
               className="rounded-lg border border-border bg-surface-elevated px-2.5 py-1.5"
             />
             <input
@@ -1368,7 +1371,7 @@ export function GoldAccountWorkspaceClient({
               Suggested Next Moves
             </h2>
             <span className="text-[11px] text-muted">
-              Based on leadership, signals, outreach recency &amp; T·P·D·T coverage
+              Based on leadership, signals, outreach recency &amp; coverage of team, process, data and technology
             </span>
           </div>
           <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
@@ -1429,7 +1432,7 @@ export function GoldAccountWorkspaceClient({
           }`}
         >
           Account Picture ({activeContacts.length} contacts ·{" "}
-          {coveredDimensions.length}/4 T·P·D·T · {ws.signals.length} signals)
+          {coveredDimensions.length}/4 areas covered · {ws.signals.length} signals)
         </button>
         <button
           type="button"

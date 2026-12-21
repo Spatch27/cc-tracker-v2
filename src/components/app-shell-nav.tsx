@@ -85,11 +85,10 @@ export function AppShellNav({
     <div className="p-4 border-t border-border text-xs text-muted space-y-1.5">
       <div className="flex items-center gap-1.5 text-foreground/90">
         <CheckCircle2 className="h-3.5 w-3.5 text-success shrink-0" />
-        <span>Folk remains contact master</span>
+        <span>Contact details live in Folk</span>
       </div>
       <p className="leading-relaxed">
-        Approvals are bound by exact content hash; external sends report
-        independently.
+        Approve the exact wording before sending. Check send history for the result.
       </p>
     </div>
   );

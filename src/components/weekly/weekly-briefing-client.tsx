@@ -1,4 +1,5 @@
 "use client";
+import { meFirst, founderLabel } from "@/components/founder-controls";
 
 import { WeeklyPlan } from "./weekly-plan";
 import { useState } from "react";
@@ -223,7 +224,7 @@ export function WeeklyBriefingClient({
 
         <div className="flex flex-wrap items-center gap-2">
           <div className="inline-flex rounded-lg border border-border bg-surface p-0.5 text-xs">
-            {data.founders.map((f) => {
+            {meFirst(data.founders, currentFounderUserId).map((f) => {
               const isSelected = selectedOwner === f.id;
               return (
                 <button
@@ -237,7 +238,7 @@ export function WeeklyBriefingClient({
                       : "text-muted hover:text-foreground"
                   }`}
                 >
-                  {f.id === currentFounderUserId ? `${f.name} (me)` : f.name}
+                  {founderLabel(f, currentFounderUserId)}
                 </button>
               );
             })}

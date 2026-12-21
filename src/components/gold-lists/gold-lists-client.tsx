@@ -1,4 +1,5 @@
 "use client";
+import { MoreTools, meFirst, founderLabel, SyncDetails } from "@/components/founder-controls";
 
 import { useState } from "react";
 import Link from "next/link";
@@ -538,13 +539,15 @@ export function GoldListsClient({
             />
             {bulkSyncProgress ?? "Sync Folk Activity"}
           </button>
-          <Link
-            href="/gold-lists/import"
-            className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface-elevated px-3.5 py-2 text-xs font-medium text-foreground hover:border-accent"
-          >
-            <Upload className="h-3.5 w-3.5 text-accent" />
-            Import from Excel
-          </Link>
+          <MoreTools>
+            <Link
+              href="/gold-lists/import"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface-elevated px-3.5 py-2 text-xs font-medium text-foreground hover:border-accent"
+            >
+              <Upload className="h-3.5 w-3.5 text-accent" />
+              Import from Excel
+            </Link>
+          </MoreTools>
           <button
             type="button"
             disabled={!dbReady}
@@ -591,7 +594,7 @@ export function GoldListsClient({
 
       {/* Founder Cap Gauges & Filter Tabs */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-        {founders.map((f) => {
+        {meFirst(founders, currentFounderUserId).map((f) => {
           const count = ownerCounts[f.id] ?? 0;
           const atCap = count >= MAX_GOLD_ACCOUNTS_PER_FOUNDER;
           return (
@@ -606,7 +609,7 @@ export function GoldListsClient({
               }`}
             >
               <div className="flex items-center justify-between text-xs text-muted">
-                <span>{f.name}&apos;s Gold List</span>
+                <span>{founderLabel(f, currentFounderUserId)}</span>
                 {atCap && (
                   <span className="rounded bg-warning/15 text-warning px-1.5 py-0.5 text-[10px] font-medium">
                     At Cap
@@ -632,7 +635,7 @@ export function GoldListsClient({
                   : "border-border bg-surface-elevated text-muted"
               }`}
             >
-              All Active (
+              Both · active (
               {accounts.filter((a) => a.status === "active").length})
             </button>
             <button
@@ -651,7 +654,7 @@ export function GoldListsClient({
         </div>
       </div>
 
-      {/* Persistent Folk interaction coverage strip */}
+      <SyncDetails health={syncHealth} latest={lastBulkSync}>
       <div
         className={`rounded-xl border px-4 py-2.5 text-xs flex flex-wrap items-center justify-between gap-2 ${
           syncHealth?.hasIncompleteRun ||
@@ -759,6 +762,8 @@ export function GoldListsClient({
           at 07:00 UK
         </span>
       </div>
+
+      </SyncDetails>
 
       {/* Search, Quick Filters, Sort & View Mode */}
       <div className="rounded-xl border border-border bg-surface p-4 space-y-3">
@@ -873,7 +878,7 @@ export function GoldListsClient({
           </p>
           <p className="text-xs text-muted">
             {ownerScoped.length === 0
-              ? "Click Add Gold Account or Import from Excel to add companies from Folk CRM."
+              ? "Choose Add Gold Account or More → Import from Excel."
               : "Clear your search or switch filter pills to see all accounts."}
           </p>
         </div>

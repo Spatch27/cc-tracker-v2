@@ -1,4 +1,5 @@
 "use client";
+import { meFirst, founderLabel, SyncDetails } from "@/components/founder-controls";
 
 import { useState, type ReactNode } from "react";
 import Link from "next/link";
@@ -1468,7 +1469,7 @@ export function ReviewsClient({
         </div>
       </div>
 
-      {/* Last reconciliation freshness bar — never claim "in sync" on partial/failed or missing auto run */}
+      <SyncDetails health={syncHealth} latest={lastRun}>
       <div
         className={`rounded-xl border p-4 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2 ${
           !lastRun
@@ -1555,11 +1556,13 @@ export function ReviewsClient({
         </span>
       </div>
 
+      </SyncDetails>
+
       {/* Collapsible Folk Safety Rules summary */}
       <details className="rounded-xl border border-border bg-surface p-4 text-xs">
         <summary className="cursor-pointer select-none font-medium text-foreground flex items-center gap-2">
           <ShieldCheck className="h-4 w-4 text-accent shrink-0" />
-          <span>Folk Safety Rules — When &amp; how the tracker can change Folk</span>
+          <span>How changes to Folk are approved</span>
         </summary>
         <div className="mt-3 grid gap-3 sm:grid-cols-2 text-muted leading-relaxed">
           <div className="space-y-1.5">
@@ -1580,7 +1583,7 @@ export function ReviewsClient({
             <p className="font-semibold text-foreground">Automated safety guards</p>
             <ul className="list-disc pl-4 space-y-1">
               <li>
-                <strong>Founder allowlist &amp; SHA-256 lock:</strong> agents cannot approve proposals, and edits invalidate prior approvals.
+                <strong>Only founders can approve changes.</strong> Editing a proposal requires fresh approval.
               </li>
               <li>
                 <strong>Pre-create duplicate guard:</strong> new-contact proposals check Folk by email &amp; full name right before creating so duplicates move to Data Conflicts.
@@ -1607,7 +1610,7 @@ export function ReviewsClient({
 
       {founders.length > 0 && (
         <div className="flex flex-wrap items-center gap-1.5 text-xs">
-          {founders.map((f) => {
+          {meFirst(founders, currentFounderUserId).map((f) => {
             const activeCount = proposals.filter(
               (p) =>
                 ["pending_review", "conflict", "approved"].includes(p.status) &&
@@ -1624,7 +1627,7 @@ export function ReviewsClient({
                     : "border-border bg-surface text-muted hover:text-foreground"
                 }`}
               >
-                {f.id === currentFounderUserId ? `Mine (${f.name})` : f.name} (
+                {founderLabel(f, currentFounderUserId)} (
                 {activeCount})
               </button>
             );
@@ -1638,7 +1641,7 @@ export function ReviewsClient({
                 : "border-border bg-surface text-muted hover:text-foreground"
             }`}
           >
-            All (
+            Both (
             {
               proposals.filter((p) =>
                 ["pending_review", "conflict", "approved"].includes(p.status),
@@ -1656,7 +1659,7 @@ export function ReviewsClient({
               ["pending_review", "Pending Review"],
               ["conflict", "Data Conflicts"],
               ...(counts.approved > 0 || tab === "approved"
-                ? ([["approved", "Approved (Ready to Apply)"]] as Array<
+                ? ([["approved", "Approved · Apply now"]] as Array<
                     [FilterTab, string]
                   >)
                 : []),
@@ -1719,7 +1722,7 @@ export function ReviewsClient({
 
       {visibleProposals.length === 0 ? (
         <div className="rounded-xl border border-border bg-surface p-8 text-center text-sm text-muted">
-          No items in this queue right now.
+          No items match this view. Check the other tabs or change the filters.
         </div>
       ) : (
         <div className="space-y-4">

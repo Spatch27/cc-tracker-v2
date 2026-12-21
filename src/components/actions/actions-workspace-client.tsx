@@ -1,8 +1,9 @@
 "use client";
+import { FocusNotice, founderLabel, meFirst } from "@/components/founder-controls";
 
 import { useState } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { Check, Clock3, MailQuestion, Plus, X } from "lucide-react";
 import type { FounderOption } from "@/lib/founders";
 import { classifyFollowUpActions } from "@/lib/gold-lists/rules";
@@ -49,6 +50,7 @@ export function ActionsWorkspaceClient({
   currentFounderUserId?: string | null;
 }) {
   const router = useRouter();
+  const focus = useSearchParams().get("focus");
   const [actions, setActions] = useState<SerializedActionItem[]>(initialActions);
   const [awaitingList, setAwaitingList] = useState<SerializedAwaitingActivity[]>(
     awaitingReplyActivities,
@@ -91,6 +93,7 @@ export function ActionsWorkspaceClient({
   );
 
   const displayed = (() => {
+    if (focus) return actions.filter(a => a.id === focus).map(a => ({ ...a, dueDate: new Date(a.dueDate) }));
     if (queueTab === "needs_review") return classified.needsReview;
     if (queueTab === "overdue") return classified.overdue;
     if (queueTab === "due_today") return classified.dueToday;
@@ -187,14 +190,15 @@ export function ActionsWorkspaceClient({
 
         <div className="flex flex-wrap items-center gap-2">
           <select
+            hidden={!!focus}
             value={ownerFilter}
             onChange={(e) => setOwnerFilter(e.target.value)}
             className="rounded-lg border border-border bg-surface-elevated px-3 py-1.5 text-xs"
           >
-            <option value="all">Both Founders</option>
-            {founders.map((f) => (
+            <option value="all">Both</option>
+            {meFirst(founders, currentFounderUserId).map((f) => (
               <option key={f.id} value={f.id}>
-                {f.name}
+                {founderLabel(f, currentFounderUserId)}
               </option>
             ))}
           </select>
@@ -282,7 +286,8 @@ export function ActionsWorkspaceClient({
         </form>
       )}
 
-      <div className="flex flex-wrap gap-2">
+      {focus && <FocusNotice label="follow-up list" href="/actions" />}
+      <div className={focus ? "hidden" : "flex flex-wrap gap-2"}>
         {(
           [
             [
@@ -311,7 +316,7 @@ export function ActionsWorkspaceClient({
         ))}
       </div>
 
-      {queueTab === "awaiting_reply" ? (
+      {!focus && queueTab === "awaiting_reply" ? (
         <div className="space-y-2.5">
           {awaitingScoped.length === 0 ? (
             <div className="rounded-xl border border-border bg-surface p-6 text-xs text-muted">
@@ -354,7 +359,7 @@ export function ActionsWorkspaceClient({
         </div>
       ) : displayed.length === 0 ? (
         <div className="rounded-xl border border-border bg-surface p-6 text-xs text-muted">
-          No follow-up actions in this queue.
+          {focus ? "This follow-up is unavailable. Check the original commitment." : "No follow-up actions in this queue."}
         </div>
       ) : (
         <div className="space-y-2.5">
@@ -374,6 +379,7 @@ export function ActionsWorkspaceClient({
                         Reply arrived — review
                       </span>
                     )}
+                    {act.status === "completed" && <span className="text-success">Completed</span>}
                     {act.status === "cancelled" && (
                       <span className="rounded bg-surface-elevated text-muted px-2 py-0.5 text-[10px]">
                         Cancelled

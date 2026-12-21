@@ -1,10 +1,11 @@
 "use client";
+import { MoreTools, meFirst, founderLabel, FocusNotice } from "@/components/founder-controls";
 
 import { ResearchHistoryPanel } from "@/components/prospects/research-history";
 
 import { useState } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import {
   Ban,
   CalendarClock,
@@ -181,6 +182,7 @@ export function WarmListClient({
   warningsByPersonId?: Record<string, RelationshipWarning[]>;
 }) {
   const router = useRouter();
+  const focus = useSearchParams().get("focus");
   const [items, setItems] = useState<SerializedWarmListItem[]>(initialItems);
   const [ownerFilter, setOwnerFilter] = useState<string>(
     currentFounderUserId ?? "all",
@@ -502,7 +504,7 @@ export function WarmListClient({
     (i) => i.status === "converted",
   ).length;
 
-  const filteredItems = ownerScoped.filter((item) => {
+  const filteredItems = focus ? items.filter(item => item.id === focus) : ownerScoped.filter((item) => {
     if (statusFilter === "active") {
       if (item.status !== "active" && item.status !== "waiting") return false;
     } else if (statusFilter === "due") {
@@ -553,49 +555,51 @@ export function WarmListClient({
           </div>
           <p className="text-sm text-muted mt-1">
             Warm leads and partners with timed follow-up reminders. Due items
-            surface automatically on This Week.
+            appear in This Week. To link contacts, open More → Reconcile Folk Directory.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <Link
-            href="/warm-list/reconcile"
-            className="inline-flex items-center gap-1.5 rounded-lg border border-accent/40 bg-accent/10 px-3.5 py-2 text-xs font-medium text-accent hover:bg-accent/20"
-          >
-            <Search className="h-3.5 w-3.5" />
-            Reconcile Folk Directory
-          </Link>
-          <button
-            type="button"
-            disabled={!dbReady || auditLoading}
-            onClick={() => {
-              if (auditReport) {
-                setAuditReport(null);
-              } else {
-                void runLinkAudit();
-              }
-            }}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface-elevated px-3.5 py-2 text-xs font-medium text-foreground hover:border-accent disabled:opacity-40"
-          >
-            <ShieldAlert className="h-3.5 w-3.5 text-warning" />
-            {auditLoading
-              ? "Auditing..."
-              : auditReport
-                ? "Hide Link Audit"
-                : "Audit Folk Links"}
-          </button>
-          <button
-            type="button"
-            disabled={!dbReady}
-            onClick={() => {
-              setShowImportModal(true);
-              setBanner(null);
-            }}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface-elevated px-3.5 py-2 text-xs font-medium text-foreground hover:border-accent disabled:opacity-40"
-          >
-            <Upload className="h-3.5 w-3.5 text-accent" />
-            Import CSV
-          </button>
+          <MoreTools>
+            <Link
+              href="/warm-list/reconcile"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-accent/40 bg-accent/10 px-3.5 py-2 text-xs font-medium text-accent hover:bg-accent/20"
+            >
+              <Search className="h-3.5 w-3.5" />
+              Reconcile Folk Directory
+            </Link>
+            <button
+              type="button"
+              disabled={!dbReady || auditLoading}
+              onClick={() => {
+                if (auditReport) {
+                  setAuditReport(null);
+                } else {
+                  void runLinkAudit();
+                }
+              }}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface-elevated px-3.5 py-2 text-xs font-medium text-foreground hover:border-accent disabled:opacity-40"
+            >
+              <ShieldAlert className="h-3.5 w-3.5 text-warning" />
+              {auditLoading
+                ? "Auditing..."
+                : auditReport
+                  ? "Hide Link Audit"
+                  : "Audit Folk Links"}
+            </button>
+            <button
+              type="button"
+              disabled={!dbReady}
+              onClick={() => {
+                setShowImportModal(true);
+                setBanner(null);
+              }}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface-elevated px-3.5 py-2 text-xs font-medium text-foreground hover:border-accent disabled:opacity-40"
+            >
+              <Upload className="h-3.5 w-3.5 text-accent" />
+              Import CSV
+            </button>
+          </MoreTools>
           <button
             type="button"
             disabled={!dbReady}
@@ -765,115 +769,117 @@ export function WarmListClient({
       )}
 
       {/* Owner tabs + filters */}
-      <div className="rounded-xl border border-border bg-surface p-4 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-1.5">
-            {founders.map((f) => {
-              const count = items.filter((i) =>
-                matchesWarmOwner(i, f.id),
-              ).length;
-              const isSelected = ownerFilter === f.id;
-              return (
-                <button
-                  key={f.id}
-                  type="button"
-                  onClick={() => setOwnerFilter(f.id)}
-                  className={`rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors ${
-                    isSelected
-                      ? "border-accent bg-accent/15 text-accent"
-                      : "border-border bg-surface-elevated text-muted hover:text-foreground"
-                  }`}
-                >
-                  {f.id === currentFounderUserId ? `Mine (${f.name})` : f.name}{" "}
-                  · {count}
-                </button>
-              );
-            })}
-            <button
-              type="button"
-              onClick={() => setOwnerFilter("all")}
-              className={`rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors ${
-                ownerFilter === "all"
-                  ? "border-accent bg-accent/15 text-accent"
-                  : "border-border bg-surface-elevated text-muted hover:text-foreground"
-              }`}
-            >
-              All ({items.length})
-            </button>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-1.5 text-xs">
-            {(
-              [
-                ["active", `Active (${activeCountForOwner})`],
-                ["due", `Due / Overdue (${dueCountForOwner})`],
-                ["parked", `Parked (${parkedCountForOwner})`],
-                ["converted", `Converted (${convertedCountForOwner})`],
-                ["all", `All (${ownerScoped.length})`],
-              ] as const
-            ).map(([val, lbl]) => (
+      <div hidden={!!focus}>
+        <div className="rounded-xl border border-border bg-surface p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {meFirst(founders, currentFounderUserId).map((f) => {
+                const count = items.filter((i) =>
+                  matchesWarmOwner(i, f.id),
+                ).length;
+                const isSelected = ownerFilter === f.id;
+                return (
+                  <button
+                    key={f.id}
+                    type="button"
+                    onClick={() => setOwnerFilter(f.id)}
+                    className={`rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors ${
+                      isSelected
+                        ? "border-accent bg-accent/15 text-accent"
+                        : "border-border bg-surface-elevated text-muted hover:text-foreground"
+                    }`}
+                  >
+                    {founderLabel(f, currentFounderUserId)}{" "}
+                    · {count}
+                  </button>
+                );
+              })}
               <button
-                key={val}
                 type="button"
-                onClick={() => setStatusFilter(val)}
-                className={`rounded-full border px-2.5 py-1 text-[11px] font-medium ${
-                  statusFilter === val
-                    ? "border-accent/60 bg-accent/10 text-accent"
+                onClick={() => setOwnerFilter("all")}
+                className={`rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors ${
+                  ownerFilter === "all"
+                    ? "border-accent bg-accent/15 text-accent"
                     : "border-border bg-surface-elevated text-muted hover:text-foreground"
                 }`}
               >
-                {lbl}
+                Both ({items.length})
               </button>
-            ))}
-          </div>
-        </div>
+            </div>
 
-        <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
-          <div className="relative flex-1">
-            <Search className="h-3.5 w-3.5 text-muted absolute left-3 top-2.5" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search name, company, action, notes, or agent talking point..."
-              className="w-full rounded-lg border border-border bg-surface-elevated pl-8 pr-3 py-1.5 text-xs focus:outline-none focus:border-accent"
-            />
+            <div className="flex flex-wrap items-center gap-1.5 text-xs">
+              {(
+                [
+                  ["active", `Active (${activeCountForOwner})`],
+                  ["due", `Due / Overdue (${dueCountForOwner})`],
+                  ["parked", `Parked (${parkedCountForOwner})`],
+                  ["converted", `Converted (${convertedCountForOwner})`],
+                  ["all", `All (${ownerScoped.length})`],
+                ] as const
+              ).map(([val, lbl]) => (
+                <button
+                  key={val}
+                  type="button"
+                  onClick={() => setStatusFilter(val)}
+                  className={`rounded-full border px-2.5 py-1 text-[11px] font-medium ${
+                    statusFilter === val
+                      ? "border-accent/60 bg-accent/10 text-accent"
+                      : "border-border bg-surface-elevated text-muted hover:text-foreground"
+                  }`}
+                >
+                  {lbl}
+                </button>
+              ))}
+            </div>
           </div>
-          <select
-            aria-label="Filter by Lead or Partner"
-            value={typeFilter}
-            onChange={(e) =>
-              setTypeFilter(e.target.value as "all" | WarmRelationshipType)
-            }
-            className="rounded-lg border border-border bg-surface-elevated px-2.5 py-1.5 text-xs"
-          >
-            <option value="all">Leads &amp; Partners</option>
-            <option value="lead">Leads only</option>
-            <option value="partner">Partners only</option>
-          </select>
-          <select
-            aria-label="Filter by temperature"
-            value={tempFilter}
-            onChange={(e) =>
-              setTempFilter(e.target.value as "all" | WarmTemperature)
-            }
-            className="rounded-lg border border-border bg-surface-elevated px-2.5 py-1.5 text-xs"
-          >
-            <option value="all">All temperatures</option>
-            <option value="hot">Hot</option>
-            <option value="warm">Warm</option>
-            <option value="cold">Cold</option>
-          </select>
+
+          <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
+            <div className="relative flex-1">
+              <Search className="h-3.5 w-3.5 text-muted absolute left-3 top-2.5" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search name, company, action, notes, or agent talking point..."
+                className="w-full rounded-lg border border-border bg-surface-elevated pl-8 pr-3 py-1.5 text-xs focus:outline-none focus:border-accent"
+              />
+            </div>
+            <select
+              aria-label="Filter by Lead or Partner"
+              value={typeFilter}
+              onChange={(e) =>
+                setTypeFilter(e.target.value as "all" | WarmRelationshipType)
+              }
+              className="rounded-lg border border-border bg-surface-elevated px-2.5 py-1.5 text-xs"
+            >
+              <option value="all">Leads &amp; Partners</option>
+              <option value="lead">Leads only</option>
+              <option value="partner">Partners only</option>
+            </select>
+            <select
+              aria-label="Filter by temperature"
+              value={tempFilter}
+              onChange={(e) =>
+                setTempFilter(e.target.value as "all" | WarmTemperature)
+              }
+              className="rounded-lg border border-border bg-surface-elevated px-2.5 py-1.5 text-xs"
+            >
+              <option value="all">All temperatures</option>
+              <option value="hot">Hot</option>
+              <option value="warm">Warm</option>
+              <option value="cold">Cold</option>
+            </select>
+          </div>
         </div>
       </div>
-
+      {focus && <FocusNotice label="Warm List" href="/warm-list" />}
       {/* Items list */}
       {filteredItems.length === 0 ? (
         <div className="rounded-xl border border-border bg-surface p-8 text-center text-xs text-muted space-y-2">
           <p>
-            No warm contacts match these filters.
-            {items.length === 0
-              ? " Click Import CSV to upload your Warm List spreadsheet or Add Warm Contact."
+            {focus ? "This contact is unavailable. Check the original commitment." : "No warm contacts match these filters."}
+            {!focus && items.length === 0
+              ? " Select Add Warm Contact or More → Import CSV."
               : ""}
           </p>
         </div>

@@ -448,7 +448,7 @@ export function ApprovalsClient({
           [
             ["awaiting", "Awaiting Approval"],
             ["approved", "Approved (Not Sent Yet)"],
-            ["executed", "Executed"],
+            ["executed", "Send history"],
             ["rejected", "Rejected"],
           ] as Array<[MessageTab, string]>
         ).map(([key, label]) => (
@@ -499,7 +499,7 @@ export function ApprovalsClient({
                       >
                         {m.status === "approved"
                           ? "approved — not sent yet"
-                          : m.status}
+                          : m.status.replaceAll("_", " ")}
                       </span>
                       <span className="rounded-md border border-border bg-surface-elevated px-2 py-0.5 text-[11px] font-mono text-muted">
                         {m.channel}
@@ -535,7 +535,7 @@ export function ApprovalsClient({
                         {showAdvanced ? `Content hash: ${m.contentHash.slice(0, 12)}` : ""}
                         {showAdvanced && m.executedAt ? " · " : ""}
                         {m.executedAt
-                          ? `Sent: ${new Date(m.executedAt).toLocaleString("en-GB")}`
+                          ? `${m.status === "sent" ? "Sent" : "Recorded"}: ${new Date(m.executedAt).toLocaleString("en-GB")}`
                           : ""}
                       </p>
                     )}

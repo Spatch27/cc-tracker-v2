@@ -1,4 +1,5 @@
 "use client";
+import { commitmentLink } from "@/components/founder-controls";
 import { SharedThemePanel } from "../prospects/shared-themes";
 
 import { useEffect, useState, type FormEvent } from "react";
@@ -281,9 +282,12 @@ export function WeeklyPlan({
       setTab("Plan");
       setFilter("");
       setNote(
-        "Saved for " +
+        "Weekly plan saved for " +
           name(saved.ownerId) +
-          (visible(saved) ? "." : ". Switch to Both to see it."),
+          (visible(saved) ? "." : ". Switch to Both to see it.") +
+          (["warm", "followup", "invitation"].includes(saved.source)
+            ? " The linked record is unchanged. Update it separately if needed."
+            : ""),
       );
     } catch {
       setSaveError(
@@ -293,18 +297,7 @@ export function WeeklyPlan({
       setBusy(false);
     }
   }
-  const link =
-    active?.source === "gold"
-      ? "/gold-lists/" + active.sourceId
-      : active?.source === "warm"
-        ? "/warm-list"
-        : active?.source === "breakfast"
-          ? "/breakfasts/" + active.sourceId
-          : active?.source === "invitation"
-            ? "/breakfasts"
-            : active?.source === "followup"
-              ? "/actions"
-              : null;
+  const link = active && commitmentLink(active.source, active.sourceId);
   return (
     <section className="space-y-4" aria-label="Weekly plan">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -471,9 +464,7 @@ export function WeeklyPlan({
             />
           </label>
           <p className="text-muted sm:col-span-2">
-            Only choose Moved when the outcome is confirmed. This updates the
-            weekly plan only. It won’t send anything or complete the underlying
-            task.
+            Choose Moved only for a confirmed outcome. Changing the owner hands over this commitment only. Saving sends nothing and leaves the original record unchanged.
           </p>
           {saveError && (
             <p role="alert" className="text-danger sm:col-span-2">
@@ -720,7 +711,9 @@ export function WeeklyPlan({
                 ? "No commitments in this view yet. Add one or carry unfinished work from last week."
                 : tab === "Moved"
                   ? "No confirmed client progress yet. Record the outcome when it happens."
-                  : "No commitments in this view."}
+                  : tab === "Open"
+                    ? "No open commitments. Check Plan for anything awaiting a response."
+                    : "No commitments last week for this view. Open Plan to start this week."}
             </div>
           ) : (
             <div className="grid items-start gap-4 lg:grid-cols-[1.4fr_1fr]">
@@ -884,7 +877,7 @@ export function WeeklyPlan({
                   )}
                   {link && (
                     <Link className={button} href={link}>
-                      View {labels[active.source]}
+                      {active.source === "warm" ? "View Warm contact" : active.source === "invitation" ? "View invitation" : "View " + labels[active.source]}
                     </Link>
                   )}
                 </div>

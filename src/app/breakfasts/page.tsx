@@ -5,18 +5,28 @@ import {
   type BreakfastSummaryItem,
   type SerializedQueuedItem,
 } from "@/components/breakfasts/breakfasts-list-client";
-import { getDb, isDatabaseConfigured } from "@/db";
+import { eq } from "drizzle-orm";
+import { z } from "zod";
+import { getDb, isDatabaseConfigured, schema } from "@/db";
 import { getFounderAccessState } from "@/lib/auth";
 import { listBreakfastsSummary } from "@/lib/breakfasts/queries";
 import type { FounderOption } from "@/lib/founders";
 
 export const dynamic = "force-dynamic";
 
-export default async function BreakfastsPage() {
+export default async function BreakfastsPage({ searchParams }: { searchParams: Promise<{ invitation?: string }> }) {
   const access = await getFounderAccessState();
   if (access.status === "unauthenticated") redirect("/sign-in");
   if (access.status === "forbidden") redirect("/access-denied");
   const founder = access.status === "authenticated" ? access.founder : null;
+
+  const { invitation } = await searchParams;
+  if (founder && invitation && z.string().uuid().safeParse(invitation).success && isDatabaseConfigured()) {
+    const invitations = schema.breakfastInvitations;
+    const [match] = await getDb().select({ eventId: invitations.eventId })
+      .from(invitations).where(eq(invitations.id, invitation)).limit(1);
+    if (match) redirect("/breakfasts/" + match.eventId + "?focus=" + invitation);
+  }
 
   let dbReady = false;
   let founders: FounderOption[] = [];
@@ -58,6 +68,7 @@ export default async function BreakfastsPage() {
 
   return (
     <AppShell activePath="/breakfasts" founder={founder}>
+      {invitation && <p role="status" className="mb-4 text-sm text-warning">This invitation is unavailable. Check the original commitment.</p>}
       <BreakfastsListClient
         initialEvents={events}
         founders={founders}

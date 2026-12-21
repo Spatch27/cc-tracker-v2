@@ -1,8 +1,9 @@
 "use client";
+import { FocusNotice } from "@/components/founder-controls";
 
 import { Fragment, useState } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import {
   AlertTriangle,
   ArrowLeft,
@@ -308,6 +309,7 @@ export function BreakfastWorkspaceClient({
   warningsByPersonId?: Record<string, RelationshipWarning[]>;
 }) {
   const router = useRouter();
+  const focus = useSearchParams().get("focus");
   const [referenceNowIso] = useState(() => nowIso ?? new Date().toISOString());
   const [ws, setWs] = useState<SerializedBreakfastWorkspace>(initialWorkspace);
   const [activeTab, setActiveTab] = useState<
@@ -1335,6 +1337,7 @@ export function BreakfastWorkspaceClient({
 
   const normalizedSearch = inviteSearch.trim().toLowerCase();
   const matchingInvitees = ws.invitations.filter((inv) => {
+    if (focus) return inv.id === focus;
     if (!matchesInviteFilter(inv, inviteFilter)) return false;
     if (!normalizedSearch) return true;
     const haystack = [
@@ -1643,113 +1646,117 @@ export function BreakfastWorkspaceClient({
 
         return (
         <div className="space-y-4">
-          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-            <div className="relative flex-1 max-w-sm">
-              <Search className="h-3.5 w-3.5 text-muted absolute left-3 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                value={inviteSearch}
-                onChange={(e) => {
-                  setInviteSearch(e.target.value);
-                  setPinnedOrderIds(null);
-                }}
-                placeholder="Search invitees by name, company, or role..."
-                className="w-full rounded-lg border border-border bg-surface pl-8 pr-3 py-1.5 text-xs text-foreground focus:outline-none focus:border-accent"
-              />
-            </div>
-
-            <div className="flex flex-wrap gap-2">
-              {showAttendanceColumn && confirmedPendingAttendanceCount > 0 && (
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={markAllConfirmedAttended}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-success/40 bg-success/10 px-3.5 py-2 text-xs font-medium text-success hover:bg-success/15 disabled:opacity-40"
-                >
-                  <Check className="h-3.5 w-3.5" />
-                  Mark confirmed attended ({confirmedPendingAttendanceCount})
-                </button>
-              )}
-              {!showAttendanceColumn && bulkDraftCandidates.length > 0 && (
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => bulkDraftInvites(bulkDraftCandidates.length)}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-accent/40 bg-accent/10 px-3.5 py-2 text-xs font-medium text-accent hover:bg-accent/15 disabled:opacity-40"
-                >
-                  <MailPlus className="h-3.5 w-3.5" />
-                  Draft invites ({bulkDraftCandidates.length})
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => {
-                  setShowFolkModal(true);
-                  searchFolk("");
-                }}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-3.5 py-2 text-xs font-semibold text-accent-foreground"
-              >
-                <UserPlus className="h-3.5 w-3.5" />
-                Add from Folk CRM
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowCarryModal(true)}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface-elevated px-3.5 py-2 text-xs font-medium text-foreground hover:border-accent/50"
-              >
-                Manual Carry-Forward ({ws.manualCarryForwardOptions.length})
-              </button>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap gap-1.5">
-            {(
-              [
-                ["all", "All"],
-                ["confirmed", "Confirmed"],
-                ["provisional", "Not invited yet"],
-                ["no_response", "Invited — no reply"],
-                ["maybe", "Maybe"],
-                ["interested_next_time", "Interested – next time"],
-                ["waitlist", "Waitlist"],
-                ["declined", "Declined"],
-                ["cancelled_noshow", "Cancelled / No-show"],
-              ] as const
-            ).map(([key, label]) => {
-              const count = ws.invitations.filter((inv) =>
-                matchesInviteFilter(inv, key),
-              ).length;
-              return (
-                <button
-                  key={key}
-                  type="button"
-                  onClick={() => {
-                    setInviteFilter(key);
+          <div hidden={!!focus} className="space-y-4">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+              <div className="relative flex-1 max-w-sm">
+                <Search className="h-3.5 w-3.5 text-muted absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={inviteSearch}
+                  onChange={(e) => {
+                    setInviteSearch(e.target.value);
                     setPinnedOrderIds(null);
                   }}
-                  className={`rounded-full border px-2.5 py-1 text-xs transition-colors ${
-                    inviteFilter === key
-                      ? "border-accent bg-accent/15 text-accent font-medium"
-                      : "border-border bg-surface text-muted hover:text-foreground"
-                  }`}
-                >
-                  {label} ({count})
-                </button>
-              );
-            })}
-            {isOrderOutOfSync && (
-              <button
-                type="button"
-                onClick={() => setPinnedOrderIds(null)}
-                className="inline-flex items-center gap-1 rounded-full border border-accent/40 bg-accent/10 px-2.5 py-1 text-xs font-medium text-accent hover:bg-accent/20"
-              >
-                <RefreshCw className="h-3 w-3" />
-                Re-sort
-              </button>
-            )}
-          </div>
+                  placeholder="Search invitees by name, company, or role..."
+                  className="w-full rounded-lg border border-border bg-surface pl-8 pr-3 py-1.5 text-xs text-foreground focus:outline-none focus:border-accent"
+                />
+              </div>
 
-          {filteredInvitees.length === 0 ? (
+              <div className="flex flex-wrap gap-2">
+                {showAttendanceColumn && confirmedPendingAttendanceCount > 0 && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={markAllConfirmedAttended}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-success/40 bg-success/10 px-3.5 py-2 text-xs font-medium text-success hover:bg-success/15 disabled:opacity-40"
+                  >
+                    <Check className="h-3.5 w-3.5" />
+                    Mark confirmed attended ({confirmedPendingAttendanceCount})
+                  </button>
+                )}
+                {!showAttendanceColumn && bulkDraftCandidates.length > 0 && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => bulkDraftInvites(bulkDraftCandidates.length)}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-accent/40 bg-accent/10 px-3.5 py-2 text-xs font-medium text-accent hover:bg-accent/15 disabled:opacity-40"
+                  >
+                    <MailPlus className="h-3.5 w-3.5" />
+                    Draft invites ({bulkDraftCandidates.length})
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowFolkModal(true);
+                    searchFolk("");
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-3.5 py-2 text-xs font-semibold text-accent-foreground"
+                >
+                  <UserPlus className="h-3.5 w-3.5" />
+                  Add from Folk CRM
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowCarryModal(true)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface-elevated px-3.5 py-2 text-xs font-medium text-foreground hover:border-accent/50"
+                >
+                  Manual Carry-Forward ({ws.manualCarryForwardOptions.length})
+                </button>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap gap-1.5">
+              {(
+                [
+                  ["all", "All"],
+                  ["confirmed", "Confirmed"],
+                  ["provisional", "Not invited yet"],
+                  ["no_response", "Invited — no reply"],
+                  ["maybe", "Maybe"],
+                  ["interested_next_time", "Interested – next time"],
+                  ["waitlist", "Waitlist"],
+                  ["declined", "Declined"],
+                  ["cancelled_noshow", "Cancelled / No-show"],
+                ] as const
+              ).map(([key, label]) => {
+                const count = ws.invitations.filter((inv) =>
+                  matchesInviteFilter(inv, key),
+                ).length;
+                return (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => {
+                      setInviteFilter(key);
+                      setPinnedOrderIds(null);
+                    }}
+                    className={`rounded-full border px-2.5 py-1 text-xs transition-colors ${
+                      inviteFilter === key
+                        ? "border-accent bg-accent/15 text-accent font-medium"
+                        : "border-border bg-surface text-muted hover:text-foreground"
+                    }`}
+                  >
+                    {label} ({count})
+                  </button>
+                );
+              })}
+              {isOrderOutOfSync && (
+                <button
+                  type="button"
+                  onClick={() => setPinnedOrderIds(null)}
+                  className="inline-flex items-center gap-1 rounded-full border border-accent/40 bg-accent/10 px-2.5 py-1 text-xs font-medium text-accent hover:bg-accent/20"
+                >
+                  <RefreshCw className="h-3 w-3" />
+                  Re-sort
+                </button>
+              )}
+            </div>
+          </div>
+          {focus && <FocusNotice label="guest list" href={"/breakfasts/" + ws.event.id} />}
+          {focus && !filteredInvitees.length ? (
+            <p>This invitation is unavailable. Check the original commitment.</p>
+          ) : filteredInvitees.length === 0 ? (
               <div className="rounded-xl border border-border bg-surface p-6 text-sm text-muted">
                 No invitees match this view. Click{" "}
                 <strong className="text-foreground">Add from Folk CRM</strong> to
