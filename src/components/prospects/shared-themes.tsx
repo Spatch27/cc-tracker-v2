@@ -4,6 +4,9 @@ import Link from "next/link";
 import type { SharedThemes } from "@/lib/prospects/research";
 import { dateLabel } from "./research-history";
 
+function countLabel(count: number, one: string, many = one + "s") {
+  return count + " " + (count === 1 ? one : many);
+}
 const reviewLabels = {
   job_move: [
     "Possible job move",
@@ -109,11 +112,16 @@ export function SharedThemePanel({
           <details className="text-sm rounded-lg bg-background p-3">
             <summary className="cursor-pointer">
               Research outcomes · {data.impact.planned} of{" "}
-              {data.impact.findings} findings planned
+              {countLabel(data.impact.findings, "finding")} planned
             </summary>
             <p className="my-2">
-              {data.impact.conversations} conversations · {data.impact.meetings}{" "}
-              meetings · {data.impact.opportunities} opportunities
+              {countLabel(data.impact.conversations, "conversation")} ·{" "}
+              {countLabel(data.impact.meetings, "meeting")} ·{" "}
+              {countLabel(
+                data.impact.opportunities,
+                "opportunity",
+                "opportunities",
+              )}
             </p>
             <p className="text-xs text-muted">
               Distinct findings published in the last 90 days, including expired
@@ -125,8 +133,9 @@ export function SharedThemePanel({
             Company research · {data.companyReviews.length}
           </h4>
           <p className="text-xs text-muted">
-            {data.companyCoverage.checked} companies checked ·{" "}
-            {data.companyCoverage.withFindings} with findings in 90 days
+            {countLabel(data.companyCoverage.checked, "company", "companies")}{" "}
+            checked · {data.companyCoverage.withFindings} with findings in 90
+            days
           </p>
           {data.companyReviews.slice(0, maxReviews).map((item) => (
             <article
