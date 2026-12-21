@@ -6,7 +6,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import { InsightList, useWeeklyInsights } from "./weekly-insights";
 import { PostContext, usePosts } from "@/components/prospects/engagement";
 import Link from "next/link";
-import { ArrowRight, CheckCircle2, Plus, RefreshCw } from "lucide-react";
+import { Plus, RefreshCw } from "lucide-react";
 import type { Plan } from "@/lib/weekly-plan";
 import type { WeeklyBriefingPayload } from "@/lib/weekly-briefing";
 
@@ -26,9 +26,10 @@ const labels: Record<string, string> = {
   linkedin: "LinkedIn post",
 };
 const statuses: Record<string, string> = {
-  open: "Open",
-  waiting: "Action taken",
-  moved: "Moved",
+  open: "To do",
+  waiting: "Waiting",
+  moved: "Progressed",
+  completed: "Completed",
   parked: "Parked",
 };
 const input =
@@ -113,6 +114,7 @@ export function WeeklyPlan({
   const insights = useWeeklyInsights(data.generatedAt + ":" + reload);
   const [error, setError] = useState("");
   const [tab, setTab] = useState("Plan");
+  const [view, setView] = useState("all");
   const [selected, setSelected] = useState("");
   const [draft, setDraft] = useState<Candidate | Row>();
   const [filter, setFilter] = useState("");
@@ -183,28 +185,39 @@ export function WeeklyPlan({
   const previous = plan.rows.filter(
     (r) => r.week === plan.previous && visible(r),
   );
-  const rows =
-    tab === "Last week"
-      ? previous
-      : tab === "Moved"
-        ? moved
-        : tab === "Open"
-          ? open
-          : team;
+
+  const last = tab === "Last week";
+  const rows = last
+    ? previous
+    : view === "all"
+      ? team
+      : team.filter((r) => r.status === view);
+  const planTitle =
+    data.ownerUserId === "all"
+      ? "Team plan"
+      : owner === founder
+        ? "My plan"
+        : name(owner).split(" ")[0] + "’s plan";
+  const today = new Date(data.generatedAt).toLocaleDateString("en-CA", {
+    timeZone: "Europe/London",
+  });
+  const displayDate = (d: string | Date) =>
+    new Date(d).toLocaleDateString("en-GB", {
+      day: "numeric",
+      month: "short",
+      timeZone: "Europe/London",
+    });
   const order = Object.keys(statuses);
   const sorted = [...rows].sort(
-    (a, b) => order.indexOf(a.status) - order.indexOf(b.status),
+    (a, b) =>
+      Number(b.id === selected) - Number(a.id === selected) ||
+      order.indexOf(a.status) - order.indexOf(b.status) ||
+      (a.reviewOn ?? "9999").localeCompare(b.reviewOn ?? "9999"),
   );
-  const active = sorted.find((r) => r.id === selected) || sorted[0];
   const postFor = (r: Candidate | Row) =>
     r.source === "linkedin"
       ? posts.context.find((x) => x.id === r.sourceId)
       : undefined;
-  const expiredResearch =
-    active?.source === "research" &&
-    (!active.research ||
-      new Date(active.research.until) <= new Date(data.generatedAt));
-  const activePost = active && postFor(active);
   const options = candidates(data, owner);
   const choices = options.filter((c) =>
     [c.subject, c.action, labels[c.source], c.hint]
@@ -218,10 +231,14 @@ export function WeeklyPlan({
         ? r.source === "manual" && r.sourceId === c.id
         : sourceKey(r) === sourceKey(c),
     );
-  function start(item: Candidate | Row) {
+  function start(item: Candidate | Row, next?: string) {
     setDraft(item);
     setStatus(
-      "status" in item ? (item.suppressed ? "parked" : item.status) : "open",
+      "status" in item
+        ? item.suppressed
+          ? "parked"
+          : (next ?? item.status)
+        : "open",
     );
     setNote("");
     setSaveError("");
@@ -276,6 +293,7 @@ export function WeeklyPlan({
         rows: [...plan.rows.filter((r) => r.id !== saved.id), saved],
       });
       setSelected(saved.id);
+      if (view !== saved.status) setView("all");
       setDraft(undefined);
       setTab("Plan");
       setFilter("");
@@ -295,72 +313,33 @@ export function WeeklyPlan({
       setBusy(false);
     }
   }
-  const link = active && commitmentLink(active.source, active.sourceId);
-  return (
-    <section className="space-y-4" aria-label="Weekly plan">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h2 className="text-lg font-semibold tracking-tight">
-            Weekly commitments
-          </h2>
-          <p className="text-sm text-muted">
-            {team.length ? (
-              <>
-                <span className="font-semibold text-success">
-                  {moved.length} of {team.length} moved forward
-                </span>{" "}
-                · {team.filter((r) => r.status === "waiting").length} awaiting a
-                result · {open.length} open
-              </>
-            ) : (
-              "Choose the relationships you want to move forward this week."
-            )}
-          </p>
+
+  const editing = draft && "id" in draft;
+  const locked = editing && draft.suppressed;
+  const editor = draft ? (
+    <form
+      onSubmit={save}
+      key={editing ? draft.id : "new"}
+      aria-label="Commitment editor"
+      className="grid min-w-0 gap-4 rounded-xl border border-border bg-surface p-5 text-xs sm:grid-cols-2"
+    >
+      <h3 className="text-base font-semibold sm:col-span-2">
+        {labels[draft.source]} ·{" "}
+        {"id" in draft ? "Update commitment" : "New commitment"}
+      </h3>
+      {draft.source === "linkedin" && postFor(draft) && (
+        <div className="sm:col-span-2">
+          <PostContext post={postFor(draft)!} />
         </div>
-        {!draft && (
-          <div className="flex gap-2">
-            <button
-              className={button}
-              onClick={refresh}
-              aria-label="Refresh plan"
-            >
-              <RefreshCw size={15} />
-            </button>
-            <button
-              className={primary}
-              onClick={() => {
-                setTab("Add");
-                setNote("");
-              }}
-            >
-              <Plus size={15} />
-              Add commitment
-            </button>
-          </div>
-        )}
-      </div>
-      {note && (
-        <p role="status" className="text-sm text-success">
-          {note}
-        </p>
       )}
-      {draft ? (
-        <form
-          onSubmit={save}
-          className="grid gap-4 rounded-xl border border-border bg-surface p-5 text-xs sm:grid-cols-2"
-        >
-          <h3 className="text-base font-semibold sm:col-span-2">
-            {labels[draft.source]} ·{" "}
-            {"id" in draft ? "Update commitment" : "New commitment"}
-          </h3>
-          {draft.source === "linkedin" && postFor(draft) && (
-            <div className="sm:col-span-2">
-              <PostContext post={postFor(draft)!} />
-            </div>
-          )}
-          {"hint" in draft && draft.hint && (
-            <p className="text-sm text-muted sm:col-span-2">{draft.hint}</p>
-          )}
+      {"hint" in draft && draft.hint && (
+        <p className="text-sm text-muted sm:col-span-2">{draft.hint}</p>
+      )}
+      <details open={!editing} className="sm:col-span-2">
+        <summary className="cursor-pointer font-medium text-accent">
+          Edit details or hand over
+        </summary>
+        <div className="mt-3 grid gap-3 sm:grid-cols-2">
           <label>
             Client, contact or event
             <input
@@ -372,11 +351,12 @@ export function WeeklyPlan({
             />
           </label>
           <label>
-            Owner
+            Weekly owner
             <select
               className={input}
               required
               name="ownerId"
+              aria-label="Weekly owner"
               defaultValue={draft.ownerId}
             >
               {data.founders.map((f) => (
@@ -408,125 +388,216 @@ export function WeeklyPlan({
               placeholder="The introduction is made"
             />
           </label>
+        </div>
+        <p className="mt-2 text-muted">
+          Change the weekly owner to hand over this commitment. The original
+          record keeps its owner.
+        </p>
+      </details>
+      <label>
+        What happened?
+        <select
+          className={input}
+          value={status}
+          onChange={(e) => setStatus(e.target.value)}
+        >
+          {Object.entries(statuses)
+            .filter(([k]) => !locked || k === "parked")
+            .map(([k, v]) => (
+              <option key={k} value={k}>
+                {v}
+              </option>
+            ))}
+        </select>
+      </label>
+      {status === "moved" &&
+        ["research", "linkedin"].includes(draft.source) && (
           <label>
-            Status
+            Research outcome
             <select
               className={input}
-              value={status}
-              onChange={(e) => setStatus(e.target.value)}
+              name="researchOutcome"
+              defaultValue={
+                "researchOutcome" in draft ? (draft.researchOutcome ?? "") : ""
+              }
             >
-              {Object.entries(statuses).map(([k, v]) => (
-                <option key={k} value={k}>
-                  {v}
-                </option>
-              ))}
+              <option value="">Other progress</option>
+              <option value="conversation">Conversation</option>
+              <option value="meeting">Meeting</option>
+              <option value="opportunity">Commercial opportunity</option>
             </select>
           </label>
-          {status === "moved" &&
-            ["research", "linkedin"].includes(draft.source) && (
-              <label>
-                Research outcome
-                <select
-                  className={input}
-                  name="researchOutcome"
-                  defaultValue={
-                    "researchOutcome" in draft
-                      ? (draft.researchOutcome ?? "")
-                      : ""
-                  }
-                >
-                  <option value="">Other progress</option>
-                  <option value="conversation">Conversation</option>
-                  <option value="meeting">Meeting</option>
-                  <option value="opportunity">Commercial opportunity</option>
-                </select>
-              </label>
-            )}
-          <label>
-            {status === "moved"
-              ? "What changed for the client?"
-              : status === "parked"
-                ? "Why pause this?"
+        )}
+      <label>
+        {status === "moved"
+          ? "What changed for the client?"
+          : status === "parked"
+            ? "Why pause this?"
+            : status === "completed"
+              ? "How was this finished?"
+              : status === "waiting"
+                ? "What did you do or hear?"
                 : "Latest update"}
-            <textarea
-              className={input}
-              required={status !== "open"}
-              key={status}
-              name="evidence"
-              maxLength={1000}
-              defaultValue={
-                "evidence" in draft && draft.status === status
-                  ? draft.evidence
-                  : ""
-              }
-            />
-          </label>
-          <p className="text-muted sm:col-span-2">
-            Choose Moved only for a confirmed outcome. Changing the owner hands
-            over this commitment only. Saving sends nothing and leaves the
-            original record unchanged.
+        <textarea
+          className={input}
+          required={status !== "open"}
+          key={status}
+          name="evidence"
+          maxLength={1000}
+          defaultValue={
+            "evidence" in draft && draft.status === status ? draft.evidence : ""
+          }
+        />
+      </label>
+
+      {status === "waiting" && (
+        <label>
+          Review on
+          <input
+            className={input}
+            name="reviewOn"
+            type="date"
+            required
+            defaultValue={editing ? (draft.reviewOn ?? "") : ""}
+          />
+        </label>
+      )}
+      <p className="text-muted sm:col-span-2">
+        {status === "moved"
+          ? "Only record confirmed progress with the client. "
+          : status === "completed"
+            ? "Task finished without confirmed client progress. "
+            : ""}
+        Saving updates the weekly plan only. No message is sent.
+      </p>
+      {saveError && (
+        <p role="alert" className="text-danger sm:col-span-2">
+          {saveError}
+        </p>
+      )}
+      <div className="flex gap-2">
+        <button disabled={busy} className={primary}>
+          {busy ? "Saving…" : "Save commitment"}
+        </button>
+        <button
+          type="button"
+          disabled={busy}
+          className={button}
+          onClick={() => setDraft(undefined)}
+        >
+          Cancel
+        </button>
+      </div>
+    </form>
+  ) : null;
+  return (
+    <section className="space-y-4" aria-label="Weekly plan">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="text-lg font-semibold tracking-tight">
+            This week’s progress
+          </h2>
+          <p className="text-sm text-muted">
+            {team.length ? (
+              <>
+                <span className="font-semibold text-success">
+                  {moved.length} of {team.length} progressed
+                </span>{" "}
+                · {team.filter((r) => r.status === "waiting").length} awaiting a
+                result · {open.length} to do
+              </>
+            ) : (
+              "Choose the relationships you want to move forward this week."
+            )}
           </p>
-          {saveError && (
-            <p role="alert" className="text-danger sm:col-span-2">
-              {saveError}
-            </p>
+          {team.length > 0 && (
+            <div aria-hidden className="mt-2 h-1 rounded bg-surface-elevated">
+              <div
+                className="h-full rounded bg-success"
+                style={{ width: (100 * moved.length) / team.length + "%" }}
+              />
+            </div>
           )}
+        </div>
+        {!draft && (
           <div className="flex gap-2">
-            <button disabled={busy} className={primary}>
-              {busy ? "Saving…" : "Save commitment"}
+            <button
+              className={button}
+              onClick={refresh}
+              aria-label="Refresh plan"
+            >
+              <RefreshCw size={15} />
             </button>
             <button
-              type="button"
-              disabled={busy}
-              className={button}
-              onClick={() => setDraft(undefined)}
+              className={primary}
+              onClick={() => {
+                setTab("Add");
+                setNote("");
+              }}
             >
-              Cancel
+              <Plus size={15} />
+              Add commitment
             </button>
           </div>
-        </form>
+        )}
+      </div>
+      {note && (
+        <p role="status" className="text-sm text-success">
+          {note}
+        </p>
+      )}
+      {draft && !editing ? (
+        editor
       ) : (
         <>
-          <div className="flex flex-wrap gap-4 border-b border-border">
+          <div className="flex flex-wrap gap-3 border-b border-border">
             {[
               "Plan",
-              "Open",
-              "Risks",
               "Opportunities",
-              "Moved",
-              "Last week",
+              "Risks",
               ...(tab === "Add" ? ["Add"] : []),
-            ].map((t) => (
-              <button
-                key={t}
-                aria-pressed={tab === t}
-                className={
-                  "border-b-2 pb-2 text-sm font-medium " +
-                  (tab === t
-                    ? "border-accent text-foreground"
-                    : "border-transparent text-muted")
-                }
-                onClick={() => {
-                  setTab(t);
-                  setNote("");
-                }}
-              >
-                {t}
-                {((insights.report && t === "Risks") ||
-                  t === "Opportunities") && (
-                  <span
-                    className={
-                      "ml-1.5 rounded-md px-1.5 py-0.5 text-xs " +
-                      (t === "Risks" && risks.length
-                        ? "bg-warning/10 text-warning"
-                        : "bg-surface-elevated text-muted")
-                    }
-                  >
-                    {t === "Risks" ? risks.length : inbox.count}
-                  </span>
-                )}
-              </button>
-            ))}
+            ].map((t) => {
+              const chosen = tab === t || (last && t === "Plan");
+              return (
+                <button
+                  key={t}
+                  disabled={editing}
+                  aria-pressed={chosen}
+                  className={
+                    "border-b-2 pb-2 text-sm font-medium " +
+                    (chosen
+                      ? "border-accent text-foreground"
+                      : "border-transparent text-muted")
+                  }
+                  onClick={() => {
+                    setTab(t);
+                    setNote("");
+                    setSelected("");
+                    setView("all");
+                  }}
+                >
+                  {t === "Plan" ? planTitle : t}
+                  {t !== "Add" && (
+                    <span
+                      className={
+                        "ml-1 rounded px-1.5 py-0.5 text-xs " +
+                        (t === "Risks" && risks.length
+                          ? "bg-warning/10 text-warning"
+                          : "bg-surface-elevated text-muted")
+                      }
+                    >
+                      {t === "Plan"
+                        ? team.length
+                        : t === "Opportunities"
+                          ? inbox.count
+                          : insights.report
+                            ? risks.length
+                            : "…"}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
           </div>
           {insights.failed && (
             <p role="alert" className="text-xs text-warning">
@@ -547,6 +618,7 @@ export function WeeklyPlan({
               retry={refresh}
               onPlan={(saved) => {
                 setPlan({ ...plan, rows: [...plan.rows, saved] });
+                setView("all");
                 setSelected(saved.id);
                 setTab("Plan");
                 setFilter("");
@@ -576,6 +648,7 @@ export function WeeklyPlan({
                     );
                     return;
                   }
+                  setView("all");
                   setSelected(item.planned.id);
                   setTab("Plan");
                   return;
@@ -645,188 +718,273 @@ export function WeeklyPlan({
                 })}
               </div>
             </div>
-          ) : !active ? (
-            <div className="rounded-xl border border-dashed border-border px-4 py-8 text-center text-sm text-muted">
-              {tab === "Plan"
-                ? "No commitments in this view yet. Add one or carry unfinished work from last week."
-                : tab === "Moved"
-                  ? "No confirmed client progress yet. Record the outcome when it happens."
-                  : tab === "Open"
-                    ? "No open commitments. Check Plan for anything awaiting a response."
-                    : "No commitments last week for this view. Open Plan to start this week."}
-            </div>
           ) : (
-            <div className="grid items-start gap-4 lg:grid-cols-[1.4fr_1fr]">
-              <div className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-surface">
-                {sorted.map((r) => (
+            <>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {Object.entries({
+                  all: "All",
+                  ...statuses,
+                  last: "Last week",
+                }).map(([k, v]) => (
                   <button
-                    key={r.id}
-                    aria-pressed={active.id === r.id}
-                    onClick={() => setSelected(r.id)}
+                    key={k}
+                    disabled={editing}
                     className={
-                      "block w-full border-l-[3px] p-4 text-left " +
-                      (active.id === r.id
-                        ? "border-l-accent bg-accent/5"
-                        : "border-l-transparent hover:bg-surface-elevated")
+                      button +
+                      ((last ? k === "last" : k === view)
+                        ? " border-accent/40 bg-accent/10 text-accent"
+                        : " text-muted") +
+                      (k === "last" ? " sm:ml-auto" : "")
                     }
+                    aria-pressed={last ? k === "last" : k === view}
+                    onClick={() => {
+                      setView(k === "last" ? "all" : k);
+                      setTab(k === "last" ? "Last week" : "Plan");
+                      setSelected("");
+                      setNote("");
+                    }}
                   >
-                    <span className="flex flex-wrap items-center justify-between gap-2">
-                      <b className="break-words text-sm">
-                        {r.suppressed && "Do not contact · "}
-                        {r.subject}
-                      </b>
-                      <span
-                        className={
-                          r.status === "moved"
-                            ? "text-xs text-success"
-                            : "text-xs text-muted"
-                        }
-                      >
-                        {statuses[r.status]}
-                      </span>
-                    </span>
-                    <span className="my-1 block break-words text-sm">
-                      {r.action}
-                    </span>
-                    <span className="text-xs text-muted">
-                      {labels[r.source]} · {name(r.ownerId)}
-                      {risks.some((x) => x.planned?.id === r.id) && (
-                        <span className="ml-2 text-warning">Review risk</span>
-                      )}
+                    {v}{" "}
+                    <span className="opacity-75">
+                      {k === "last"
+                        ? previous.length
+                        : k === "all"
+                          ? team.length
+                          : team.filter((r) => r.status === k).length}
                     </span>
                   </button>
                 ))}
               </div>
-              <article className="space-y-4 break-words rounded-xl border border-border bg-surface p-5 text-sm lg:sticky lg:top-4">
-                <div>
-                  <div className="text-xs text-muted">
-                    {name(active.ownerId)} · {statuses[active.status]}
-                  </div>
-                  <h3 className="text-lg font-semibold">{active.subject}</h3>
-                </div>
-                {risks
-                  .filter((x) => x.planned?.id === active.id)
-                  .map((x) => (
-                    <div
-                      key={x.fingerprint}
-                      className="rounded-lg border border-warning/30 p-3 text-xs"
+              {!sorted.length && (
+                <p className="rounded-xl border border-dashed border-border px-4 py-8 text-center text-sm text-muted">
+                  {last
+                    ? "No commitments last week."
+                    : !team.length
+                      ? "Add a commitment, choose an opportunity or carry work over from last week."
+                      : "No commitments in this view."}
+                </p>
+              )}
+              <div className="space-y-3">
+                {sorted.map((active) => {
+                  const activePost = postFor(active);
+                  const expiredResearch =
+                    active?.source === "research" &&
+                    (!active.research ||
+                      new Date(active.research.until) <=
+                        new Date(data.generatedAt));
+                  const link =
+                    active && commitmentLink(active.source, active.sourceId);
+
+                  const pending = ["open", "waiting"].includes(active.status);
+                  return (
+                    <article
+                      key={active.id}
+                      className="space-y-2 break-words rounded-xl border border-border bg-surface p-4 text-sm [overflow-wrap:anywhere]"
                     >
-                      <strong className="text-warning">{x.title}</strong>
-                      <p className="my-1">{x.evidence}</p>
-                      <Link href={x.href} className="underline">
-                        View record
-                      </Link>
-                    </div>
-                  ))}
-                <div className="rounded-lg bg-accent/10 p-3">
-                  <p className="mb-1 text-xs font-semibold text-accent">
-                    What counts as progress
-                  </p>
-                  {active.outcome}
-                </div>
-                <div>
-                  <p className="mb-1 text-xs text-muted">Next action</p>
-                  {active.action}
-                </div>
-                {active.source === "linkedin" &&
-                  (activePost ? (
-                    <PostContext post={activePost} />
-                  ) : (
-                    <p className="text-xs text-muted">
-                      {posts.ready
-                        ? "Post no longer available for engagement. Check the contact history."
-                        : posts.failed
-                          ? "Research unavailable."
-                          : "Loading post…"}
-                    </p>
-                  ))}
-                {active.suppressed && (
-                  <p className="text-warning">
-                    Do not contact · Park this commitment.
-                  </p>
-                )}
-                {active.research && (
-                  <a
-                    className="block text-sm text-accent"
-                    href={active.research.url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                  >
-                    {active.research.author} ↗{" "}
-                    {expiredResearch ? " · Evidence expired" : ""}
-                  </a>
-                )}
-                {active.researchOutcome && (
-                  <p className="text-sm">
-                    Research outcome · {active.researchOutcome}
-                  </p>
-                )}
-                {active.evidence && (
-                  <div>
-                    <p className="mb-1 flex items-center gap-1 text-xs text-muted">
-                      {active.status === "moved" && <CheckCircle2 size={13} />}{" "}
-                      {active.status === "moved"
-                        ? "Confirmed progress"
-                        : "Latest update"}{" "}
-                      · {name(active.updatedBy)}
-                    </p>
-                    {active.evidence}
-                  </div>
-                )}
-                <div className="flex flex-wrap gap-2">
-                  {tab === "Last week" ? (
-                    active.status !== "moved" && (
-                      <button
-                        className={primary}
-                        disabled={
-                          active.suppressed ||
-                          !!existing(active) ||
-                          expiredResearch ||
-                          (active.source === "linkedin" && !activePost?.live)
-                        }
-                        onClick={() =>
-                          start({
-                            source: active.source,
-                            sourceId:
-                              active.source === "manual"
-                                ? active.id
-                                : active.sourceId,
-                            subject: active.subject,
-                            action: active.action,
-                            ownerId: active.ownerId,
-                            hint: "",
-                            outcome: active.outcome,
-                          })
-                        }
-                      >
-                        {active.suppressed
-                          ? "Do not contact"
-                          : expiredResearch
-                            ? "Evidence expired"
-                            : active.source === "linkedin" && !activePost?.live
-                              ? "Post unavailable"
-                              : existing(active)
-                                ? "Already planned"
-                                : "Carry into this week"}
-                      </button>
-                    )
-                  ) : (
-                    <button className={primary} onClick={() => start(active)}>
-                      Update or hand over <ArrowRight size={14} />
-                    </button>
-                  )}
-                  {link && (
-                    <Link className={button} href={link}>
-                      {active.source === "warm"
-                        ? "View Warm contact"
-                        : active.source === "invitation"
-                          ? "View invitation"
-                          : "View " + labels[active.source]}
-                    </Link>
-                  )}
-                </div>
-              </article>
-            </div>
+                      <header className="flex flex-wrap items-start justify-between gap-2">
+                        <div>
+                          <h3 className="text-base font-semibold">
+                            {active.subject}
+                          </h3>
+                          <p className="text-xs text-muted">
+                            {labels[active.source]} · {name(active.ownerId)}
+                          </p>
+                        </div>
+                        <span
+                          className={
+                            "rounded-md px-2 py-1 text-xs font-medium " +
+                            (active.status === "moved"
+                              ? "bg-success/10 text-success"
+                              : active.status === "waiting"
+                                ? "bg-warning/10 text-warning"
+                                : "bg-surface-elevated")
+                          }
+                        >
+                          {statuses[active.status]}
+                        </span>
+                      </header>
+                      <p>{active.action}</p>
+                      <p className="text-muted">
+                        {active.evidence || "Aim · " + active.outcome}
+                      </p>
+                      {active.reviewOn && (
+                        <p
+                          className={
+                            active.reviewOn <= today
+                              ? "text-warning"
+                              : "text-muted"
+                          }
+                        >
+                          {active.reviewOn < today
+                            ? "Review overdue"
+                            : "Review"}{" "}
+                          · {displayDate(active.reviewOn)}
+                        </p>
+                      )}
+                      {(expiredResearch ||
+                        (active.source === "linkedin" &&
+                          posts.ready &&
+                          !activePost?.live)) && (
+                        <p className="text-warning">
+                          Evidence expired or unavailable. Check before acting.
+                        </p>
+                      )}
+                      {risks
+                        .filter((x) => x.planned?.id === active.id)
+                        .map((x) => (
+                          <div
+                            key={x.fingerprint}
+                            className="rounded-lg border border-warning/30 p-3 text-xs"
+                          >
+                            <strong className="text-warning">{x.title}</strong>
+                            <p className="my-1">{x.evidence}</p>
+                            <Link href={x.href} className="underline">
+                              View record
+                            </Link>
+                          </div>
+                        ))}
+                      {active.suppressed && (
+                        <p className="text-warning">
+                          Do not contact · Park this commitment.
+                        </p>
+                      )}
+                      <div className="flex flex-wrap gap-2 pt-1">
+                        {tab === "Last week" ? (
+                          !["moved", "completed"].includes(active.status) && (
+                            <button
+                              className={primary}
+                              disabled={
+                                active.suppressed ||
+                                !!existing(active) ||
+                                expiredResearch ||
+                                (active.source === "linkedin" &&
+                                  !activePost?.live)
+                              }
+                              onClick={() =>
+                                start({
+                                  source: active.source,
+                                  sourceId:
+                                    active.source === "manual"
+                                      ? active.id
+                                      : active.sourceId,
+                                  subject: active.subject,
+                                  action: active.action,
+                                  ownerId: active.ownerId,
+                                  hint: "",
+                                  outcome: active.outcome,
+                                })
+                              }
+                            >
+                              {active.suppressed
+                                ? "Do not contact"
+                                : expiredResearch
+                                  ? "Evidence expired"
+                                  : active.source === "linkedin" &&
+                                      !activePost?.live
+                                    ? "Post unavailable"
+                                    : existing(active)
+                                      ? "Already planned"
+                                      : "Carry into this week"}
+                            </button>
+                          )
+                        ) : (
+                          <>
+                            <button
+                              disabled={editing}
+                              className={pending ? primary : button}
+                              onClick={() =>
+                                start(
+                                  active,
+                                  active.status === "open"
+                                    ? "waiting"
+                                    : active.status === "parked"
+                                      ? "open"
+                                      : active.status,
+                                )
+                              }
+                            >
+                              {active.suppressed
+                                ? "Park commitment"
+                                : active.status === "open"
+                                  ? "Record action"
+                                  : active.status === "waiting"
+                                    ? "Record response"
+                                    : active.status === "parked"
+                                      ? "Reopen"
+                                      : "Update"}
+                            </button>
+                            {pending && !active.suppressed && (
+                              <button
+                                className={button}
+                                disabled={editing}
+                                onClick={() => start(active, "moved")}
+                              >
+                                Mark progressed
+                              </button>
+                            )}
+                          </>
+                        )}
+                      </div>
+                      <details>
+                        <summary className="cursor-pointer text-xs font-medium text-accent">
+                          View context
+                        </summary>
+                        <div className="mt-3 space-y-2">
+                          <div className="rounded-lg bg-accent/10 p-3">
+                            <p className="mb-1 text-xs font-semibold text-accent">
+                              What counts as progress
+                            </p>
+                            {active.outcome}
+                          </div>
+                          {active.source === "linkedin" &&
+                            (activePost ? (
+                              <PostContext post={activePost} />
+                            ) : (
+                              <p className="text-xs text-muted">
+                                {posts.ready
+                                  ? "Post no longer available for engagement. Check the contact history."
+                                  : posts.failed
+                                    ? "Research unavailable."
+                                    : "Loading post…"}
+                              </p>
+                            ))}
+                          {active.research && (
+                            <a
+                              className="block text-sm text-accent"
+                              href={active.research.url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                            >
+                              {active.research.author} ↗{" "}
+                              {expiredResearch ? " · Evidence expired" : ""}
+                            </a>
+                          )}
+                          {active.researchOutcome && (
+                            <p className="text-sm">
+                              Research outcome · {active.researchOutcome}
+                            </p>
+                          )}
+                          <p className="text-xs text-muted">
+                            Updated by {name(active.updatedBy)} ·{" "}
+                            {displayDate(active.updatedAt)}
+                          </p>
+                          {link && (
+                            <Link className={button} href={link}>
+                              {active.source === "warm"
+                                ? "View Warm contact"
+                                : active.source === "invitation"
+                                  ? "View invitation"
+                                  : "View " + labels[active.source]}
+                            </Link>
+                          )}
+                        </div>
+                      </details>
+                      {editing && draft.id === active.id && editor}
+                    </article>
+                  );
+                })}
+              </div>
+            </>
           )}
         </>
       )}

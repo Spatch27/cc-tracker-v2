@@ -98,10 +98,11 @@ const change = z.object({
   subject: required,
   action: required,
   outcome: required,
-  status: z.enum(["open", "waiting", "moved", "parked"]),
+  status: z.enum(["open", "waiting", "moved", "completed", "parked"]),
   researchOutcome: z
     .enum(["", "conversation", "meeting", "opportunity"])
     .optional(),
+  reviewOn: z.string().date().optional(),
   evidence: z.string().trim().max(1000),
 });
 const input = z.discriminatedUnion("mode", [
@@ -188,7 +189,11 @@ export async function saveCommitment(
         "Select current research available to this founder.",
       );
   }
+  if (v.reviewOn && v.status !== "waiting")
+    throw new PlanInputError("Only waiting commitments have a review date.");
   const fields = {
+    reviewOn:
+      v.status === "waiting" ? (v.reviewOn ?? prior?.reviewOn ?? null) : null,
     researchOutcome: v.researchOutcome || null,
     ownerId: v.ownerId,
     subject: v.subject,
@@ -215,7 +220,7 @@ export async function saveCommitment(
               eq(table.id, v.sourceId),
             ),
           );
-        if (!past || past.status === "moved")
+        if (!past || ["moved", "completed"].includes(past.status))
           throw new PlanInputError("Invalid carry-over.");
       }
     } else if (v.source !== "research") {

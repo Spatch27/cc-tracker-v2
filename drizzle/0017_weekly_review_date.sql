@@ -1,0 +1,1 @@
+ALTER TABLE "weekly_commitments" ADD COLUMN "review_on" text;

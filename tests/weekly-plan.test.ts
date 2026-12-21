@@ -87,6 +87,35 @@ it("persists founder decisions, checks evidence, protects concurrent edits and k
     await expect(
       save({ ...create, source: "followup", sourceId: task.id }),
     ).rejects.toThrow("Do not contact");
+    const waiting = {
+      ...create,
+      status: "waiting",
+      evidence: "Asked for dates",
+      reviewOn: "2026-12-21",
+    };
+    await expect(
+      save({ ...waiting, reviewOn: "2026-02-30" }),
+    ).rejects.toThrow();
+    await expect(save({ ...waiting, status: "open" })).rejects.toThrow(
+      "review date",
+    );
+    const pending = await save(waiting);
+    expect(pending?.reviewOn).toBe(waiting.reviewOn);
+    const finish = {
+      mode: "edit",
+      id: pending!.id,
+      revision: pending!.revision,
+      ownerId: a.id,
+      week: create.week,
+      subject: create.subject,
+      action: create.action,
+      outcome: create.outcome,
+      status: "completed",
+    };
+    await expect(save({ ...finish, evidence: "" })).rejects.toThrow("update");
+    await expect(
+      save({ ...finish, evidence: "No further action required" }),
+    ).resolves.toMatchObject({ status: "completed", reviewOn: null });
     const row = await save(create);
     const edit = {
       week: create.week,
@@ -122,9 +151,12 @@ it("persists founder decisions, checks evidence, protects concurrent edits and k
     const late = await save(create);
     const next = new Date("2026-12-21T13:00Z");
     const carry = { ...create, week: "2026-12-21", sourceId: late!.id };
+    await expect(
+      saveCommitment(db, b.id, { ...carry, sourceId: pending!.id }, next),
+    ).rejects.toThrow();
     await saveCommitment(db, b.id, carry, next);
     expect(await saveCommitment(db, a.id, carry, next)).toBeNull();
-    expect((await readPlan(db, next)).rows).toHaveLength(3);
+    expect((await readPlan(db, next)).rows).toHaveLength(4);
     expect(
       (await readPlan(db, new Date("2026-12-28T13:00Z"))).rows,
     ).toHaveLength(1);

@@ -714,6 +714,7 @@ export const weeklyCommitments = pgTable("weekly_commitments", {
   outcome: text("outcome").notNull(),
   researchOutcome: text("research_outcome"),
   status: text("status").notNull().default("open"),
+  reviewOn: text("review_on"),
   evidence: text("evidence").notNull().default(""),
   revision: integer("revision").notNull().default(1),
   updatedBy: uuid("updated_by").notNull().references(() => users.id),

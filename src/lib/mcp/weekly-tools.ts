@@ -38,16 +38,17 @@ const statusLabels = {
   open: "Open",
   waiting: "Action taken",
   moved: "Moved",
+  completed: "Completed",
   parked: "Parked",
 } as const;
 const weeks = ["current", "previous"] as const;
-const statuses = ["open", "waiting", "moved", "parked"] as const;
+const statuses = ["open", "waiting", "moved", "completed", "parked"] as const;
 const kinds = ["all", "relationship", "linkedin", "theme", "research"] as const;
 export const weeklyTools = [
   {
     name: "get_weekly_plan",
     description:
-      "Read the founders’ agreed This Week commitments, owner, action, intended outcome and latest evidence. UK week. Waiting means action taken, moved means confirmed progress. Never pursue suppressed work. Follow nextOffset.",
+      "Read the founders’ agreed This Week commitments, owner, action, intended outcome and latest evidence. UK week. Waiting means action taken, reviewOn is the UK review date, moved means confirmed progress, completed means finished without progress. Never pursue suppressed work. Follow nextOffset.",
     requiredScope: "read:context",
     inputSchema: {
       type: "object",
