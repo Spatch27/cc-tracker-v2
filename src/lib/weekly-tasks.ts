@@ -7,6 +7,7 @@ import { schema as s, type AppDatabase } from "@/db";
 import { planWeeks, saveCommitment, type Plan } from "./weekly-plan";
 
 export type TaskState = {
+  state: string;
   answered?: boolean;
   closed?: boolean;
   label: string;
@@ -25,18 +26,20 @@ function describe(
   actor: string,
   now: Date,
 ): TaskState {
-  if (!task) return { label: "Linked task unavailable" };
+  if (!task) return { state: "unavailable", label: "Linked task unavailable" };
   const gold = "dueDate" in task;
   const name = gold ? "Gold follow-up" : "Warm reminder";
   if (gold && task.status !== "open")
     return {
+      state: task.status,
       closed: task.status === "completed" || task.status === "cancelled",
       label: name + " · " + task.status.replaceAll("_", " "),
     };
   if (!gold && !["active", "waiting"].includes(task.status))
-    return { label: name + " · " + task.status };
+    return { state: task.status, label: name + " · " + task.status };
   const due = gold ? task.dueDate : task.nextFollowUpDate;
-  if (!due) return { label: name + " · No reminder scheduled" };
+  if (!due)
+    return { state: "no_reminder", label: name + " · No reminder scheduled" };
   const when = due.toLocaleDateString("en-GB", {
     timeZone: "Europe/London",
     day: "numeric",
@@ -45,17 +48,19 @@ function describe(
   });
   const label =
     name + " · " + (gold ? task.title : task.fullName) + " · " + when;
+  const state = gold ? "open" : "scheduled";
   const eligible =
     task.ownerUserId === actor || (!gold && task.sharedWithBothFounders);
   if (!eligible || row.ownerId !== actor)
-    return { label: label + " · Review with owner" };
+    return { state, label: label + " · Review with owner" };
   if (
     row.suppressed ||
     row.week !== planWeeks(now).current ||
     planWeeks(due).current > row.week
   )
-    return { label };
+    return { state, label };
   return {
+    state,
     label,
     action: gold ? "Complete Gold follow-up" : "Clear Warm reminder",
     version: createHash("sha256")
@@ -106,6 +111,13 @@ export async function withTasks(
         return {
           ...r,
           task: {
+            state: !i
+              ? "unavailable"
+              : i.waitlistStatus === "waitlisted"
+                ? "waitlisted"
+                : i.attendanceOutcome !== "pending"
+                  ? i.attendanceOutcome
+                  : i.responseStatus,
             answered:
               !!i &&
               (i.waitlistStatus !== "none" ||

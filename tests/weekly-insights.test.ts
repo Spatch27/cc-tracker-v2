@@ -572,14 +572,12 @@ it("keeps confirmed edits per reviewer, respects other founders and plans the so
   }
 });
 it("defers to a UK calendar day and restores only current evidence", async () => {
-  await db
-    .insert(s.buyingSignals)
-    .values({
-      goldAccountId: account,
-      signalType: "other",
-      title: "Pilot",
-      signalDate: ago(3),
-    });
+  await db.insert(s.buyingSignals).values({
+    goldAccountId: account,
+    signalType: "other",
+    title: "Pilot",
+    signalDate: ago(3),
+  });
   const initial = await opportunityInbox(db, owner, owner, now);
   const base = {
     week: initial.week,
@@ -623,14 +621,12 @@ it("defers to a UK calendar day and restores only current evidence", async () =>
       (await opportunityInbox(db, owner, owner, now)).items[0].decision,
     ).toBe(d);
   }
-  await db
-    .insert(s.buyingSignals)
-    .values({
-      goldAccountId: account,
-      signalType: "other",
-      title: "Material change",
-      signalDate: ago(1),
-    });
+  await db.insert(s.buyingSignals).values({
+    goldAccountId: account,
+    signalType: "other",
+    title: "Material change",
+    signalDate: ago(1),
+  });
   expect(
     (await opportunityInbox(db, owner, owner, now)).items[0].decision,
   ).toBe("review");
@@ -663,4 +659,191 @@ it("rejects a suppressed contact, stale week or client supplied record", async (
   await expect(decideOpportunity(db, owner, base, now)).rejects.toThrow(
     StaleOpportunity,
   );
+});
+
+it("exposes only the founder's shortlisted or deferred opportunities with the edited next step", async () => {
+  vi.stubEnv(
+    "ALLOWED_FOUNDER_EMAILS",
+    "first@test.example,second@test.example",
+  );
+  try {
+    await warm({ ownerUserId: owner, lastContactedAt: ago(60) });
+    const initial = await opportunityInbox(db, owner, owner, now);
+    const item = initial.items.find((x) => x.source === "warm")!;
+    const base = { week: initial.week, owner, key: item.key, revision: 0 };
+    const list = (decision: string, id = owner) =>
+      runWeeklyTool(db, "get_weekly_opportunities", { decision }, now, id);
+    await decideOpportunity(
+      db,
+      owner,
+      {
+        ...base,
+        decision: "confirmed",
+        ownerId: owner,
+        action: "Ask for dates",
+        outcome: "A date",
+      },
+      now,
+    );
+    expect(await list("confirmed")).toMatchObject({
+      total: 1,
+      items: [
+        {
+          inboxDecision: "confirmed",
+          proposedAction: "Ask for dates",
+          proposedOutcome: "A date",
+        },
+      ],
+    });
+    expect(await list("confirmed", other)).toMatchObject({ total: 0 });
+    await expect(
+      runWeeklyTool(
+        db,
+        "get_weekly_opportunities",
+        { decision: "confirmed" },
+        now,
+      ),
+    ).rejects.toThrow("founder");
+    await decideOpportunity(
+      db,
+      owner,
+      { ...base, revision: 1, decision: "later", reviewOn: "2026-12-18" },
+      now,
+    );
+    expect(await list("later")).toMatchObject({
+      total: 1,
+      items: [{ reviewOn: "2026-12-18" }],
+    });
+    expect(await list("confirmed")).toMatchObject({ total: 0 });
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+it("shows a private-safe breakfast hold once and respects founder assignment", async () => {
+  vi.stubEnv(
+    "ALLOWED_FOUNDER_EMAILS",
+    "first@test.example,second@test.example",
+  );
+  try {
+    const [event] = await db
+      .insert(s.breakfastEvents)
+      .values({
+        title: "Sample",
+        locale: "London",
+        eventDate: ago(-12),
+        status: "inviting",
+      })
+      .returning();
+    const [inv] = await db
+      .insert(s.breakfastInvitations)
+      .values({
+        eventId: event.id,
+        folkPersonLinkId: person,
+        responseStatus: "no_response",
+        invitedAt: ago(6),
+      })
+      .returning();
+    await touch(1, {
+      breakfastEventId: event.id,
+      executionStatus: "logged",
+      activitySubtype: "genuine",
+      bodyPreview: "Count me in. Private sample.",
+    });
+    await db
+      .insert(s.weeklyCommitments)
+      .values({
+        week: "2026-12-14",
+        ownerId: owner,
+        updatedBy: owner,
+        source: "invitation",
+        sourceId: inv.id,
+        subject: "Sample",
+        action: "Review",
+        outcome: "Acceptance",
+      });
+    const risks = await runWeeklyTool(db, "get_weekly_risks", {}, now, owner);
+    expect(risks).toMatchObject({ breakfastReplyCount: 1 });
+    expect(
+      risks.items.filter((x) => "sourceId" in x && x.sourceId === inv.id),
+    ).toMatchObject([{ code: "BREAKFAST_REPLY", chasesPaused: true }]);
+    expect(JSON.stringify(risks)).not.toContain("Private sample");
+    expect(
+      await runWeeklyTool(db, "get_weekly_risks", {}, now, other),
+    ).toMatchObject({ breakfastReplyCount: 0 });
+    const plan = () => runWeeklyTool(db, "get_weekly_plan", {}, now, owner);
+    expect(await plan()).toMatchObject({
+      items: [
+        {
+          displayStatus: "To do",
+          agentGuidance: "review_breakfast_reply",
+          chasesPaused: true,
+        },
+      ],
+    });
+    await db.update(s.breakfastInvitations).set({ responseStatus: "accepted" });
+    expect(await plan()).toMatchObject({
+      items: [
+        {
+          linkedTask: { status: "accepted" },
+          agentGuidance: "review_source",
+          chasesPaused: false,
+        },
+      ],
+    });
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+it("separates a due review from progress and hides task mutation data", async () => {
+  vi.stubEnv(
+    "ALLOWED_FOUNDER_EMAILS",
+    "first@test.example,second@test.example",
+  );
+  try {
+    const [f] = await db
+      .insert(s.followUpActions)
+      .values({ ownerUserId: owner, title: "Task", dueDate: now })
+      .returning();
+    const base = {
+      week: "2026-12-14",
+      ownerId: owner,
+      updatedBy: owner,
+      subject: "Sample",
+      action: "Review",
+      outcome: "Agreement",
+    };
+    await db.insert(s.weeklyCommitments).values([
+      {
+        ...base,
+        source: "followup",
+        sourceId: f.id,
+        status: "waiting",
+        reviewOn: "2026-12-17",
+      },
+      { ...base, source: "manual", status: "completed" },
+      { ...base, source: "manual", ownerId: other, status: "moved" },
+    ]);
+    const plan = await runWeeklyTool(
+      db,
+      "get_weekly_plan",
+      { status: "waiting" },
+      now,
+      owner,
+    );
+    expect(plan).toMatchObject({
+      total: 1,
+      counts: { waiting: 1, completed: 1, moved: 0 },
+      items: [
+        {
+          displayStatus: "Waiting",
+          agentGuidance: "review_waiting",
+          reviewTiming: "today",
+          linkedTask: { status: "open" },
+        },
+      ],
+    });
+    expect(JSON.stringify(plan)).not.toContain('"version"');
+  } finally {
+    vi.unstubAllEnvs();
+  }
 });
