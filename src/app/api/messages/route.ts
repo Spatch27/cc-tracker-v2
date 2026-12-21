@@ -1,3 +1,4 @@
+import { pendingMessage, pauseMessage } from "@/lib/breakfasts/replies";
 import { desc } from "drizzle-orm";
 import { z } from "zod";
 import { getDb, isDatabaseConfigured, schema } from "@/db";
@@ -86,6 +87,7 @@ export async function POST(request: Request) {
       );
     }
 
+    if(await pendingMessage(getDb(),body)) return Response.json({error:pauseMessage},{status:409});
     const bounced = await findBouncedEmailBlock(db, {
       folkPersonLinkId: body.folkPersonLinkId ?? null,
       recipientAddress: body.recipientAddress,

@@ -1,3 +1,4 @@
+import { pendingMessage, pauseMessage } from "@/lib/breakfasts/replies";
 import { and, desc, eq, gte, inArray, or, type SQL } from "drizzle-orm";
 import { z } from "zod";
 import { weeklyTools, runWeeklyTool } from "./weekly-tools";
@@ -786,7 +787,7 @@ export const MCP_TOOLS: readonly McpToolDefinition[] = [
   {
     name: "get_weekly_briefing",
     description:
-      "Return the founder weekly task briefing split into 3 sections: upcoming CMO Breakfasts + weekly chase schedule (breakfastChasesDue), Warm List due/overdue this week (with last touchpoint and agent talking points), and Gold List planned outreach (due actions + priority active accounts with LinkedIn URLs), plus pendingReviewItems (Folk identity proposals waiting for 1-click sign-off in /reviews). Tracker-only: never writes to Folk.",
+      "Return the founder weekly task briefing split into 3 sections: upcoming CMO Breakfasts, pending founder reviews (breakfastReplies, never chase these guests) and weekly chase schedule (breakfastChasesDue), Warm List due/overdue this week (with last touchpoint and agent talking points), and Gold List planned outreach (due actions + priority active accounts with LinkedIn URLs), plus pendingReviewItems (Folk identity proposals waiting for 1-click sign-off in /reviews). Tracker-only: never writes to Folk.",
     requiredScope: "read:context",
     inputSchema: {
       type: "object",
@@ -1531,6 +1532,7 @@ export function createDefaultMcpHandlers(agent: AgentIdentityRecord): McpToolHan
         );
         const chaseSchedule = evaluateBreakfastChaseSchedule(
           {
+            replyPending: !!inv.pendingReply,
             responseStatus: inv.responseStatus,
             chaseStatus: inv.chaseStatus,
             invitedAt: invitedAtRaw,
@@ -1556,6 +1558,7 @@ export function createDefaultMcpHandlers(agent: AgentIdentityRecord): McpToolHan
           responseStatus: inv.responseStatus,
           attendanceOutcome: inv.attendanceOutcome,
           waitlistStatus: inv.waitlistStatus,
+          replyReview: inv.pendingReply ? {received:inv.pendingReply.received,suggestion:inv.pendingReply.suggestion,chasesPaused:true} : null,
           chaseStatus: inv.chaseStatus,
           inviteChannel: inviteChannelRaw,
           emailBounced: emailBouncedVal,
@@ -2077,6 +2080,7 @@ export function createDefaultMcpHandlers(agent: AgentIdentityRecord): McpToolHan
     async submit_message_draft(args) {
       if (!isDatabaseConfigured()) throw new Error("Database is not configured");
       const input = draftArgsSchema.parse(args);
+      if(await pendingMessage(getDb(),input)) throw new Error(pauseMessage);
       const suppressed = await findSuppressedRecipient(getDb(), {
         folkPersonLinkId: input.folkPersonLinkId ?? null,
         recipientAddress: input.recipientAddress,

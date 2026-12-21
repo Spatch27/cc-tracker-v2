@@ -79,6 +79,7 @@ export default async function BreakfastDetailPage({
       id: inv.id,
       eventId: inv.eventId,
       folkPersonLinkId: inv.folkPersonLinkId,
+      pendingReply: inv.pendingReply,
       responseStatus: inv.responseStatus,
       attendanceOutcome: inv.attendanceOutcome,
       waitlistStatus: inv.waitlistStatus,

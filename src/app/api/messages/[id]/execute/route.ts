@@ -1,3 +1,4 @@
+import { pendingMessage, pauseMessage } from "@/lib/breakfasts/replies";
 import { z } from "zod";
 import { getDb, isDatabaseConfigured, schema } from "@/db";
 import { authenticateFounderOrAgent, errorResponse } from "@/lib/api-auth";
@@ -69,6 +70,7 @@ export async function POST(
           { status: 409 },
         );
       }
+      if(await pendingMessage(getDb(),existing)) return Response.json({error:pauseMessage},{status:409});
       const bounced = await findBouncedEmailBlock(getDb(), {
         folkPersonLinkId: existing.folkPersonLinkId,
         recipientAddress: existing.recipientAddress,

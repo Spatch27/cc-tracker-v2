@@ -62,6 +62,12 @@ When modifying `src/db/schema.ts`, generate a new migration before deploying:
 npm run db:generate
 ```
 
+### Reviewing breakfast replies
+
+This Week links to outstanding email replies in the event workspace. For active, unanswered invitations with a recorded send or chase time, the tracker checks synced inbound mail from the linked guest. It uses event references, linked threads or a breakfast subject with the event day and month. Unmatched mail still needs manual review. Automated responses and delivery failures are excluded. Suggestions use only the visible preview and may be incomplete. Check the original conversation if in doubt.
+
+A founder can change the suggestion and confirm the response, or dismiss an unrelated message. Acceptance uses the usual capacity and waitlist checks. Interested next time uses the event’s carry-forward rules. While pending, the tracker omits that guest from scheduled chases and pauses guest-specific messages linked to the event. An external email client cannot enforce this hold. Agents should consult breakfastReplies in get_weekly_briefing before suggesting any chases. No RSVP is applied automatically.
+
 ## 4. Agent Onboarding & Tracker MCP (`/api/mcp`)
 
 External agents (Claude, research bots, sending assistants) authenticate via **Administration (`/admin`)** using revocable SHA-256-hashed Bearer tokens (`cc_ag_...`). Raw tokens are shown once at creation and never stored in plaintext.

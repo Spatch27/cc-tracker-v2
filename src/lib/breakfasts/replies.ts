@@ -1,0 +1,321 @@
+import { and, eq, inArray, gte, lte } from "drizzle-orm";
+import { schema as s, type AppDatabase } from "@/db";
+import { isSubstantiveInboundActivity } from "@/lib/relationships/meaningful-activity";
+
+import { createHash } from "node:crypto";
+
+type Activity = typeof s.outreachActivities.$inferSelect;
+type Invitation = typeof s.breakfastInvitations.$inferSelect;
+type Event = typeof s.breakfastEvents.$inferSelect;
+export type Answer = "accepted" | "maybe" | "declined" | "interested_next_time";
+export type PendingReply = {
+  activityId: string;
+  version: string;
+  received: string;
+  subject: string | null;
+  excerpt: string | null;
+  suggestion: Answer | null;
+  basis: string;
+};
+export const pauseMessage = "Review the breakfast reply before following up.";
+export const dismissedAction = "breakfast_reply_dismissed";
+
+export function replyText(raw: string | null) {
+  return (raw ?? "")
+    .split(
+      /(?:^|\s)(?:from:\s|sent from my |on .{1,180}?wrote:|-----original message-----|>)/i,
+    )[0]
+    .trim()
+    .slice(0, 400);
+}
+export function suggestReply(raw: string | null): Answer | null {
+  const t = replyText(raw).toLowerCase().replace(/[‘’]/g, "'");
+  if (
+    !t ||
+    t.includes("?") ||
+    /\b(unsubscribe|remove me|stop contacting|not interested|on behalf|instead of me)\b/.test(
+      t,
+    )
+  )
+    return null;
+  if (
+    /\b(next time|next breakfast|future (breakfasts?|events?|invites?)|another time|keep me in mind)\b/.test(
+      t,
+    )
+  )
+    return "interested_next_time";
+  if (
+    /\b(maybe|tentative(?:ly)?|provisionally|not sure|let you know|check my|hope to|might|possibly|if|depends|pending|will confirm)\b/.test(
+      t,
+    )
+  )
+    return "maybe";
+  if (
+    /\b(can't|cannot|can not|won't|will not|unable to|not able to|couldn't|wouldn't|unavailable|have to decline|count me out|can't attend|no thanks)\b/.test(
+      t,
+    )
+  ) {
+    if (
+      /can't wait|can't thank|cannot wait|can't promise|can't confirm|cannot confirm/.test(
+        t,
+      )
+    )
+      return null;
+    return "declined";
+  }
+  if (/\b(not|unfortunately|but|however|no|decline|regret|sorry)\b/.test(t))
+    return null;
+  if (
+    /\b((?:would love|i'd love|happy|delighted|pleased) to (?:attend|join|come)|(?:i can|i will|i'll) (?:attend|join|come|be there|make it)|count me in|please (?:book me in|reserve me a (?:place|seat))|see you there|i accept)\b/.test(
+      t,
+    )
+  )
+    return "accepted";
+  return null;
+}
+function normal(raw: string | null) {
+  return (raw ?? "")
+    .replace(/^(\s*(re|fw|fwd):\s*)+/i, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLowerCase();
+}
+function dated(subject: string, event: Event) {
+  const date = event.eventDate;
+  const opts = { timeZone: "Europe/London" };
+  const day = date.toLocaleDateString("en-GB", { ...opts, day: "numeric" });
+  const month = date
+    .toLocaleDateString("en-GB", { ...opts, month: "long" })
+    .toLowerCase();
+  const year = date.toLocaleDateString("en-GB", { ...opts, year: "numeric" });
+  const d = "0?" + day + "(?:st|nd|rd|th)?",
+    m = "(?:" + month + "|" + month.slice(0, 3) + ")";
+  return (
+    /\bbreakfast\b/.test(subject) &&
+    new RegExp(
+      "\\b(?:" +
+        d +
+        "\\s+" +
+        m +
+        "|" +
+        m +
+        "\\s+" +
+        d +
+        ")\\b(?!,?\\s+(?!" +
+        year +
+        ")\\d{4})",
+    ).test(subject)
+  );
+}
+export function matchReply(
+  inv: Invitation,
+  event: Event,
+  activities: Activity[],
+  now: Date,
+): PendingReply | undefined {
+  const sent = inv.invitedAt ?? inv.lastChasedAt;
+  if (
+    !sent ||
+    inv.responseStatus !== "no_response" ||
+    inv.attendanceOutcome !== "pending" ||
+    inv.waitlistStatus !== "none" ||
+    inv.eventId !== event.id ||
+    event.eventDate <= now ||
+    ["cancelled", "completed"].includes(event.status)
+  )
+    return;
+  // A matching date in a general conversation is insufficient. Require an
+  // event link, the original invitation thread, or a dated breakfast subject.
+  const mail = activities.filter(
+    (a) =>
+      a.folkPersonLinkId === inv.folkPersonLinkId &&
+      a.channel === "email" &&
+      a.occurredAt <= now &&
+      (!a.breakfastEventId || a.breakfastEventId === event.id) &&
+      ["sent", "logged"].includes(a.executionStatus),
+  );
+  const outgoing = mail.filter(
+    (a) =>
+      a.direction === "outbound" &&
+      (a.breakfastEventId === event.id ||
+        (!a.visibilityRestricted && dated(normal(a.subject), event))),
+  );
+  const incoming = mail
+    .filter(
+      (a) =>
+        a.direction === "inbound" &&
+        a.occurredAt >= sent &&
+        isSubstantiveInboundActivity(a, now),
+    )
+    .sort((a, b) => +b.occurredAt - +a.occurredAt || a.id.localeCompare(b.id));
+  for (const a of incoming) {
+    const subject = a.visibilityRestricted ? null : a.subject;
+    const exact = outgoing.some(
+      (o) =>
+        o.occurredAt <= a.occurredAt &&
+        (a.replyToActivityId === o.id ||
+          (!!o.conversationKey && a.conversationKey === o.conversationKey)),
+    );
+    const basis =
+      a.breakfastEventId === event.id
+        ? "Event link"
+        : exact
+          ? "Invitation thread"
+          : dated(normal(subject), event)
+            ? "Breakfast and date"
+            : null;
+    if (!basis) continue;
+    const excerpt = a.visibilityRestricted
+      ? null
+      : replyText(a.bodyPreview) || null;
+    const version = createHash("sha256")
+      .update(
+        JSON.stringify([
+          inv.id,
+          inv.updatedAt,
+          event.eventDate,
+          a.id,
+          a.occurredAt,
+          subject,
+          excerpt,
+        ]),
+      )
+      .digest("hex");
+    return {
+      activityId: a.id,
+      version,
+      received: a.occurredAt.toISOString(),
+      subject,
+      excerpt,
+      basis,
+      suggestion:
+        a.visibilityRestricted || a.activitySubtype === "uncertain"
+          ? null
+          : suggestReply(excerpt),
+    };
+  }
+}
+export async function pendingReplies(
+  db: AppDatabase,
+  invitations: Invitation[],
+  events: Event[],
+  now = new Date(),
+) {
+  const byId = new Map(
+    events
+      .filter(
+        (e) =>
+          e.eventDate > now && !["completed", "cancelled"].includes(e.status),
+      )
+      .map((e) => [e.id, e]),
+  );
+  const open = invitations.filter(
+    (i) =>
+      i.responseStatus === "no_response" &&
+      (i.invitedAt || i.lastChasedAt) &&
+      byId.has(i.eventId),
+  );
+  const result = new Map<string, PendingReply>();
+  if (!open.length) return result;
+  const a = s.outreachActivities;
+  const earliest = Math.min(
+    ...open.map((i) => +(i.invitedAt ?? i.lastChasedAt!)),
+  );
+  const rows = await db
+    .select()
+    .from(a)
+    .where(
+      and(
+        eq(a.channel, "email"),
+        inArray(
+          a.folkPersonLinkId,
+          open.map((i) => i.folkPersonLinkId),
+        ),
+        gte(a.occurredAt, new Date(earliest - 86400000)),
+        lte(a.occurredAt, now),
+      ),
+    );
+  const byPerson = new Map<string, Activity[]>();
+  for (const row of rows) {
+    if (!row.folkPersonLinkId) continue;
+    const group = byPerson.get(row.folkPersonLinkId) ?? [];
+    group.push(row);
+    byPerson.set(row.folkPersonLinkId, group);
+  }
+  for (const i of open) {
+    const reply = matchReply(
+      i,
+      byId.get(i.eventId)!,
+      byPerson.get(i.folkPersonLinkId) ?? [],
+      now,
+    );
+    if (reply) result.set(i.id, reply);
+  }
+  // A dismissal only applies to this message on this invitation. A later
+  // reply must be reviewed even if it has exactly the same wording.
+  if (result.size) {
+    const dismissed = await db
+      .select({ id: s.auditEvents.entityId })
+      .from(s.auditEvents)
+      .where(
+        and(
+          eq(s.auditEvents.action, dismissedAction),
+          eq(s.auditEvents.outcome, "succeeded"),
+          inArray(
+            s.auditEvents.entityId,
+            [...result].map(([id, r]) => id + ":" + r.activityId),
+          ),
+        ),
+      );
+    for (const { id } of dismissed) if (id) result.delete(id.split(":")[0]);
+  }
+  return result;
+}
+export async function pendingMessage(
+  db: AppDatabase,
+  m: {
+    breakfastEventId?: string | null;
+    folkPersonLinkId?: string | null;
+    recipientAddress?: string | null;
+  },
+  now = new Date(),
+) {
+  if (!m.breakfastEventId) return false;
+  const [event] = await db
+    .select()
+    .from(s.breakfastEvents)
+    .where(eq(s.breakfastEvents.id, m.breakfastEventId));
+  if (!event) return false;
+  const invites = await db
+    .select()
+    .from(s.breakfastInvitations)
+    .where(eq(s.breakfastInvitations.eventId, event.id));
+  const ids = new Set([m.folkPersonLinkId]);
+  if (m.recipientAddress && invites.length) {
+    const people = await db
+      .select({ id: s.folkPeopleLink.id, email: s.folkPeopleLink.email })
+      .from(s.folkPeopleLink)
+      .where(
+        inArray(
+          s.folkPeopleLink.id,
+          invites.map((i) => i.folkPersonLinkId),
+        ),
+      );
+    for (const p of people)
+      if (
+        p.email?.trim().toLowerCase() ===
+        m.recipientAddress.trim().toLowerCase()
+      )
+        ids.add(p.id);
+  }
+  return (
+    (
+      await pendingReplies(
+        db,
+        invites.filter((i) => ids.has(i.folkPersonLinkId)),
+        [event],
+        now,
+      )
+    ).size > 0
+  );
+}

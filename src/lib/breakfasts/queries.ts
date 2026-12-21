@@ -1,3 +1,4 @@
+import { pendingReplies } from "@/lib/breakfasts/replies";
 import { asc, desc, eq, inArray, isNull } from "drizzle-orm";
 import type { AppDatabase } from "@/db";
 import { schema } from "@/db";
@@ -139,6 +140,7 @@ export async function loadFullBreakfastWorkspace(
     historyByInvitation.set(h.invitationId, arr);
   }
 
+  const replies = await pendingReplies(db, invitations, [event]);
   const enrichedInvitations = invitations.map((inv) => {
     const person = personMap.get(inv.folkPersonLinkId) ?? null;
     const company =
@@ -216,6 +218,7 @@ export async function loadFullBreakfastWorkspace(
 
     return {
       ...inv,
+      pendingReply: replies.get(inv.id) ?? null,
       person: person
         ? {
             id: person.id,

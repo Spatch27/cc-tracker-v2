@@ -1,3 +1,4 @@
+import { pendingReplies } from "@/lib/breakfasts/replies";
 import { asc, count, desc, eq, inArray } from "drizzle-orm";
 import { londonDay } from "./plan-weeks";
 import type { AppDatabase } from "@/db";
@@ -121,6 +122,7 @@ export interface WeeklyBriefingPayload {
   pendingReviewItems: WeeklyPendingReviewItem[];
   awaitingApprovalMessagesCount: number;
   breakfasts: WeeklyBreakfastSummary[];
+  breakfastReplies?: {eventId:string;eventTitle:string;invitationId:string;name:string;received:string;suggestion:string|null}[];
   breakfastChasesDue: WeeklyBreakfastChaseItem[];
   warmListDue: SerializedWarmListItem[];
   warmPlanOptions?: Array<Pick<SerializedWarmListItem,
@@ -220,6 +222,12 @@ export async function getWeeklyBriefingData(
   const companyMap = new Map(companies.map((c) => [c.id, c]));
   const personMap = new Map(people.map((p) => [p.id, p]));
 
+  const pending = await pendingReplies(db,invitationRows,eventRows,now);
+  const breakfastReplies=invitationRows.flatMap(inv=>{
+    const reply=pending.get(inv.id);
+    const event=eventRows.find(e=>e.id===inv.eventId);
+    return reply && event ? [{eventId:event.id,eventTitle:event.title,invitationId:inv.id,name:personMap.get(inv.folkPersonLinkId)?.fullName??"Guest",received:reply.received,suggestion:reply.suggestion}]:[];
+  });
   const breakfastChasesDue: WeeklyBreakfastChaseItem[] = [];
 
   const breakfasts: WeeklyBreakfastSummary[] = eventRows.map((ev) => {
@@ -234,7 +242,7 @@ export async function getWeeklyBriefingData(
       (i) => i.responseStatus === "provisional",
     ).length;
     const awaitingReplyInvites = invs.filter(
-      (i) => i.responseStatus === "no_response",
+      (i) => i.responseStatus === "no_response" && !pending.has(i.id),
     );
 
     let firstChaseDueCount = 0;
@@ -460,6 +468,7 @@ export async function getWeeklyBriefingData(
     pendingReviewItems,
     awaitingApprovalMessagesCount: Number(awaitingMsg?.value ?? 0),
     breakfasts,
+    breakfastReplies,
     breakfastChasesDue,
     warmListDue,
     ...(params?.includePlanOptions ? {

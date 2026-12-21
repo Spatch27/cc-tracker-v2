@@ -1,4 +1,5 @@
-import { and, asc, eq, inArray, isNull, ne } from "drizzle-orm";
+import { pauseMessage, pendingReplies } from "./replies";
+import { sql, and, asc, eq, inArray, isNull, ne } from "drizzle-orm";
 import type { AppDatabase } from "@/db";
 import { schema } from "@/db";
 import { loadBreakfastCapacityForEvent } from "@/lib/breakfasts/queries";
@@ -29,6 +30,7 @@ import { recordAuditEvent } from "@/lib/governance/audit";
 export interface ApplyInvitationUpdateInput {
   eventId: string;
   invitationId: string;
+  expectedUpdatedAt?: Date;
   actorUserId: string | null;
   actorAgentId?: string | null;
   actorType: "human" | "agent";
@@ -411,6 +413,12 @@ export async function applyBreakfastInvitationUpdate(
     throw new BreakfastRuleError("Linked person not found", 404);
   }
 
+  const chasing = input.lastChasedAt ||
+    (input.chaseStatus && ["chased_1", "chased_2", "final_chase"].includes(input.chaseStatus));
+  if ((chasing || (input.actorType === "agent" && input.responseStatus !== undefined)) &&
+      (await pendingReplies(db, [existing], [event])).size) {
+    throw new BreakfastRuleError(pauseMessage);
+  }
   if (input.contactSuppressed !== undefined) {
     await db
       .update(schema.folkPeopleLink)
@@ -631,8 +639,13 @@ export async function applyBreakfastInvitationUpdate(
   let [updated] = await db
     .update(schema.breakfastInvitations)
     .set(patch)
-    .where(eq(schema.breakfastInvitations.id, input.invitationId))
+    .where(input.expectedUpdatedAt ? and(
+      eq(schema.breakfastInvitations.id,input.invitationId),
+      eq(schema.breakfastInvitations.responseStatus,"no_response"),
+      sql`date_trunc('milliseconds', ${schema.breakfastInvitations.updatedAt}) = ${input.expectedUpdatedAt.toISOString()}::timestamptz`
+    ):eq(schema.breakfastInvitations.id, input.invitationId))
     .returning();
+  if(!updated) throw new BreakfastRuleError("Invitation changed. Refresh and check the reply again.");
 
   let postSaveCapacityCheck: Awaited<
     ReturnType<typeof loadBreakfastCapacityForEvent>

@@ -283,6 +283,19 @@ export function WeeklyBriefingClient({
 
       {currentFounderUserId && <WeeklyPlan data={data} founder={currentFounderUserId} />}
 
+      {!!data.breakfastReplies?.length && (
+        <section className="space-y-2 rounded-xl border border-border bg-surface p-4 text-sm">
+          <h2 className="font-semibold">Team · Breakfast replies to review</h2>
+          <p className="text-xs text-muted">Chases paused until a founder checks the response.</p>
+          {data.breakfastReplies.map(r => (
+            <Link key={r.invitationId} href={"/breakfasts/" + r.eventId + "#replies"}
+              className="block text-accent hover:underline">
+              {r.name} · {r.eventTitle} · Review reply →
+            </Link>
+          ))}
+        </section>
+      )}
+
       {/* Quick contact history search */}
       <div className="rounded-xl border border-border bg-surface p-3.5">
         <ContactQuickSearch dbReady={dbReady} />

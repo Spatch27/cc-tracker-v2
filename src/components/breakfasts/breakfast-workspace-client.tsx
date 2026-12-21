@@ -45,6 +45,7 @@ import {
 import { normalizeLinkedinUrl } from "@/lib/urls";
 
 export interface SerializedInvitee {
+  pendingReply?: import("@/lib/breakfasts/replies").PendingReply | null;
   id: string;
   eventId: string;
   folkPersonLinkId: string;
@@ -419,6 +420,29 @@ export function BreakfastWorkspaceClient({
   const [refEmail, setRefEmail] = useState("");
   const [refByPersonId, setRefByPersonId] = useState("");
   const [refNotes, setRefNotes] = useState("");
+
+  async function reviewReply(inv: SerializedInvitee, decision: string) {
+    if (!inv.pendingReply || !decision || busy) return;
+    setBusy(true);
+    try {
+      const result = await fetch(
+        "/api/breakfasts/" + ws.event.id + "/invitees/" + inv.id + "/reply",
+        { method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ version: inv.pendingReply.version, decision }) },
+      );
+      const payload = await result.json();
+      await refreshWorkspace();
+      setBanner(!result.ok ? { kind: "error", text: payload.error || "Refresh to review the latest reply." }
+        : { kind: payload.waitlisted ? "warning" : "info",
+            text: payload.waitlisted ? "Breakfast full. Guest added to the waitlist."
+              : payload.dismissed ? "Reply dismissed. Normal chase rules apply."
+              : "Response saved for " + inv.person?.fullName + "." });
+    } catch {
+      setBanner({kind:"error", text:"Refresh to check the current response before trying again."});
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function refreshWorkspace() {
     const res = await fetch(`/api/breakfasts/${ws.event.id}`);
@@ -1467,6 +1491,38 @@ export function BreakfastWorkspaceClient({
         </div>
       )}
 
+      {ws.invitations.some(inv => inv.pendingReply) && (
+        <section id="replies" aria-label="Breakfast replies" className="space-y-3 rounded-xl border border-accent/40 bg-surface p-4 text-sm">
+          <h2 className="font-semibold">Replies to review · {ws.invitations.filter(i => i.pendingReply).length}</h2>
+          <p className="text-xs text-muted">Chases are paused for these guests. Check the reply before confirming.
+            {ws.capacity.availableGuestPlaces === 0 && " No seats left. Acceptances will be waitlisted."}</p>
+          {ws.invitations.map(inv => {
+            const reply = inv.pendingReply;
+            if (!reply) return null;
+            const name = inv.person?.fullName ?? "Guest";
+            return <form key={reply.version} className="space-y-2 border-t border-border pt-3 [overflow-wrap:anywhere]"
+              onSubmit={e => { e.preventDefault(); void reviewReply(inv, String(new FormData(e.currentTarget).get("decision") ?? "")); }}>
+              <a className="font-medium hover:underline" href={"/contacts/"+inv.folkPersonLinkId}>{name} →</a>
+              <p className="text-xs text-muted">{new Date(reply.received).toLocaleString("en-GB",{timeZone:"Europe/London"})} UK · {reply.basis} · {reply.subject ?? "Subject unavailable"}</p>
+              <p>{reply.excerpt ?? "No visible reply text. Check the original conversation."}</p>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs text-muted">{reply.suggestion ? "Suggested response" : "Manual review"}</span>
+                <select name="decision" required aria-label={"Response for "+name} defaultValue={reply.suggestion ?? ""} disabled={busy}
+                  className="rounded-lg border border-border bg-surface-elevated p-2 text-sm">
+                  <option value="" disabled>Choose response</option>
+                  <option value="accepted">Accepted</option>
+                  <option value="maybe">Maybe</option>
+                  <option value="declined">Declined</option>
+                  <option value="interested_next_time">Interested next time · carry forward</option>
+                  <option value="dismiss">Unrelated reply · resume normal chase rules</option>
+                </select>
+                <button type="submit" disabled={busy || !!busyInvIds[inv.id]} className="rounded-lg bg-accent px-3 py-2 font-semibold text-black">Confirm decision</button>
+              </div>
+            </form>;
+          })}
+        </section>
+      )}
+
       {/* Capacity & Host-aware Strip */}
       <section className="rounded-xl border border-border bg-surface p-4 space-y-3">
         <div className="grid grid-cols-3 gap-3 text-xs">
@@ -2005,7 +2061,7 @@ export function BreakfastWorkspaceClient({
                             <td className="px-3 py-3 align-top">
                               <select
                                 aria-label="Invite status"
-                                disabled={rowBusy}
+                                disabled={rowBusy || !!inv.pendingReply}
                                 value={inv.responseStatus}
                                 onChange={(e) => {
                                   const nextVal = e.target.value;
@@ -2082,7 +2138,7 @@ export function BreakfastWorkspaceClient({
                             <td className="px-3 py-3 align-top">
                               <select
                                 aria-label="Chase status"
-                                disabled={rowBusy}
+                                disabled={rowBusy || !!inv.pendingReply}
                                 value={inv.chaseStatus}
                                 onChange={(e) =>
                                   patchInvitee(inv.id, {
@@ -2104,6 +2160,7 @@ export function BreakfastWorkspaceClient({
                                   evaluateBreakfastChaseSchedule(
                                     {
                                       responseStatus: inv.responseStatus,
+                                      replyPending: !!inv.pendingReply,
                                       chaseStatus: inv.chaseStatus,
                                       invitedAt: inv.invitedAt,
                                       lastChasedAt: inv.lastChasedAt,
@@ -2155,8 +2212,9 @@ export function BreakfastWorkspaceClient({
                                       </p>
                                     ) : null}
 
-                                    {chaseSchedule.blockedReason ===
-                                    "email_bounced" ? (
+                                    {inv.pendingReply ? (
+                                      <a className="text-accent underline" href="#replies">Chase paused · review reply</a>
+                                    ) : chaseSchedule.blockedReason === "email_bounced" ? (
                                       <p className="text-danger font-medium">
                                         {chaseSchedule.nextChaseLabel}
                                       </p>

@@ -780,7 +780,7 @@ export interface BreakfastChaseSchedule {
   dueBucket: "overdue" | "due_this_week" | "upcoming" | "complete" | "not_applicable";
   isDueThisWeek: boolean;
   recommendedChannel: BreakfastInviteChannel | null;
-  blockedReason: "email_bounced" | null;
+  blockedReason: "email_bounced" | "reply_pending" | null;
 }
 
 function toValidDate(val: Date | string | null | undefined): Date | null {
@@ -813,6 +813,7 @@ function normalizeInviteChannel(
  */
 export function evaluateBreakfastChaseSchedule(
   params: {
+    replyPending?: boolean;
     responseStatus: string;
     chaseStatus: string;
     invitedAt?: Date | string | null;
@@ -833,6 +834,11 @@ export function evaluateBreakfastChaseSchedule(
   const startOfToday = getStartOfTodayUtc(now);
   const parsedChannel = normalizeInviteChannel(params.inviteChannel);
   const bounced = Boolean(params.emailBounced);
+  if (params.replyPending) return {
+    eligible:false,chaseComplete:false,nextChaseStatus:null,nextChaseLabel:"Reply awaiting review",
+    chaseNumber:0,sentAt:invitedDate?.toISOString()??null,lastChasedAt:lastChasedDate?.toISOString()??null,
+    nextChaseDueAt:null,dueBucket:"not_applicable",isDueThisWeek:false,recommendedChannel:null,blockedReason:"reply_pending"
+  };
 
   const recommendedChannel: BreakfastInviteChannel =
     bounced && (!parsedChannel || parsedChannel === "email")
