@@ -79,6 +79,7 @@ it("rejects stale, unrelated, automated and incorrectly attributed messages", ()
     { folkPersonLinkId: crypto.randomUUID() },
     { breakfastEventId: crypto.randomUUID() },
     { subject: "Breakfast on 14 February" },
+    { subject: "Breakfast on February 14th" },
     { subject: "Breakfast on 4 February 2026" },
   ])
     expect(

@@ -2,7 +2,7 @@ import { eq, inArray, or } from "drizzle-orm";
 import type { AppDatabase } from "@/db";
 import { schema } from "@/db";
 import { flagActionsForInboundReply } from "@/lib/actions/follow-ups";
-import { classifyBulkSyncStatus } from "@/lib/folk/sync-status";
+import { checkSyncDeadline, classifyBulkSyncStatus, syncDeadlineReached } from "@/lib/folk/sync-status";
 import type { FolkClientInterface, FolkPerson } from "@/lib/folk/types";
 import { recordAuditEvent } from "@/lib/governance/audit";
 import {
@@ -360,7 +360,7 @@ export async function syncSinglePersonInteractions(
     const seenCursors = new Set<string>();
 
     while (pages < maxPages) {
-      if(params.deadlineMs && Date.now()>=params.deadlineMs) throw new Error("Sync deadline reached");
+      checkSyncDeadline(params.deadlineMs);
       const res = await folkClient.listInteractions({
         entityId: person.folkPersonId,
         timeframe: "past",
@@ -371,7 +371,7 @@ export async function syncSinglePersonInteractions(
       pages += 1;
 
       for (const item of res.items) {
-          if(params.deadlineMs && Date.now()>=params.deadlineMs) throw new Error("Sync deadline reached");
+          checkSyncDeadline(params.deadlineMs);
         seenInteractionIds.add(item.id);
         await persistInteractionItem(item, false);
       }
@@ -400,11 +400,13 @@ export async function syncSinglePersonInteractions(
   // Non-fatal check for upcoming calendar/scheduled interactions (`timeframe=upcoming`).
   if (!pastAborted) {
     try {
+      checkSyncDeadline(params.deadlineMs);
       const upRes = await folkClient.listInteractions({
         entityId: person.folkPersonId,
         timeframe: "upcoming",
         limit: UPCOMING_CALENDAR_PAGE_LIMIT,
       });
+      checkSyncDeadline(params.deadlineMs);
       if (upRes && Array.isArray(upRes.items)) {
         upcomingSyncAvailable = true;
         if (
@@ -414,13 +416,17 @@ export async function syncSinglePersonInteractions(
           upcomingTruncated = true;
         }
         for (const item of upRes.items) {
-            if(params.deadlineMs && Date.now()>=params.deadlineMs) throw new Error("Sync deadline reached");
+            checkSyncDeadline(params.deadlineMs);
           if (seenInteractionIds.has(item.id)) continue;
           seenInteractionIds.add(item.id);
           await persistInteractionItem(item, true);
         }
       }
-    } catch {
+      checkSyncDeadline(params.deadlineMs);
+    } catch (error) {
+      if (syncDeadlineReached(params.deadlineMs, error)) {
+        errors.push(person.fullName + ": Calendar sync deadline reached");
+      }
       upcomingSyncAvailable = false;
     }
   }

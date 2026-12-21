@@ -17,7 +17,7 @@ import {
   resolveCompanyLinkIdForFolkInteraction,
   UPCOMING_CALENDAR_PAGE_LIMIT,
 } from "@/lib/gold-lists/rules";
-import { classifyBulkSyncStatus } from "@/lib/folk/sync-status";
+import { checkSyncDeadline, classifyBulkSyncStatus, syncDeadlineReached } from "@/lib/folk/sync-status";
 import { recordAuditEvent } from "@/lib/governance/audit";
 import {
   createDrizzleProposalStore,
@@ -585,7 +585,7 @@ export async function syncGoldAccountInteractions(
       const seenCursors = new Set<string>();
 
       while (pages < maxPages) {
-        if(params.deadlineMs && Date.now()>=params.deadlineMs) throw new Error("Sync deadline reached");
+        checkSyncDeadline(params.deadlineMs);
         const res = await folkClient.listInteractions({
           entityId: person.folkPersonId,
           timeframe: "past",
@@ -596,7 +596,7 @@ export async function syncGoldAccountInteractions(
         pages += 1;
 
         for (const item of res.items) {
-          if(params.deadlineMs && Date.now()>=params.deadlineMs) throw new Error("Sync deadline reached");
+          checkSyncDeadline(params.deadlineMs);
           seenInteractionIds.add(item.id);
           await persistGoldInteractionItem(item, false);
         }
@@ -625,17 +625,19 @@ export async function syncGoldAccountInteractions(
     if (!personHadError) {
       upcomingChecksAttempted += 1;
       try {
+        checkSyncDeadline(params.deadlineMs);
         const upRes = await folkClient.listInteractions({
           entityId: person.folkPersonId,
           timeframe: "upcoming",
           limit: UPCOMING_CALENDAR_PAGE_LIMIT,
         });
+        checkSyncDeadline(params.deadlineMs);
         if (upRes && Array.isArray(upRes.items)) {
           const truncated =
             Boolean(upRes.pagination?.nextCursor || upRes.pagination?.nextLink) ||
             upRes.items.length >= UPCOMING_CALENDAR_PAGE_LIMIT;
           for (const item of upRes.items) {
-            if(params.deadlineMs && Date.now()>=params.deadlineMs) throw new Error("Sync deadline reached");
+            checkSyncDeadline(params.deadlineMs);
             if (seenInteractionIds.has(item.id)) continue;
             seenInteractionIds.add(item.id);
             await persistGoldInteractionItem(item, true);
@@ -646,8 +648,12 @@ export async function syncGoldAccountInteractions(
             available: true, recordsRead: upRes.items.length, truncated,
           });
         }
-      } catch {
-        // Non-fatal: upcoming calendar query may not return items for all Folk accounts.
+        checkSyncDeadline(params.deadlineMs);
+      } catch (error) {
+        if (syncDeadlineReached(params.deadlineMs, error)) {
+          personHadError = true;
+          errors.push(person.fullName + ": Calendar sync deadline reached");
+        }
       }
     }
 

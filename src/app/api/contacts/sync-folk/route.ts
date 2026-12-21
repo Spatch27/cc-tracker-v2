@@ -61,6 +61,14 @@ export async function POST(request: Request) {
       triggerMode: cron ? "automatic" : "manual",
     });
     if (!lock.acquired) {
+      if (cron) {
+        return Response.json({
+          ok: true,
+          skipped: true,
+          reason: "already_running",
+          activeRunId: lock.activeRun.id,
+        });
+      }
       return Response.json(
         {
           error:

@@ -1503,7 +1503,7 @@ export function BreakfastWorkspaceClient({
             return <form key={reply.version} className="space-y-2 border-t border-border pt-3 [overflow-wrap:anywhere]"
               onSubmit={e => { e.preventDefault(); void reviewReply(inv, String(new FormData(e.currentTarget).get("decision") ?? "")); }}>
               <a className="font-medium hover:underline" href={"/contacts/"+inv.folkPersonLinkId}>{name} →</a>
-              <p className="text-xs text-muted">{new Date(reply.received).toLocaleString("en-GB",{timeZone:"Europe/London"})} UK · {reply.basis} · {reply.subject ?? "Subject unavailable"}</p>
+              <p className="text-xs text-muted">{new Date(reply.received).toLocaleString("en-GB",{timeZone:"Europe/London"})} UK · {reply.basis}{reply.subject && " · " + reply.subject}</p>
               <p>{reply.excerpt ?? "No visible reply text. Check the original conversation."}</p>
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-xs text-muted">{reply.suggestion ? "Suggested response" : "Manual review"}</span>

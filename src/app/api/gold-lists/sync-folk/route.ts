@@ -110,7 +110,15 @@ export async function POST(request: Request) {
     > | null = null;
     const remainingBudgetMs = 45_000 - (Date.now() - handlerStartMs);
     if (!isCron && result.remainingCount === 0 && remainingBudgetMs >= 6_000) {
+      let contactRunId: string | undefined;
       try {
+        const contactLock = await acquireSyncLock(db, {
+          source: "folk_rest",
+          scope: "tracker_contacts_bulk",
+          triggerMode,
+        });
+        if (!contactLock.acquired) return Response.json(result);
+        contactRunId = contactLock.runId;
         trackerContactsSync = await syncTrackerContactsInteractions(
           db,
           folkClient,
@@ -118,6 +126,7 @@ export async function POST(request: Request) {
             actorType,
             actorUserId,
             triggerMode,
+            existingRunId: contactRunId,
             excludeGoldActiveContacts: true,
             maxPagesPerContact: parsedBody?.maxPagesPerContact ?? 2,
             staleAfterMinutes:
@@ -125,8 +134,11 @@ export async function POST(request: Request) {
             timeBudgetMs: Math.min(20_000, remainingBudgetMs - 1_500),
           },
         );
-      } catch {
-        // Non-fatal: Gold sync already succeeded; next sweep picks up remaining contacts
+      } catch (error) {
+        // Preserve the completed Gold run even if the optional pass fails.
+        if (contactRunId) {
+          await markSyncRunFailed(db, contactRunId, error).catch(() => undefined);
+        }
       }
     }
 

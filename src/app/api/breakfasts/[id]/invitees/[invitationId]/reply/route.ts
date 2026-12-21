@@ -64,7 +64,7 @@ export async function POST(
       actorType: "human",
       actorUserId: actor.userId,
       note:
-        "Founder reviewed email received " +
+        "Founder reviewed reply received " +
         reply.received +
         " (" +
         reply.activityId +

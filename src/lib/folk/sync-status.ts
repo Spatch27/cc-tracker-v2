@@ -2,6 +2,17 @@ import { and, desc, eq, lt } from "drizzle-orm";
 import type { AppDatabase } from "@/db";
 import { schema } from "@/db";
 
+// Optional calendar access can fail without invalidating past activity.
+// Exhausting the sweep budget is different: the next pass must retry.
+export function syncDeadlineReached(deadlineMs?: number, error?: unknown) {
+  return (deadlineMs !== undefined && Date.now() >= deadlineMs) ||
+    (error instanceof Error && /^(?:Folk )?sync deadline reached$/i.test(error.message));
+}
+
+export function checkSyncDeadline(deadlineMs?: number) {
+  if (syncDeadlineReached(deadlineMs)) throw new Error("Sync deadline reached");
+}
+
 export type SyncTriggerMode = "automatic" | "manual";
 export type SyncRunStatus =
   | "running"

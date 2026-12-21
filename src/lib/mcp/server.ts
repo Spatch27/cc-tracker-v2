@@ -1558,7 +1558,7 @@ export function createDefaultMcpHandlers(agent: AgentIdentityRecord): McpToolHan
           responseStatus: inv.responseStatus,
           attendanceOutcome: inv.attendanceOutcome,
           waitlistStatus: inv.waitlistStatus,
-          replyReview: inv.pendingReply ? {received:inv.pendingReply.received,suggestion:inv.pendingReply.suggestion,chasesPaused:true} : null,
+          replyReview: inv.pendingReply ? {basis:inv.pendingReply.basis,received:inv.pendingReply.received,suggestion:inv.pendingReply.suggestion,chasesPaused:true} : null,
           chaseStatus: inv.chaseStatus,
           inviteChannel: inviteChannelRaw,
           emailBounced: emailBouncedVal,
