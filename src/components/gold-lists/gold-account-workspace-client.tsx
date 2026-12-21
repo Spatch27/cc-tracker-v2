@@ -1152,7 +1152,7 @@ export function GoldAccountWorkspaceClient({
       {/* Compact Account Brief & Collapsible Fit Strip */}
       <section className="rounded-xl border border-border bg-surface px-4 py-3 space-y-3 text-xs">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
             <span
               className={`rounded-full px-2.5 py-0.5 text-[11px] border ${
                 ws.account.fit.meetsTeamSizeCriteria

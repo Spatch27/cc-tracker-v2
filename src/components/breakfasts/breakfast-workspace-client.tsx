@@ -1763,7 +1763,7 @@ export function BreakfastWorkspaceClient({
                 link prospects directly from Folk.
               </div>
             ) : (
-              <div className="overflow-x-auto md:overflow-visible rounded-xl border border-border bg-surface">
+              <div className="relative overflow-x-auto xl:overflow-visible rounded-xl border border-border bg-surface">
                 <table className="w-full text-left text-xs border-collapse">
                   <thead className="bg-surface-elevated text-muted border-b border-border">
                     <tr>
@@ -2295,7 +2295,7 @@ export function BreakfastWorkspaceClient({
                                       className="fixed inset-0 z-20"
                                       onClick={() => setOpenMenuInvId(null)}
                                     />
-                                    <div className="absolute right-0 top-8 z-30 w-48 rounded-xl border border-border bg-surface-elevated p-1.5 shadow-xl text-left text-xs space-y-0.5">
+                                    <div className="relative xl:absolute xl:right-0 xl:top-8 z-30 w-48 rounded-xl border border-border bg-surface-elevated p-1.5 shadow-xl text-left text-xs space-y-0.5">
                                       {!inv.person?.contactSuppressed && (
                                         <button
                                           type="button"
