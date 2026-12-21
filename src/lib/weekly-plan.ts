@@ -134,6 +134,7 @@ export async function saveCommitment(
   actor: string,
   body: unknown,
   now = new Date(),
+  verifiedThemeId?: string,
 ) {
   const v = input.parse(body);
   if (v.week !== planWeeks(now).current)
@@ -203,7 +204,7 @@ export async function saveCommitment(
       if (!v.sourceId) throw new PlanInputError("Missing post.");
       await requireAvailablePost(db, v.sourceId, now);
     } else if (v.source === "manual") {
-      if (v.sourceId !== null) {
+      if (v.sourceId !== null && v.sourceId !== verifiedThemeId) {
         const [past] = await db
           .select()
           .from(table)

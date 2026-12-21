@@ -1,3 +1,12 @@
+import {
+  preferences,
+  decisionFor,
+  alreadyPlanned,
+  findingKey,
+  themeKey,
+  themeId,
+} from "../opportunity-preferences";
+import { londonDay } from "../plan-weeks";
 import { prospectKeys } from "../prospects/commitment-keys";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
@@ -180,23 +189,31 @@ export async function runWeeklyTool(
     }
     const opportunities = "kind" in input;
     const kind = opportunities ? input.kind : "relationship";
-    const [report, posts, research] = await Promise.all([
+    const [report, posts, research, choices] = await Promise.all([
       kind === "all" || kind === "relationship"
         ? loadWeeklyInsights(db, founder?.id ?? null, now)
         : undefined,
-      opportunities && (kind === "all" || kind === "linkedin")
+      opportunities &&
+      (kind === "all" || kind === "linkedin" || kind === "research")
         ? founderPosts(db, founder?.id ?? null, now, boundOwner)
         : [],
       opportunities &&
       (kind === "all" || kind === "theme" || kind === "research")
         ? sharedThemes(db, owner, now, boundOwner)
         : undefined,
+      preferences(db, opportunities ? (founder?.id ?? null) : null),
     ]);
+    const day = londonDay(now).toISOString().slice(0, 10);
+    const pending = (key: string, open = true) =>
+      decisionFor(choices.get(key), day, open ? "review" : "dismissed") ===
+      "review";
     const relationships = weeklySelection(report, owner, rows)
       .filter(
         (x) =>
           (!boundOwner || x.ownerId === boundOwner) &&
-          !x.dismissed &&
+          (opportunities
+            ? pending(x.fingerprint, !x.dismissed)
+            : !x.dismissed) &&
           x.category === (opportunities ? "Opportunities" : "Risks"),
       )
       .map(({ planned, ...item }) => ({
@@ -206,14 +223,12 @@ export async function runWeeklyTool(
         commitmentId: planned?.id ?? null,
         commitmentStatus: planned?.status ?? null,
       }));
-    const linked = posts
+    const linked = (kind === "research" ? [] : posts)
       .filter(
         (post) =>
           post.live &&
-          post.decision === "open" &&
-          !rows.some(
-            (r) => r.source === "linkedin" && r.sourceId === post.id,
-          ) &&
+          pending(findingKey(post), post.decision === "open") &&
+          !alreadyPlanned(rows, { source: "linkedin", sourceId: post.id }) &&
           (boundOwner ||
             !founder ||
             post.prospect.memberships.some(
@@ -226,8 +241,16 @@ export async function runWeeklyTool(
         source: "linkedin",
         sourceId: post.id,
       }));
-    const themes = (kind === "research" ? [] : (research?.themes ?? [])).map(
-      ({ items, ...theme }) => ({
+    const themes = (kind === "research" ? [] : (research?.themes ?? []))
+      .filter(
+        (t) =>
+          pending(themeKey(t)) &&
+          !alreadyPlanned(rows, {
+            source: "manual",
+            sourceId: themeId(t.label),
+          }),
+      )
+      .map(({ items, ...theme }) => ({
         ...theme,
         kind: "theme",
         evidence: items.slice(0, 3).map(({ person, name, url, published }) => ({
@@ -237,23 +260,36 @@ export async function runWeeklyTool(
           published,
         })),
         moreEvidence: items.length > 3,
-      }),
-    );
+      }));
+    const pendingFinding = (
+      item:
+        | NonNullable<typeof research>["reviews"][number]
+        | NonNullable<typeof research>["companyReviews"][number],
+    ) =>
+      pending(
+        findingKey(item),
+        !posts.some((p) => p.id === item.id && p.decision !== "open"),
+      ) && !alreadyPlanned(rows, { source: "research", sourceId: item.id });
     const reviews =
       kind === "theme"
         ? []
-        : (research?.reviews ?? []).map((item) => ({
-            ...item,
-            kind: "research",
-          }));
+        : (research?.reviews ?? [])
+            .filter(pendingFinding)
+            .filter((item) => !linked.some((post) => post.id === item.id))
+            .map((item) => ({
+              ...item,
+              kind: "research",
+            }));
     const companies =
       kind === "theme"
         ? []
-        : (research?.companyReviews ?? []).map((item) => ({
-            ...item,
-            kind: "research",
-            scope: "company",
-          }));
+        : (research?.companyReviews ?? [])
+            .filter(pendingFinding)
+            .map((item) => ({
+              ...item,
+              kind: "research",
+              scope: "company",
+            }));
     const items = [
       ...relationships,
       ...linked,

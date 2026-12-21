@@ -1,3 +1,4 @@
+import { decideOpportunity, opportunityInbox } from "@/lib/opportunity-inbox";
 import { runWeeklyTool, weeklyTools } from "@/lib/mcp/weekly-tools";
 import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
@@ -1004,5 +1005,52 @@ it("requires a personal credential for writes and never exposes unrelated worksp
           })
         ).body?.error,
       ).toMatchObject({ code: -32003 });
+  }
+});
+it("merges dual LinkedIn signals and plans shared themes once with their evidence intact", async () => {
+  vi.stubEnv("ALLOWED_FOUNDER_EMAILS", "test@example.org");
+  try {
+    await call(submit, { ...finding(), signal: "commercial" });
+    await call(submit, articleFor(await addProspectForTheme()));
+    const inbox = await opportunityInbox(db, owner, "all", now);
+    const post = inbox.items.find((x) => x.post)!;
+    expect(
+      inbox.items.filter((x) => x.sourceId === post.sourceId),
+    ).toHaveLength(1);
+    const theme = inbox.items.find((x) => x.theme)!;
+    const request = {
+      week: inbox.week,
+      owner: "all",
+      ownerId: owner,
+      revision: 0,
+      decision: "plan",
+      action: "Review",
+      outcome: "Discuss",
+    };
+    await decideOpportunity(db, owner, { ...request, key: theme.key }, now);
+    await decideOpportunity(db, owner, { ...request, key: post.key }, now);
+    expect(await call(opps)).toMatchObject({items:[]});
+    const remaining = await opportunityInbox(db, owner, "all", now);
+    expect(
+      remaining.items.some((x) => x.sourceId === post.sourceId || x.theme),
+    ).toBe(false);
+    expect(
+      await runWeeklyTool(
+        db,
+        "get_weekly_opportunities",
+        { kind: "theme" },
+        now,
+      ),
+    ).toMatchObject({ total: 0 });
+    expect(
+      await runWeeklyTool(
+        db,
+        "get_weekly_opportunities",
+        { kind: "linkedin" },
+        now,
+      ),
+    ).toMatchObject({ total: 0 });
+  } finally {
+    vi.unstubAllEnvs();
   }
 });

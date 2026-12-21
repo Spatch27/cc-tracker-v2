@@ -784,3 +784,15 @@ export const prospectFindingPreferences = pgTable(
   },
   (t) => [uniqueIndex("prospect_preference_once").on(t.userId,t.findingId)],
 );
+
+export const opportunityDecisions = pgTable("opportunity_decisions", {
+  userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  fingerprint: text("fingerprint").notNull(),
+  decision: text("decision").$type<"review" | "confirmed" | "later" | "dismissed" | "addressed">().notNull(),
+  reviewOn: text("review_on"),
+  action: text("action"),
+  outcome: text("outcome"),
+  ownerId: uuid("owner_id").references(() => users.id),
+  revision: integer("revision").notNull().default(1),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+}, t => [uniqueIndex("opportunity_founder_evidence").on(t.userId,t.fingerprint)]);

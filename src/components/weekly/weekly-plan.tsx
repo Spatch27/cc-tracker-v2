@@ -1,14 +1,10 @@
 "use client";
 import { commitmentLink } from "@/components/founder-controls";
-import { SharedThemePanel } from "../prospects/shared-themes";
+import { OpportunityInbox, useInbox } from "./opportunity-inbox";
 
 import { useEffect, useState, type FormEvent } from "react";
 import { InsightList, useWeeklyInsights } from "./weekly-insights";
-import {
-  Engagement,
-  PostContext,
-  usePosts,
-} from "@/components/prospects/engagement";
+import { PostContext, usePosts } from "@/components/prospects/engagement";
 import Link from "next/link";
 import { ArrowRight, CheckCircle2, Plus, RefreshCw } from "lucide-react";
 import type { Plan } from "@/lib/weekly-plan";
@@ -150,6 +146,11 @@ export function WeeklyPlan({
     setReload((n) => n + 1);
   }
   const current = plan?.rows.filter((r) => r.week === plan.current) ?? [];
+  const inbox = useInbox(
+    data.ownerUserId,
+    data.generatedAt + ":" + reload,
+    current,
+  );
   const posts = usePosts(
     data.generatedAt + ":" + reload,
     data.ownerUserId,
@@ -176,9 +177,6 @@ export function WeeklyPlan({
 
   const findings = insights.forOwner(data.ownerUserId, current);
   const risks = findings.filter((x) => x.category === "Risks" && !x.dismissed);
-  const opportunities = findings.filter(
-    (x) => x.category === "Opportunities" && !x.dismissed,
-  );
   const team = current.filter(visible);
   const moved = team.filter((r) => r.status === "moved");
   const open = team.filter((r) => r.status === "open");
@@ -464,7 +462,9 @@ export function WeeklyPlan({
             />
           </label>
           <p className="text-muted sm:col-span-2">
-            Choose Moved only for a confirmed outcome. Changing the owner hands over this commitment only. Saving sends nothing and leaves the original record unchanged.
+            Choose Moved only for a confirmed outcome. Changing the owner hands
+            over this commitment only. Saving sends nothing and leaves the
+            original record unchanged.
           </p>
           {saveError && (
             <p role="alert" className="text-danger sm:col-span-2">
@@ -512,21 +512,19 @@ export function WeeklyPlan({
                 }}
               >
                 {t}
-                {insights.report &&
-                  (t === "Risks" || t === "Opportunities") && (
-                    <span
-                      className={
-                        "ml-1.5 rounded-md px-1.5 py-0.5 text-xs " +
-                        (t === "Risks" && risks.length
-                          ? "bg-warning/10 text-warning"
-                          : "bg-surface-elevated text-muted")
-                      }
-                    >
-                      {t === "Risks"
-                        ? risks.length
-                        : opportunities.length + posts.count}
-                    </span>
-                  )}
+                {((insights.report && t === "Risks") ||
+                  t === "Opportunities") && (
+                  <span
+                    className={
+                      "ml-1.5 rounded-md px-1.5 py-0.5 text-xs " +
+                      (t === "Risks" && risks.length
+                        ? "bg-warning/10 text-warning"
+                        : "bg-surface-elevated text-muted")
+                    }
+                  >
+                    {t === "Risks" ? risks.length : inbox.count}
+                  </span>
+                )}
               </button>
             ))}
           </div>
@@ -541,85 +539,27 @@ export function WeeklyPlan({
               skipped {insights.report.incomplete} records.
             </p>
           )}
-          {tab === "Opportunities" && (
-            <>
-              <Engagement
-                state={posts}
-                name={name}
-                onPlan={(post, planned) => {
-                  if (planned) {
-                    setSelected(planned.id);
-                    setTab("Plan");
-                    return;
-                  }
-                  const preferred = post.prospect.memberships.find(
-                    (m) => m.ownerId,
-                  )?.ownerId;
-                  start({
-                    source: "linkedin",
-                    sourceId: post.id,
-                    subject: post.prospect.name,
-                    ownerId:
-                      data.ownerUserId === "all" ? (preferred ?? owner) : owner,
-                    action:
-                      "Review the LinkedIn post and decide whether to comment",
-                    outcome:
-                      "A substantive reply or an agreed next conversation",
-                    hint: "",
-                  });
-                }}
-              />
-              <SharedThemePanel
-                key={data.ownerUserId + data.generatedAt + reload}
-                owner={data.ownerUserId}
-                planned={(id) =>
-                  current.some(
-                    (r) =>
-                      r.source === "research" &&
-                      r.sourceId === id &&
-                      visible(r),
-                  )
-                }
-                onReview={(subject, action, outcome, id, accountOwner) => {
-                  const linked = current.find(
-                    (r) =>
-                      r.source === "research" &&
-                      r.sourceId === id &&
-                      visible(r),
-                  );
-                  if (linked) {
-                    setSelected(linked.id);
-                    setTab("Plan");
-                    return;
-                  }
-                  start({
-                    source: "research",
-                    sourceId: id,
-                    ownerId: accountOwner ?? owner,
-                    subject,
-                    action,
-                    outcome,
-                    hint: "",
-                  });
-                }}
-                onPlan={(label) =>
-                  start({
-                    source: "manual",
-                    sourceId: null,
-                    ownerId: owner,
-                    subject: label,
-                    action:
-                      "Compare the evidence and choose one prospect to follow up with",
-                    outcome:
-                      "A prospect confirms how this issue affects their plans",
-                    hint: "",
-                  })
-                }
-              />
-              <h3 className="font-semibold">Relationship opportunities</h3>
-            </>
-          )}
-          {tab === "Risks" || tab === "Opportunities" ? (
+          {tab === "Opportunities" ? (
+            <OpportunityInbox
+              key={data.ownerUserId}
+              state={inbox}
+              founders={data.founders}
+              retry={refresh}
+              onPlan={(saved) => {
+                setPlan({ ...plan, rows: [...plan.rows, saved] });
+                setSelected(saved.id);
+                setTab("Plan");
+                setFilter("");
+                setNote(
+                  "Added to this week for " +
+                    name(saved.ownerId) +
+                    (visible(saved)
+                      ? "."
+                      : ". Switch to Both to view this commitment."),
+                );
+              }}
+            />
+          ) : tab === "Risks" ? (
             <InsightList
               state={insights}
               items={findings}
@@ -877,7 +817,11 @@ export function WeeklyPlan({
                   )}
                   {link && (
                     <Link className={button} href={link}>
-                      {active.source === "warm" ? "View Warm contact" : active.source === "invitation" ? "View invitation" : "View " + labels[active.source]}
+                      {active.source === "warm"
+                        ? "View Warm contact"
+                        : active.source === "invitation"
+                          ? "View invitation"
+                          : "View " + labels[active.source]}
                     </Link>
                   )}
                 </div>

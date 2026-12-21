@@ -1,3 +1,8 @@
+import {
+  decideOpportunity,
+  opportunityInbox,
+  StaleOpportunity,
+} from "@/lib/opportunity-inbox";
 import { runWeeklyTool } from "@/lib/mcp/weekly-tools";
 import { vi } from "vitest";
 import { PGlite } from "@electric-sql/pglite";
@@ -34,8 +39,9 @@ afterAll(async () => {
   await pg.close();
 });
 beforeEach(async () => {
+  await db.update(s.users).set({ isActive: true });
   await pg.exec(
-    "TRUNCATE weekly_commitments,folk_companies_link,folk_people_link,breakfast_events,warning_acknowledgements CASCADE",
+    "TRUNCATE opportunity_decisions,weekly_commitments,folk_companies_link,folk_people_link,breakfast_events,warning_acknowledgements CASCADE",
   );
   company = (
     await db
@@ -472,18 +478,16 @@ it("binds the founder across all weekly reads and leaves unassigned work out", a
       expect(await tool(n)).toMatchObject({ ownerUserId: owner });
     }
     expect(await tool("get_weekly_risks")).toMatchObject({ total: 0 });
-    await db
-      .insert(s.weeklyCommitments)
-      .values({
-        week: "2026-12-14",
-        ownerId: other,
-        updatedBy: owner,
-        source: "warm",
-        sourceId: w.id,
-        subject: "Check",
-        action: "Review",
-        outcome: "Contact",
-      });
+    await db.insert(s.weeklyCommitments).values({
+      week: "2026-12-14",
+      ownerId: other,
+      updatedBy: owner,
+      source: "warm",
+      sourceId: w.id,
+      subject: "Check",
+      action: "Review",
+      outcome: "Contact",
+    });
     expect(await tool("get_weekly_plan")).toMatchObject({ total: 0 });
     expect(await tool("get_weekly_plan", {}, other)).toMatchObject({
       total: 1,
@@ -500,4 +504,163 @@ it("binds the founder across all weekly reads and leaves unassigned work out", a
   } finally {
     vi.unstubAllEnvs();
   }
+});
+it("keeps confirmed edits per reviewer, respects other founders and plans the source only once", async () => {
+  vi.stubEnv(
+    "ALLOWED_FOUNDER_EMAILS",
+    "first@test.example,second@test.example",
+  );
+  try {
+    await warm({ ownerUserId: owner, lastContactedAt: ago(60) });
+    const initial = await opportunityInbox(db, owner, owner, now);
+    const item = initial.items.find((i) => i.source === "warm")!;
+    expect(item.decision).toBe("review");
+    const base = { week: initial.week, owner, key: item.key, revision: 0 };
+    const draft = {
+      ...base,
+      decision: "confirmed",
+      ownerId: owner,
+      action: "Ask Sam for a referral",
+      outcome: "A direct introduction",
+    };
+    await decideOpportunity(db, owner, draft, now);
+    expect(
+      (await opportunityInbox(db, owner, owner, now)).items.find(
+        (x) => x.source === "warm",
+      )!,
+    ).toMatchObject({
+      decision: "confirmed",
+      revision: 1,
+      action: draft.action,
+    });
+    expect(
+      (await opportunityInbox(db, other, "all", now)).items.find(
+        (x) => x.source === "warm",
+      )!.decision,
+    ).toBe("review");
+    expect(await db.select().from(s.weeklyCommitments)).toHaveLength(0);
+    expect(
+      (
+        await runWeeklyTool(
+          db,
+          "get_weekly_opportunities",
+          { ownerUserId: owner },
+          now,
+        )
+      ).items,
+    ).not.toEqual(
+      expect.arrayContaining([expect.objectContaining({ source: "warm" })]),
+    );
+    await expect(decideOpportunity(db, owner, draft, now)).rejects.toThrow(
+      StaleOpportunity,
+    );
+    const plan = { ...draft, decision: "plan", revision: 1, ownerId: other };
+    await decideOpportunity(db, owner, plan, now);
+    expect(
+      (await opportunityInbox(db, owner, "all", now)).items.some(
+        (x) => x.source === "warm",
+      ),
+    ).toBe(false);
+    await expect(decideOpportunity(db, owner, plan, now)).rejects.toThrow(
+      StaleOpportunity,
+    );
+    expect(await db.select().from(s.weeklyCommitments)).toMatchObject([
+      { action: draft.action, ownerId: other, sourceId: item.sourceId },
+    ]);
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+it("defers to a UK calendar day and restores only current evidence", async () => {
+  await db
+    .insert(s.buyingSignals)
+    .values({
+      goldAccountId: account,
+      signalType: "other",
+      title: "Pilot",
+      signalDate: ago(3),
+    });
+  const initial = await opportunityInbox(db, owner, owner, now);
+  const base = {
+    week: initial.week,
+    owner,
+    key: initial.items[0].key,
+    revision: 0,
+  };
+  await expect(
+    decideOpportunity(
+      db,
+      owner,
+      { ...base, decision: "later", reviewOn: initial.day },
+      now,
+    ),
+  ).rejects.toThrow();
+  await decideOpportunity(
+    db,
+    owner,
+    { ...base, decision: "later", reviewOn: "2026-12-18" },
+    now,
+  );
+  expect(
+    (await opportunityInbox(db, owner, owner, now)).items[0].decision,
+  ).toBe("later");
+  expect(
+    (await opportunityInbox(db, owner, owner, ago(-1))).items[0].decision,
+  ).toBe("review");
+  for (const [i, d] of [
+    "review",
+    "dismissed",
+    "review",
+    "addressed",
+  ].entries()) {
+    await decideOpportunity(
+      db,
+      owner,
+      { ...base, decision: d, revision: i + 1 },
+      now,
+    );
+    expect(
+      (await opportunityInbox(db, owner, owner, now)).items[0].decision,
+    ).toBe(d);
+  }
+  await db
+    .insert(s.buyingSignals)
+    .values({
+      goldAccountId: account,
+      signalType: "other",
+      title: "Material change",
+      signalDate: ago(1),
+    });
+  expect(
+    (await opportunityInbox(db, owner, owner, now)).items[0].decision,
+  ).toBe("review");
+  await expect(
+    decideOpportunity(
+      db,
+      owner,
+      { ...base, decision: "review", revision: 5 },
+      now,
+    ),
+  ).rejects.toThrow(StaleOpportunity);
+});
+it("rejects a suppressed contact, stale week or client supplied record", async () => {
+  await warm({ ownerUserId: owner, lastContactedAt: ago(50) });
+  const initial = await opportunityInbox(db, owner, owner, now);
+  const base = {
+    week: initial.week,
+    owner,
+    key: initial.items.find((x) => x.source === "warm")!.key,
+    revision: 0,
+    decision: "dismissed",
+  };
+  await expect(
+    decideOpportunity(db, owner, { ...base, week: "2000-01-01" }, now),
+  ).rejects.toThrow(StaleOpportunity);
+  await expect(
+    decideOpportunity(db, owner, { ...base, sourceId: person }, now),
+  ).rejects.toThrow();
+  await db.update(s.folkPeopleLink).set({ contactSuppressed: true });
+  await expect(decideOpportunity(db, owner, base, now)).rejects.toThrow(
+    StaleOpportunity,
+  );
 });

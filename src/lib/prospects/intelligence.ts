@@ -1,3 +1,10 @@
+import {
+  decisionFor,
+  preferences,
+  findingKey,
+  alreadyPlanned,
+} from "../opportunity-preferences";
+import { londonDay, planWeeks } from "../plan-weeks";
 import { createHash } from "node:crypto";
 import { and, desc, eq, gt, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
@@ -340,7 +347,7 @@ async function engagement(
           x.memberships.some((m) => m.ownerId === v.ownerId || m.shared)),
     )
     .map((x) => x.prospectId);
-  const rows = ids.length
+  const candidates = ids.length
     ? await db
         .select()
         .from(f)
@@ -354,9 +361,35 @@ async function engagement(
           ),
         )
         .orderBy(f.relevantUntil, f.id)
-        .limit(v.limit + 1)
-        .offset(v.offset)
     : [];
+  const userId = boundOwner ?? v.ownerId ?? null;
+  const w = s.weeklyCommitments;
+  const p = s.prospectFindingPreferences;
+  const [current, choices, legacy] = await Promise.all([
+    db
+      .select({ source: w.source, sourceId: w.sourceId })
+      .from(w)
+      .where(eq(w.week, planWeeks(now).current)),
+    preferences(db, userId),
+    userId
+      ? db.select({ id: p.findingId }).from(p).where(eq(p.userId, userId))
+      : [],
+  ]);
+  const day = londonDay(now).toISOString().slice(0, 10);
+  const rows = candidates
+    .filter(
+      (row) =>
+        row.publishedAt <= now &&
+        !alreadyPlanned(current, { source: "linkedin", sourceId: row.id }) &&
+        decisionFor(
+          choices.get(
+            findingKey({ id: row.id, reports: Object.values(row.assessments) }),
+          ),
+          day,
+          legacy.some((x) => x.id === row.id) ? "dismissed" : "review",
+        ) === "review",
+    )
+    .slice(v.offset, v.offset + v.limit + 1);
   return {
     items: rows.slice(0, v.limit).map((row) => ({
       ...present(row),
