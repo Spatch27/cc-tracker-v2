@@ -120,6 +120,7 @@ export function WeeklyPlan({
   const [reload, setReload] = useState(0);
   const insights = useWeeklyInsights(data.generatedAt + ":" + reload);
   const [error, setError] = useState("");
+  const [focusReply, setFocusReply] = useState<string | null>(null);
   const [tab, setTab] = useState("Plan");
   const [view, setView] = useState("all");
   const [selected, setSelected] = useState("");
@@ -515,6 +516,7 @@ export function WeeklyPlan({
               <input
                 className={input}
                 name="reviewOn"
+                min={today}
                 type="date"
                 required
                 defaultValue={editing ? (draft.reviewOn ?? "") : ""}
@@ -731,6 +733,7 @@ export function WeeklyPlan({
               {replies.map((reply) => (
                 <WeeklyReply
                   key={reply.invitationId + reply.version}
+                  focus={focusReply === reply.invitationId}
                   reply={reply}
                   onReviewed={async (message) => {
                     setNote(message);
@@ -891,6 +894,13 @@ export function WeeklyPlan({
                     active.source === "invitation" && held(active.sourceId);
                   const finished = active.task?.answered || active.task?.closed;
                   const reviewFirst = finished || replyPending;
+                  const reviewReplyFirst =
+                    replyPending && !finished && !active.suppressed;
+                  const showReply = () => {
+                    setFocusReply(active.sourceId);
+                    setTab("Risks");
+                    setNote("");
+                  };
                   return (
                     <article
                       key={active.id}
@@ -931,11 +941,12 @@ export function WeeklyPlan({
                         </p>
                       )}
                       {active.source === "invitation" &&
-                        held(active.sourceId) && (
+                        held(active.sourceId) &&
+                        !reviewReplyFirst && (
                           <button
                             disabled={editing}
                             className="text-warning"
-                            onClick={() => setTab("Risks")}
+                            onClick={showReply}
                           >
                             Chase paused · Review reply →
                           </button>
@@ -1031,30 +1042,35 @@ export function WeeklyPlan({
                             <button
                               disabled={editing}
                               className={pending ? primary : button}
-                              onClick={() =>
-                                start(
-                                  active,
-                                  pending && reviewFirst
-                                    ? "completed"
-                                    : active.status === "open"
-                                      ? "waiting"
-                                      : active.status === "parked"
-                                        ? "open"
-                                        : active.status,
-                                )
+                              onClick={
+                                reviewReplyFirst
+                                  ? showReply
+                                  : () =>
+                                      start(
+                                        active,
+                                        pending && reviewFirst
+                                          ? "completed"
+                                          : active.status === "open"
+                                            ? "waiting"
+                                            : active.status === "parked"
+                                              ? "open"
+                                              : active.status,
+                                      )
                               }
                             >
                               {active.suppressed
                                 ? "Park commitment"
-                                : pending && reviewFirst
-                                  ? "Review plan"
-                                  : active.status === "open"
-                                    ? "Record action"
-                                    : active.status === "waiting"
-                                      ? "Record response"
-                                      : active.status === "parked"
-                                        ? "Reopen"
-                                        : "Update"}
+                                : reviewReplyFirst
+                                  ? "Review reply"
+                                  : pending && reviewFirst
+                                    ? "Review plan"
+                                    : active.status === "open"
+                                      ? "Record action"
+                                      : active.status === "waiting"
+                                        ? "Record response"
+                                        : active.status === "parked"
+                                          ? "Reopen"
+                                          : "Update"}
                             </button>
                             {active.task?.version &&
                               !active.suppressed &&
@@ -1072,15 +1088,17 @@ export function WeeklyPlan({
                                   Resolve linked task
                                 </button>
                               )}
-                            {pending && !active.suppressed && (
-                              <button
-                                className={button}
-                                disabled={editing}
-                                onClick={() => start(active, "moved")}
-                              >
-                                Mark progressed
-                              </button>
-                            )}
+                            {pending &&
+                              !active.suppressed &&
+                              !reviewReplyFirst && (
+                                <button
+                                  className={button}
+                                  disabled={editing}
+                                  onClick={() => start(active, "moved")}
+                                >
+                                  Mark progressed
+                                </button>
+                              )}
                           </>
                         )}
                       </div>

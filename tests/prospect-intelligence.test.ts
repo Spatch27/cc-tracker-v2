@@ -1029,7 +1029,18 @@ it("merges dual LinkedIn signals and plans shared themes once with their evidenc
     };
     await decideOpportunity(db, owner, { ...request, key: theme.key }, now);
     await decideOpportunity(db, owner, { ...request, key: post.key }, now);
-    expect(await call(opps)).toMatchObject({items:[]});
+    expect(await call(opps)).toMatchObject({ items: [] });
+    await db.update(s.weeklyCommitments).set({ status: "completed" });
+    const nextWeek = new Date(time(-80));
+    expect(
+      (await opportunityInbox(db, owner, "all", nextWeek)).items.some(
+        (x) => x.theme || x.sourceId === post.sourceId,
+      ),
+    ).toBe(false);
+    for (const kind of ["theme", "linkedin", "research"])
+      expect(
+        await runWeeklyTool(db, "get_weekly_opportunities", { kind }, nextWeek),
+      ).toMatchObject({ total: 0 });
     const remaining = await opportunityInbox(db, owner, "all", now);
     expect(
       remaining.items.some((x) => x.sourceId === post.sourceId || x.theme),
@@ -1054,3 +1065,105 @@ it("merges dual LinkedIn signals and plans shared themes once with their evidenc
     vi.unstubAllEnvs();
   }
 });
+
+it("defaults to an eligible research owner in Both and checks confirmation before planning", async () => {
+  vi.stubEnv("ALLOWED_FOUNDER_EMAILS", "test@example.org,other6@example.org");
+  try {
+    const [actor] = await db
+      .insert(s.users)
+      .values({ email: "other6@example.org" })
+      .returning();
+    await db.delete(s.breakfastInvitations);
+    await call(submit, articleFor(key, 2));
+    const inbox = await opportunityInbox(db, actor.id, "all", now);
+    const review = inbox.items.find((r) => r.review)!;
+    expect(review).toMatchObject({ ownerId: owner, eligibleOwnerIds: [owner] });
+    const request = {
+      week: inbox.week,
+      owner: "all",
+      key: review.key,
+      revision: 0,
+      decision: "confirmed",
+      ownerId: actor.id,
+      action: "Review",
+      outcome: "Meeting",
+    };
+    await expect(decideOpportunity(db, actor.id, request, now)).rejects.toThrow(
+      "founder",
+    );
+    await decideOpportunity(db, actor.id, { ...request, ownerId: owner }, now);
+    await decideOpportunity(
+      db,
+      actor.id,
+      { ...request, ownerId: owner, decision: "plan", revision: 1 },
+      now,
+    );
+    expect(await db.select().from(s.weeklyCommitments)).toMatchObject([
+      { ownerId: owner, opportunityFingerprint: review.key },
+    ]);
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+it.each(["moved", "completed"])(
+  "keeps %s evidence out of later weeks until evidence changes",
+  async (status) => {
+    vi.stubEnv("ALLOWED_FOUNDER_EMAILS", "test@example.org");
+    try {
+      await call(submit, articleFor(key, 1));
+      const inbox = await opportunityInbox(db, owner, "all", now);
+      const item = inbox.items.find((r) => r.review)!;
+      const request = {
+        week: inbox.week,
+        owner: "all",
+        key: item.key,
+        ownerId: owner,
+        action: "Review",
+        outcome: "Discuss",
+      };
+      await decideOpportunity(
+        db,
+        owner,
+        { ...request, decision: "confirmed", revision: 0 },
+        now,
+      );
+      await decideOpportunity(
+        db,
+        owner,
+        { ...request, decision: "plan", revision: 1 },
+        now,
+      );
+      await db.update(s.weeklyCommitments).set({ status });
+      const later = new Date(time(-24 * 15));
+      const ui = async () =>
+        (await opportunityInbox(db, owner, "all", later)).items.filter(
+          (r) => r.review,
+        );
+      const mcp = (decision = "review") =>
+        runWeeklyTool(
+          db,
+          "get_weekly_opportunities",
+          { kind: "research", decision },
+          later,
+          owner,
+        );
+      expect(await ui()).toHaveLength(0);
+      expect(await mcp("confirmed")).toMatchObject({ total: 0 });
+      expect(await mcp()).toMatchObject({ total: 0 });
+      await call(submit, {
+        ...articleFor(key, 1),
+        summary: "Repeated submission from the same agent",
+      });
+      expect(await ui()).toHaveLength(0);
+      await call(
+        submit,
+        { ...articleFor(key, 1), summary: "A new commercial development" },
+        second,
+      );
+      expect(await ui()).toHaveLength(1);
+      expect(await mcp()).toMatchObject({ total: 1 });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  },
+);

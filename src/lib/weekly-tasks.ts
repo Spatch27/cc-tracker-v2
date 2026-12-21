@@ -108,28 +108,23 @@ export async function withTasks(
     rows: plan.rows.map((r) => {
       if (r.source === "invitation") {
         const i = invites.find((i) => i.id === r.sourceId);
+        const state = !i
+          ? "unavailable"
+          : i.attendanceOutcome !== "pending"
+            ? i.attendanceOutcome
+            : i.waitlistStatus !== "none"
+              ? i.waitlistStatus
+              : i.responseStatus;
         return {
           ...r,
           task: {
-            state: !i
-              ? "unavailable"
-              : i.waitlistStatus === "waitlisted"
-                ? "waitlisted"
-                : i.attendanceOutcome !== "pending"
-                  ? i.attendanceOutcome
-                  : i.responseStatus,
+            state,
             answered:
               !!i &&
               (i.waitlistStatus !== "none" ||
                 !["no_response", "provisional"].includes(i.responseStatus) ||
                 i.attendanceOutcome !== "pending"),
-            label:
-              "Breakfast invitation · " +
-              (i
-                ? i.waitlistStatus === "waitlisted"
-                  ? "waitlisted"
-                  : i.responseStatus.replaceAll("_", " ")
-                : "unavailable"),
+            label: "Breakfast invitation · " + state.replaceAll("_", " "),
           },
         };
       }

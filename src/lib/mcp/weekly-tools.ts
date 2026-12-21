@@ -1,6 +1,7 @@
 import { breakfastHolds, planContext } from "./weekly-context";
 import {
   preferences,
+  resolvedEvidence,
   decisionFor,
   alreadyPlanned,
   findingKey,
@@ -249,6 +250,9 @@ export async function runWeeklyTool(
       preferences(db, opportunities ? (founder?.id ?? null) : null),
       opportunities ? [] : breakfastHolds(db, rows, now, owner, boundOwner),
     ]);
+    const resolved = opportunities
+      ? await resolvedEvidence(db, week)
+      : () => false;
     const decision = "decision" in input ? input.decision : "review";
     const matches = (
       key: string,
@@ -281,7 +285,8 @@ export async function runWeeklyTool(
         (x) =>
           (!boundOwner || x.ownerId === boundOwner) &&
           (opportunities
-            ? matches(x.fingerprint, x.dismissed ? "dismissed" : "review")
+            ? !resolved(x.fingerprint) &&
+              matches(x.fingerprint, x.dismissed ? "dismissed" : "review")
             : !x.dismissed &&
               !(
                 x.code === "REPLY" &&
@@ -302,6 +307,7 @@ export async function runWeeklyTool(
       .filter(
         (post) =>
           post.live &&
+          !resolved(findingKey(post), post) &&
           matches(findingKey(post), postFallback(post.decision)) &&
           !alreadyPlanned(rows, { source: "linkedin", sourceId: post.id }) &&
           (boundOwner ||
@@ -320,6 +326,7 @@ export async function runWeeklyTool(
     const themes = (kind === "research" ? [] : (research?.themes ?? []))
       .filter(
         (t) =>
+          !resolved(themeKey(t)) &&
           matches(themeKey(t)) &&
           !alreadyPlanned(rows, {
             source: "manual",
@@ -343,10 +350,12 @@ export async function runWeeklyTool(
         | NonNullable<typeof research>["reviews"][number]
         | NonNullable<typeof research>["companyReviews"][number],
     ) =>
+      !resolved(findingKey(item), item) &&
       matches(
         findingKey(item),
         postFallback(posts.find((p) => p.id === item.id)?.decision),
-      ) && !alreadyPlanned(rows, { source: "research", sourceId: item.id });
+      ) &&
+      !alreadyPlanned(rows, { source: "research", sourceId: item.id });
     const reviews =
       kind === "theme"
         ? []

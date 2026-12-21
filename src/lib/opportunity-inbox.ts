@@ -1,4 +1,5 @@
 import {
+  resolvedEvidence,
   preferences,
   decisionFor,
   alreadyPlanned,
@@ -10,7 +11,7 @@ import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 import { schema as s, type AppDatabase } from "@/db";
 import { parseAllowedEmails } from "./auth";
-import { londonDay } from "./plan-weeks";
+import { londonDay, planWeeks } from "./plan-weeks";
 import { loadWeeklyInsights } from "./weekly-insights";
 import { weeklySelection } from "./weekly-selection";
 import { readPlan, saveCommitment, PlanInputError } from "./weekly-plan";
@@ -44,6 +45,7 @@ export type Opportunity = {
   post?: Post;
   company?: Company;
   review?: Review;
+  eligibleOwnerIds?: string[];
   theme?: Theme;
 };
 const labels = {
@@ -74,12 +76,13 @@ export async function opportunityInbox(
   owner: string,
   now = new Date(),
 ) {
-  const [plan, report, posts, research, prefs] = await Promise.all([
+  const [plan, report, posts, research, prefs, resolved] = await Promise.all([
     readPlan(db, now),
     loadWeeklyInsights(db, actor, now),
     founderPosts(db, actor, now),
     sharedThemes(db, owner, now),
     preferences(db, actor),
+    resolvedEvidence(db, planWeeks(now).current),
   ]);
   const current = plan.rows.filter((r) => r.week === plan.current);
   const day = londonDay(now).toISOString().slice(0, 10);
@@ -90,7 +93,12 @@ export async function opportunityInbox(
   })[] = [];
   const seen = new Set<string>();
   function add(x: Opportunity, fallback: Decision = "review") {
-    if (seen.has(x.key) || alreadyPlanned(current, x)) return;
+    if (
+      seen.has(x.key) ||
+      alreadyPlanned(current, x) ||
+      resolved(x.key, x.review ?? x.company ?? x.post)
+    )
+      return;
     seen.add(x.key);
     const pref = prefs.get(x.key),
       decision = decisionFor(pref, day, fallback);
@@ -98,7 +106,11 @@ export async function opportunityInbox(
       ...x,
       action: pref?.action ?? x.action,
       outcome: pref?.outcome ?? x.outcome,
-      ownerId: pref?.ownerId ?? x.ownerId,
+      ownerId:
+        pref?.ownerId &&
+        (!x.eligibleOwnerIds || x.eligibleOwnerIds.includes(pref.ownerId))
+          ? pref.ownerId
+          : x.ownerId,
       decision,
       revision: pref?.revision ?? 0,
       reviewOn: decision === "later" ? (pref?.reviewOn ?? null) : null,
@@ -169,6 +181,7 @@ export async function opportunityInbox(
       source: "research",
       sourceId: c.id,
       ownerId: c.ownerId,
+      eligibleOwnerIds: [c.ownerId],
       subject: c.name + " · " + r.company.division,
       kind: "Company research",
       fact: r.summary,
@@ -187,12 +200,17 @@ export async function opportunityInbox(
   }
   for (const r of research.reviews) {
     const [kind, action, outcome] = labels[r.signal];
+    const eligibleOwnerIds = r.eligibleOwnerIds;
+    if (!eligibleOwnerIds.length) continue;
     add(
       {
         key: findingKey(r),
         source: "research",
         sourceId: r.id,
-        ownerId: fallbackOwner,
+        eligibleOwnerIds,
+        ownerId: eligibleOwnerIds.includes(fallbackOwner)
+          ? fallbackOwner
+          : eligibleOwnerIds[0],
         subject: [r.name, r.company].filter(Boolean).join(" · "),
         kind,
         action,
@@ -300,6 +318,10 @@ export async function decideOpportunity(
       throw new PlanInputError(
         "Company research stays with the account owner.",
       );
+    if (item.eligibleOwnerIds && !item.eligibleOwnerIds.includes(v.ownerId))
+      throw new PlanInputError(
+        "Select a founder who owns this research contact.",
+      );
     const [user] = await db
       .select()
       .from(s.users)
@@ -330,6 +352,7 @@ export async function decideOpportunity(
       },
       now,
       item.theme ? item.sourceId : undefined,
+      item.key,
     );
     if (!saved) throw new StaleOpportunity();
     return { saved };

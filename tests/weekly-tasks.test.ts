@@ -69,7 +69,9 @@ async function setup(source: "warm" | "followup") {
   const get = async () =>
     (await withTasks(db, await readPlan(db, now), actor, now)).rows.find(
       (r) => r.id === row!.id,
-    )! as typeof row & { task: TaskState };
+    )! as Omit<NonNullable<typeof row>, "opportunityFingerprint"> & {
+      task: TaskState;
+    };
   const edit = {
     ...fields,
     mode: "edit",

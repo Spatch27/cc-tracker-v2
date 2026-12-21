@@ -127,6 +127,13 @@
       "when": 1797881484527,
       "tag": "0017_weekly_review_date",
       "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1797884099000,
+      "tag": "0018_commitment_evidence",
+      "breakpoints": true
     }
   ]
 }

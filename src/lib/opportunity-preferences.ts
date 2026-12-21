@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { eq } from "drizzle-orm";
+import { and, eq, inArray, lt } from "drizzle-orm";
 import { schema as s, type AppDatabase } from "@/db";
 import type { SharedThemes } from "./prospects/research";
 const table = s.opportunityDecisions;
@@ -69,4 +69,43 @@ export function decisionFor(
   if (pref?.decision === "later" && pref.reviewOn && pref.reviewOn <= day)
     return "review";
   return pref?.decision ?? fallback;
+}
+
+// A completed commitment resolves the evidence that prompted it, not the entire contact.
+// Older rows without a fingerprint can only be matched safely to individual findings.
+export async function resolvedEvidence(db: AppDatabase, week: string) {
+  const t = s.weeklyCommitments;
+  const rows = await db
+    .select({
+      source: t.source,
+      id: t.sourceId,
+      key: t.opportunityFingerprint,
+      updatedAt: t.updatedAt,
+    })
+    .from(t)
+    .where(and(lt(t.week, week), inArray(t.status, ["moved", "completed"])));
+  const keys = new Set<string>(),
+    legacy = new Map<string, number>();
+  for (const row of rows) {
+    if (row.key) keys.add(row.key);
+    else if (row.id && ["linkedin", "research"].includes(row.source))
+      legacy.set(row.id, Math.max(+row.updatedAt, legacy.get(row.id) ?? 0));
+  }
+  return (
+    key: string,
+    finding?: {
+      id: string;
+      reports: Array<{ summary: string; observedAt?: string }>;
+    },
+  ) => {
+    if (keys.has(key)) return true;
+    if (!finding) return false;
+    const at = legacy.get(finding.id);
+    return (
+      at !== undefined &&
+      !finding.reports.some(
+        (r) => r.observedAt && Date.parse(r.observedAt) > at,
+      )
+    );
+  };
 }

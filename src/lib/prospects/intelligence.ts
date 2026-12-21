@@ -1,5 +1,6 @@
 import {
   decisionFor,
+  resolvedEvidence,
   preferences,
   findingKey,
   alreadyPlanned,
@@ -365,7 +366,7 @@ async function engagement(
   const userId = boundOwner ?? v.ownerId ?? null;
   const w = s.weeklyCommitments;
   const p = s.prospectFindingPreferences;
-  const [current, choices, legacy] = await Promise.all([
+  const [current, choices, legacy, resolved] = await Promise.all([
     db
       .select({ source: w.source, sourceId: w.sourceId })
       .from(w)
@@ -374,12 +375,17 @@ async function engagement(
     userId
       ? db.select({ id: p.findingId }).from(p).where(eq(p.userId, userId))
       : [],
+    resolvedEvidence(db, planWeeks(now).current),
   ]);
   const day = londonDay(now).toISOString().slice(0, 10);
   const rows = candidates
     .filter(
       (row) =>
         row.publishedAt <= now &&
+        !resolved(
+          findingKey({ id: row.id, reports: Object.values(row.assessments) }),
+          { id: row.id, reports: Object.values(row.assessments) },
+        ) &&
         !alreadyPlanned(current, { source: "linkedin", sourceId: row.id }) &&
         decisionFor(
           choices.get(

@@ -4,7 +4,7 @@ import { schema, type AppDatabase } from "@/db";
 import { directory } from "./prospects/watchlist";
 import { requireAvailablePost } from "@/lib/prospects/research";
 import { parseAllowedEmails } from "@/lib/auth";
-import { planWeeks } from "./plan-weeks";
+import { londonDay, planWeeks } from "./plan-weeks";
 export { planWeeks };
 export class PlanInputError extends Error {}
 
@@ -79,14 +79,17 @@ export async function readPlan(db: AppDatabase, now = new Date()) {
 
   return {
     ...weeks,
-    rows: rows.map((row) => ({
-      ...row,
-      research:
-        row.source === "research"
-          ? findings.find((f) => f.id === row.sourceId)
-          : undefined,
-      suppressed: blocked.has(row.source + ":" + row.sourceId),
-    })),
+    rows: rows.map(({ opportunityFingerprint: _internal, ...row }) => {
+      void _internal;
+      return {
+        ...row,
+        research:
+          row.source === "research"
+            ? findings.find((f) => f.id === row.sourceId)
+            : undefined,
+        suppressed: blocked.has(row.source + ":" + row.sourceId),
+      };
+    }),
   };
 }
 
@@ -136,6 +139,7 @@ export async function saveCommitment(
   body: unknown,
   now = new Date(),
   verifiedThemeId?: string,
+  opportunityFingerprint?: string,
 ) {
   const v = input.parse(body);
   if (v.week !== planWeeks(now).current)
@@ -191,6 +195,12 @@ export async function saveCommitment(
   }
   if (v.reviewOn && v.status !== "waiting")
     throw new PlanInputError("Only waiting commitments have a review date.");
+  if (
+    v.reviewOn &&
+    v.reviewOn < londonDay(now).toISOString().slice(0, 10) &&
+    v.reviewOn !== prior?.reviewOn
+  )
+    throw new PlanInputError("Choose today or a later review date.");
   const fields = {
     reviewOn:
       v.status === "waiting" ? (v.reviewOn ?? prior?.reviewOn ?? null) : null,
@@ -243,6 +253,7 @@ export async function saveCommitment(
       .insert(table)
       .values({
         ...fields,
+        opportunityFingerprint,
         week: v.week,
         source: v.source,
         sourceId: v.sourceId,

@@ -446,7 +446,9 @@ export function OpportunityInbox({
                       >
                         {founders
                           .filter(
-                            (f) => !x.company || f.id === x.company.ownerId,
+                            (f) =>
+                              !x.eligibleOwnerIds ||
+                              x.eligibleOwnerIds.includes(f.id),
                           )
                           .map((f) => (
                             <option key={f.id} value={f.id}>

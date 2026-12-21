@@ -277,7 +277,7 @@ export async function sharedThemes(
 ) {
   const start = new Date(+now - 90 * day);
   const c = s.prospectChecks;
-  const [{ targets, companies }, rows, names, checks] = await Promise.all([
+  const [{ targets, companies, founders }, rows, names, checks] = await Promise.all([
     directory(db, now, boundOwner),
     db
       .select()
@@ -388,6 +388,7 @@ export async function sharedThemes(
     prospectId: string;
     until: string;
     signal: "job_move" | "reconnection" | "commercial" | "context";
+    eligibleOwnerIds: string[];
     sourceKind: string;
     interpretation?: string;
   })[] = [];
@@ -422,6 +423,9 @@ export async function sharedThemes(
         until: item.until,
         url: item.url,
         author: item.author,
+        eligibleOwnerIds: founders
+          .filter((f) => target.memberships.some((m) => m.shared || m.ownerId === f.id))
+          .map((f) => f.id),
         sourceKind: row.kind,
         reports: item.reports,
         interpretation: report.interpretation,

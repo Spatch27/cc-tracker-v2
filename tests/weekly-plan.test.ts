@@ -99,6 +99,9 @@ it("persists founder decisions, checks evidence, protects concurrent edits and k
     await expect(save({ ...waiting, status: "open" })).rejects.toThrow(
       "review date",
     );
+    await expect(save({ ...waiting, reviewOn: "2026-12-16" })).rejects.toThrow(
+      "today",
+    );
     const pending = await save(waiting);
     expect(pending?.reviewOn).toBe(waiting.reviewOn);
     const finish = {

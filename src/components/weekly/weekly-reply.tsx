@@ -3,8 +3,10 @@ import type { WeeklyBriefingPayload } from "@/lib/weekly-briefing";
 
 export function WeeklyReply({
   reply,
+  focus,
   onReviewed,
 }: {
+  focus?: boolean;
   reply: NonNullable<WeeklyBriefingPayload["breakfastReplies"]>[number];
   onReviewed: (message: string) => Promise<void>;
 }) {
@@ -23,7 +25,13 @@ export function WeeklyReply({
         })}{" "}
         UK
       </p>
-      <details>
+      <p className="text-xs text-muted">Match · {reply.basis}</p>
+      <details
+        open={focus}
+        ref={(node) => {
+          if (node && focus) node.scrollIntoView({ block: "nearest" });
+        }}
+      >
         <summary className="cursor-pointer text-accent">Review reply</summary>
         <p className="my-2">
           {reply.excerpt ||
