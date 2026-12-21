@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { eq } from "drizzle-orm";
-import { getDb, schema } from "@/db";
+import {extractLinkedinUrl, extractPrimaryDomain, resolveFolkPersonFullName} from "@/lib/folk/reconcile";
+import type {FolkPerson,FolkCompany} from "@/lib/folk/types";
+import { getDb, schema, type AppDatabase } from "@/db";
 import { searchFolkPeople } from "@/lib/folk/client";
 import type {
   FolkClientInterface,
@@ -52,7 +54,11 @@ export interface ChangeProposalRecord {
   updatedAt: Date;
 }
 
+type VerifiedUpdate =
+  | { kind:"person"; live:FolkPerson; fields:FolkUpdatePersonInput }
+  | { kind:"company"; live:FolkCompany; fields:FolkUpdateCompanyInput };
 export interface ProposalStore {
+  mirrorUpdate?(update:VerifiedUpdate):Promise<void>;
   create(
     input: Omit<
       ChangeProposalRecord,
@@ -535,10 +541,36 @@ export function detectFolkFieldConflicts(params: {
   return conflicts;
 }
 
-export function createDrizzleProposalStore(): ProposalStore {
+export function createDrizzleProposalStore(database?:AppDatabase): ProposalStore {
   return {
+    // Mirror only fields included in the approved patch. Unrelated changes in
+    // Folk must still be surfaced by reconciliation, including employer moves.
+    async mirrorUpdate(update) {
+      const db=database??getDb();
+      const now=new Date();
+      const stamps={lastSyncedAt:now,updatedAt:now};
+      if(update.kind==="person"){
+        const {fields,live}=update;
+        const p=schema.folkPeopleLink;
+        await db.update(p).set({
+          ...stamps,
+          ...("jobTitle" in fields?{jobTitle:live.jobTitle?.trim()||null}:{}),
+          ...("firstName" in fields||"lastName" in fields?{fullName:resolveFolkPersonFullName(live)}:{}),
+          ...(fields.emails?{email:live.emails?.[0]?.trim()||null}:{}),
+          ...(fields.urls?{linkedinUrl:extractLinkedinUrl(live.urls??[])}:{}),
+        }).where(eq(p.folkPersonId,live.id));
+      }else{
+        const {fields,live}=update;
+        const c=schema.folkCompaniesLink;
+        await db.update(c).set({
+          ...stamps,
+          ...("name" in fields?{name:live.name.trim()}:{}),
+          ...(fields.urls?{domain:extractPrimaryDomain(live.urls??[])}:{}),
+        }).where(eq(c.folkCompanyId,live.id));
+      }
+    },
     async create(input) {
-      const db = getDb();
+      const db = database ?? getDb();
       const [row] = await db
         .insert(schema.changeProposals)
         .values({
@@ -564,7 +596,7 @@ export function createDrizzleProposalStore(): ProposalStore {
       return row;
     },
     async getById(id) {
-      const db = getDb();
+      const db = database ?? getDb();
       const [row] = await db
         .select()
         .from(schema.changeProposals)
@@ -573,7 +605,7 @@ export function createDrizzleProposalStore(): ProposalStore {
       return row ?? null;
     },
     async findByIdempotencyKey(key) {
-      const db = getDb();
+      const db = database ?? getDb();
       const [row] = await db
         .select()
         .from(schema.changeProposals)
@@ -582,7 +614,7 @@ export function createDrizzleProposalStore(): ProposalStore {
       return row ?? null;
     },
     async update(id, patch) {
-      const db = getDb();
+      const db = database ?? getDb();
       const [row] = await db
         .update(schema.changeProposals)
         .set({ ...patch, updatedAt: new Date() })
@@ -798,6 +830,7 @@ export class ProposalGovernanceService {
     }
 
     let createdFolkId: string | undefined;
+    let refresh: (()=>Promise<VerifiedUpdate>) | undefined;
 
     if (existing.targetSystem === "folk") {
       try {
@@ -898,7 +931,7 @@ export class ProposalGovernanceService {
         }
 
         await params.folkClient.updatePerson(folkId, updateInput);
-        await params.folkClient.getPerson(folkId);
+        refresh=async()=>({kind:"person",live:await params.folkClient.getPerson(folkId),fields:updateInput});
       } else if (existing.entityType === "company") {
         const updateInput = buildFolkUpdateCompanyInput(sanitizedChanges);
         const liveCompany = await params.folkClient.getCompany(folkId);
@@ -917,7 +950,7 @@ export class ProposalGovernanceService {
         }
 
         await params.folkClient.updateCompany(folkId, updateInput);
-        await params.folkClient.getCompany(folkId);
+        refresh=async()=>({kind:"company",live:await params.folkClient.getCompany(folkId),fields:updateInput});
       }
     }
 
@@ -961,10 +994,23 @@ export class ProposalGovernanceService {
       }
     }
 
+    // The remote PATCH has succeeded. A failed read-back must never invite
+    // another PATCH of a change already accepted by Folk.
+    let refreshError:string|null=null;
+    if(refresh){
+      try{
+        const verified=await refresh();
+        const expected=hasRealFolkRecordId(existing.folkRecordId)?existing.folkRecordId!.trim():existing.entityId.trim();
+        if(verified.live.id!==expected)throw new Error("Unexpected Folk identity");
+        await this.store.mirrorUpdate?.(verified);
+      }catch{
+        refreshError="Applied in Folk. Tracker refresh failed. Recheck the record before relying on it.";
+      }
+    }
     const applied = await this.store.update(existing.id, {
       status: "applied",
       appliedAt: new Date(),
-      applyError: null,
+      applyError: refreshError,
       idempotencyKey: params.idempotencyKey ?? existing.idempotencyKey ?? randomUUID(),
     });
 

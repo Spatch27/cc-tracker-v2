@@ -78,6 +78,7 @@ export async function syncSinglePersonInteractions(
     refreshPersonRecord?: boolean;
     recordAudit?: boolean;
     preloaded?: PreloadedFounderContext;
+    deadlineMs?: number;
   },
 ): Promise<SyncSinglePersonResult> {
   const [person] = await db
@@ -359,6 +360,7 @@ export async function syncSinglePersonInteractions(
     const seenCursors = new Set<string>();
 
     while (pages < maxPages) {
+      if(params.deadlineMs && Date.now()>=params.deadlineMs) throw new Error("Sync deadline reached");
       const res = await folkClient.listInteractions({
         entityId: person.folkPersonId,
         timeframe: "past",
@@ -369,6 +371,7 @@ export async function syncSinglePersonInteractions(
       pages += 1;
 
       for (const item of res.items) {
+          if(params.deadlineMs && Date.now()>=params.deadlineMs) throw new Error("Sync deadline reached");
         seenInteractionIds.add(item.id);
         await persistInteractionItem(item, false);
       }
@@ -411,6 +414,7 @@ export async function syncSinglePersonInteractions(
           upcomingTruncated = true;
         }
         for (const item of upRes.items) {
+            if(params.deadlineMs && Date.now()>=params.deadlineMs) throw new Error("Sync deadline reached");
           if (seenInteractionIds.has(item.id)) continue;
           seenInteractionIds.add(item.id);
           await persistInteractionItem(item, true);
@@ -588,7 +592,7 @@ export async function syncTrackerContactsInteractions(
 ) {
   const startedAt = new Date();
   const startedMs = Date.now();
-  const timeBudgetMs = params.timeBudgetMs ?? 42_000;
+  const timeBudgetMs = params.timeBudgetMs ?? 36_000;
   const batchSize = Math.max(1, Math.min(300, params.batchSize ?? 120));
   const maxPages = Math.max(1, Math.min(5, params.maxPagesPerContact ?? 2));
   const scope = params.scope ?? "tracker_contacts_bulk";
@@ -700,7 +704,7 @@ export async function syncTrackerContactsInteractions(
   let actionsFlaggedForReview = 0;
   const errors: string[] = [];
 
-  const concurrency = Math.min(4, Math.max(1, batch.length));
+  const concurrency = Math.min(3, Math.max(1, batch.length));
   await Promise.all(
     Array.from({ length: concurrency }, async () => {
       while (true) {
@@ -721,6 +725,7 @@ export async function syncTrackerContactsInteractions(
             actorUserId: params.actorUserId,
             recordAudit: false,
             preloaded,
+            deadlineMs: startedMs+timeBudgetMs+8_000,
           });
           recordsRead += res.recordsRead;
           insertedCount += res.insertedCount;

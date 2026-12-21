@@ -7,8 +7,20 @@
       "path": "/api/folk/reconcile",
       "requestMethod": "POST"
     },
+    "tracker-contacts-morning": {
+      "schedule": "45 7,8 * * *",
+      "timezone": "Europe/London",
+      "path": "/api/contacts/sync-folk",
+      "requestMethod": "POST"
+    },
+    "tracker-contacts-sweep": {
+      "schedule": "15 8 * * *",
+      "timezone": "Europe/London",
+      "path": "/api/contacts/sync-folk",
+      "requestMethod": "POST"
+    },
     "gold-interactions-sync": {
-      "schedule": "30 7 * * *",
+      "schedule": "30 7,8 * * *",
       "timezone": "Europe/London",
       "path": "/api/gold-lists/sync-folk",
       "requestMethod": "POST"

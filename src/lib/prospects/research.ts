@@ -489,7 +489,10 @@ export async function sharedThemes(
     )
     .map((r) => r.id);
   const w = s.weeklyCommitments;
-  const plans = eligible.length
+  // A founder's own commitments remain part of their history after a target
+  // leaves the directory. Expose aggregate counts only, never inactive evidence.
+  const cohort = rows.map(r=>r.id);
+  const plans = cohort.length
     ? await db
         .select({
           id: w.sourceId,
@@ -500,7 +503,7 @@ export async function sharedThemes(
         .where(
           and(
             inArray(w.source, ["research", "linkedin"]),
-            inArray(w.sourceId, eligible),
+            inArray(w.sourceId, cohort),
             companyOwner ? eq(w.ownerId, companyOwner) : undefined,
           ),
         )
@@ -516,7 +519,7 @@ export async function sharedThemes(
   return {
     impact: {
       days: 90,
-      findings: eligible.length,
+      findings: new Set([...eligible,...plans.map(p=>p.id)]).size,
       planned: count(),
       conversations: count("conversation"),
       meetings: count("meeting"),

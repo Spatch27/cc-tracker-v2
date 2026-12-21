@@ -529,7 +529,7 @@ export function GoldListsClient({
           <button
             type="button"
             disabled={!dbReady || bulkSyncing}
-            title="Pull recent emails, calls, and meetings from Folk across all active Gold accounts (auto-runs daily at 07:30 and 08:00 UK)"
+            title="Pull recent emails, calls, and meetings from Folk across all active Gold accounts (auto-runs daily at 07:30, 08:00 and 08:30 UK)"
             onClick={handleSyncAllFolk}
             className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface-elevated px-3.5 py-2 text-xs font-medium text-foreground hover:border-accent disabled:opacity-40"
           >
@@ -680,7 +680,7 @@ export function GoldListsClient({
           <span>Contact activity without a verified company link is shown separately.</span>
           <span className="text-border">·</span>
           <span>
-            Auto sync (07:30 / 08:00 UK):{" "}
+            Auto sync (07:30 / 08:00 / 08:30 UK):{" "}
             {syncHealth?.lastAutoRun ? (
               <strong
                 className={

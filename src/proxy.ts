@@ -13,6 +13,7 @@ const isPublicRoute = createRouteMatcher([
   "/api/messages(.*)",
   "/api/folk/reconcile",
   "/api/gold-lists/sync-folk",
+  "/api/contacts/sync-folk",
 ]);
 
 const clerkHandler = clerkMiddleware(async (auth, req) => {

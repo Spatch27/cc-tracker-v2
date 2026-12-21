@@ -103,7 +103,7 @@ export function extractPrimaryDomain(urls: string[]): string | null {
   return null;
 }
 
-function resolveFolkPersonFullName(live: FolkPerson): string {
+export function resolveFolkPersonFullName(live: FolkPerson): string {
   const explicit = live.fullName?.trim();
   if (explicit) return explicit;
   const combined = [live.firstName, live.lastName]

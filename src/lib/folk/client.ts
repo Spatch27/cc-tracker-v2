@@ -63,6 +63,7 @@ export interface FolkClientOptions {
   fetchFn?: typeof fetch;
   maxRetries?: number;
   baseDelayMs?: number;
+  deadlineMs?: number;
 }
 
 const DEFAULT_BASE_URL = "https://api.folk.app/v1";
@@ -167,6 +168,7 @@ export class FolkRestClient implements FolkClientInterface {
   private readonly fetchFn: typeof fetch;
   private readonly maxRetries: number;
   private readonly baseDelayMs: number;
+  private readonly deadlineMs?: number;
 
   constructor(options: FolkClientOptions) {
     if (!options.apiKey || options.apiKey.trim().length === 0) {
@@ -174,6 +176,7 @@ export class FolkRestClient implements FolkClientInterface {
     }
     this.apiKey = options.apiKey.trim();
     this.baseUrl = (options.baseUrl ?? DEFAULT_BASE_URL).replace(/\/+$/, "");
+    this.deadlineMs = options.deadlineMs;
     this.fetchFn = options.fetchFn ?? fetch;
     this.maxRetries = options.maxRetries ?? 3;
     this.baseDelayMs = options.baseDelayMs ?? 300;
@@ -213,7 +216,10 @@ export class FolkRestClient implements FolkClientInterface {
         headers["Content-Type"] = "application/json";
       }
 
+      const remaining = this.deadlineMs === undefined ? undefined : this.deadlineMs-Date.now();
+      if (remaining !== undefined && remaining<=0) throw new Error("Folk sync deadline reached");
       const response = await this.fetchFn(url.toString(), {
+        ...(remaining===undefined?{}:{signal:AbortSignal.timeout(Math.min(8000,remaining))}),
         method,
         headers,
         body: body !== undefined ? JSON.stringify(body) : undefined,
@@ -255,6 +261,9 @@ export class FolkRestClient implements FolkClientInterface {
       lastError = new FolkApiError(safeMessage, response.status, normalizedPath);
       const retryAfterMs = parseRetryAfterMs(response.headers.get("retry-after"));
       const delayMs = retryAfterMs ?? this.baseDelayMs * Math.pow(2, attempt);
+      if(this.deadlineMs!==undefined && (delayMs>8000 || Date.now()+delayMs>=this.deadlineMs)){
+        throw lastError;
+      }
       await sleep(delayMs);
     }
 
@@ -690,11 +699,11 @@ export async function searchFolkCompanies(
   return { items: filtered, strategy: "paginated_scan" };
 }
 
-export function createFolkClientFromEnv(): FolkRestClient | null {
+export function createFolkClientFromEnv(deadlineMs?:number): FolkRestClient | null {
   const apiKey = process.env.FOLK_API_KEY?.trim();
   if (!apiKey) return null;
   return new FolkRestClient({
-    apiKey,
+    apiKey,deadlineMs,
     baseUrl: process.env.FOLK_API_BASE_URL?.trim() || DEFAULT_BASE_URL,
   });
 }

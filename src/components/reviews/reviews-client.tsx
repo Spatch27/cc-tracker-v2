@@ -834,7 +834,9 @@ export function ReviewsClient({
         }
         return false;
       }
-      if (data.createdFolkId) {
+      if(data.proposal?.status==="applied" && data.proposal.applyError){
+        setNotice(data.proposal.applyError);
+      } else if (data.createdFolkId) {
         setNotice(
           `Created Folk record (${data.createdFolkId}) and synced link to Tracker.`,
         );

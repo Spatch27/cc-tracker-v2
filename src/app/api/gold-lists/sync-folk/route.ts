@@ -20,6 +20,7 @@ const bulkSyncSchema = z
   .optional();
 
 export async function POST(request: Request) {
+  const handlerStartMs = Date.now();
   let lockRunId: string | null = null;
   const db = isDatabaseConfigured() ? getDb() : null;
 
@@ -40,7 +41,7 @@ export async function POST(request: Request) {
       );
     }
 
-    const folkClient = createFolkClientFromEnv();
+    const folkClient = createFolkClientFromEnv(handlerStartMs + 45_000);
     if (!folkClient) {
       return Response.json(
         { error: "FOLK_API_KEY is not configured" },
@@ -55,7 +56,10 @@ export async function POST(request: Request) {
         parsedBody = bulkSyncSchema.parse(JSON.parse(rawText));
       }
     } catch {
-      return Response.json({ error: "Invalid request payload" }, { status: 400 });
+      return Response.json(
+        { error: "Invalid request payload" },
+        { status: 400 },
+      );
     }
 
     const triggerMode = isCron ? "automatic" : "manual";
@@ -84,29 +88,28 @@ export async function POST(request: Request) {
     }
     lockRunId = lock.runId;
 
-    // Automatic runs skip accounts already succeeded within 2 hours so the 08:00 sweep
+    // Automatic runs skip accounts already succeeded within 2 hours so each further sweep
     // resumes only incomplete or failed accounts without duplicating completed work.
     const defaultStaleAfterMinutes = isCron ? 120 : 0;
-    const handlerStartMs = Date.now();
 
     const result = await syncAllActiveGoldAccountInteractions(db, folkClient, {
       actorType,
       actorUserId,
       triggerMode,
       existingRunId: lock.runId,
+      timeBudgetMs: Math.max(0, handlerStartMs + 36_000 - Date.now()),
       batchSize: parsedBody?.batchSize,
       maxPagesPerContact: parsedBody?.maxPagesPerContact,
       staleAfterMinutes:
         parsedBody?.staleAfterMinutes ?? defaultStaleAfterMinutes,
     });
 
-    // When active Gold sync finishes within budget, use the remaining morning/sync
-    // budget to also keep Breakfast-only & Warm-only linked contacts up to date.
+    // Automatic contact sweeps have their own budget and lock.
     let trackerContactsSync: Awaited<
       ReturnType<typeof syncTrackerContactsInteractions>
     > | null = null;
     const remainingBudgetMs = 45_000 - (Date.now() - handlerStartMs);
-    if (result.remainingCount === 0 && remainingBudgetMs >= 6_000) {
+    if (!isCron && result.remainingCount === 0 && remainingBudgetMs >= 6_000) {
       try {
         trackerContactsSync = await syncTrackerContactsInteractions(
           db,
@@ -117,7 +120,8 @@ export async function POST(request: Request) {
             triggerMode,
             excludeGoldActiveContacts: true,
             maxPagesPerContact: parsedBody?.maxPagesPerContact ?? 2,
-            staleAfterMinutes: parsedBody?.staleAfterMinutes ?? (isCron ? 120 : 60),
+            staleAfterMinutes:
+              parsedBody?.staleAfterMinutes ?? (isCron ? 120 : 60),
             timeBudgetMs: Math.min(20_000, remainingBudgetMs - 1_500),
           },
         );

@@ -3,6 +3,7 @@ import { getDb, isDatabaseConfigured } from "@/db";
 import { errorResponse } from "@/lib/api-auth";
 import { requireFounderSession } from "@/lib/auth";
 import { createFolkClientFromEnv } from "@/lib/folk/client";
+import { isAuthorizedCronRequest } from "@/lib/folk/reconcile";
 import { acquireSyncLock, markSyncRunFailed } from "@/lib/folk/sync-status";
 import { syncTrackerContactsInteractions } from "@/lib/relationships/sync-person-interactions";
 
@@ -19,11 +20,13 @@ const bulkContactSyncSchema = z
   .optional();
 
 export async function POST(request: Request) {
+  const started = Date.now();
   let lockRunId: string | null = null;
   const db = isDatabaseConfigured() ? getDb() : null;
 
   try {
-    const founder = await requireFounderSession();
+    const cron = isAuthorizedCronRequest(request);
+    const founder = cron ? null : await requireFounderSession();
     if (!db) {
       return Response.json(
         { error: "Database is not configured" },
@@ -31,7 +34,7 @@ export async function POST(request: Request) {
       );
     }
 
-    const folkClient = createFolkClientFromEnv();
+    const folkClient = createFolkClientFromEnv(started + 45_000);
     if (!folkClient) {
       return Response.json(
         { error: "FOLK_API_KEY is not configured" },
@@ -46,13 +49,16 @@ export async function POST(request: Request) {
         body = bulkContactSyncSchema.parse(JSON.parse(raw));
       }
     } catch {
-      return Response.json({ error: "Invalid request payload" }, { status: 400 });
+      return Response.json(
+        { error: "Invalid request payload" },
+        { status: 400 },
+      );
     }
 
     const lock = await acquireSyncLock(db, {
       source: "folk_rest",
       scope: "tracker_contacts_bulk",
-      triggerMode: "manual",
+      triggerMode: cron ? "automatic" : "manual",
     });
     if (!lock.acquired) {
       return Response.json(
@@ -66,14 +72,16 @@ export async function POST(request: Request) {
     lockRunId = lock.runId;
 
     const result = await syncTrackerContactsInteractions(db, folkClient, {
-      actorType: "human",
-      actorUserId: founder.userId,
-      triggerMode: "manual",
+      actorType: cron ? "system" : "human",
+      actorUserId: founder?.userId ?? null,
+      triggerMode: cron ? "automatic" : "manual",
+      timeBudgetMs: Math.max(0, started + 36_000 - Date.now()),
       existingRunId: lock.runId,
-      excludeGoldActiveContacts: body?.excludeGoldActiveContacts ?? false,
+      excludeGoldActiveContacts:
+        cron || (body?.excludeGoldActiveContacts ?? false),
       batchSize: body?.batchSize,
       maxPagesPerContact: body?.maxPagesPerContact,
-      staleAfterMinutes: body?.staleAfterMinutes ?? 0,
+      staleAfterMinutes: cron ? 120 : (body?.staleAfterMinutes ?? 0),
     });
 
     return Response.json(result);

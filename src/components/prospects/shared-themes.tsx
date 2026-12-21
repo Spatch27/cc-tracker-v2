@@ -125,7 +125,8 @@ export function SharedThemePanel({
             </p>
             <p className="text-xs text-muted">
               Distinct findings published in the last 90 days, including expired
-              evidence. Outcomes are marked by founders. A finding can
+              evidence and previously planned findings outside the current
+              watchlist. Outcomes are marked by founders. A finding can
               contribute to more than one outcome across weeks.
             </p>
           </details>

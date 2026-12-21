@@ -78,7 +78,6 @@ it("rejects stale, unrelated, automated and incorrectly attributed messages", ()
     { channel: "meeting" },
     { folkPersonLinkId: crypto.randomUUID() },
     { breakfastEventId: crypto.randomUUID() },
-    { subject: "Budget" },
     { subject: "Breakfast on 14 February" },
     { subject: "Breakfast on 4 February 2026" },
   ])
@@ -92,6 +91,33 @@ it("rejects stale, unrelated, automated and incorrectly attributed messages", ()
     matchReply(inv, { ...event, status: "completed" }, [email], now),
   ).toBeUndefined();
 });
+it.each(["linkedin", "email"] as const)(
+  "pauses for unmatched %s with no suggested RSVP",
+  (channel) => {
+    const message = {
+      ...email,
+      channel,
+      subject: channel === "email" ? "London CMO Breakfast" : null,
+    };
+    expect(
+      matchReply({ ...inv, inviteChannel: channel }, event, [message], now),
+    ).toMatchObject({
+      suggestion: null,
+      basis: expect.stringMatching(/Unmatched/),
+    });
+    expect(
+      matchReply(inv, event, [{ ...message, visibilityRestricted: true }], now),
+    ).toMatchObject({ suggestion: null, excerpt: null, subject: null });
+    expect(
+      matchReply(
+        inv,
+        event,
+        [{ ...message, id: crypto.randomUUID(), occurredAt: now }, email],
+        now,
+      )?.activityId,
+    ).toBe(email.id);
+  },
+);
 it("recognises a changed subject through thread linkage and never discloses restricted text", () => {
   const out = {
     ...email,
@@ -192,7 +218,14 @@ it("enforces a review hold, scopes dismissal to the specific message and protect
   expect((await check()).size).toBe(0);
   await db
     .insert(s.outreachActivities)
-    .values({ ...email, id: crypto.randomUUID(), occurredAt: now });
+    .values({
+      ...email,
+      channel: "linkedin",
+      subject: null,
+      id: crypto.randomUUID(),
+      occurredAt: now,
+    });
+  expect((await check()).get(inv.id)?.basis).toContain("Unmatched LinkedIn");
   expect((await check()).size).toBe(1);
   const args = {
     eventId: event.id,

@@ -135,6 +135,7 @@ export async function syncGoldAccountInteractions(
     refreshRecords?: boolean;
     proposalStore?: ProposalStore;
     preloaded?: PreloadedFounderContext;
+    deadlineMs?: number;
   },
 ): Promise<SyncSingleAccountResult> {
   const [account] = await db
@@ -428,6 +429,10 @@ export async function syncGoldAccountInteractions(
   }> = [];
 
   for (const person of people) {
+    if(params.deadlineMs && Date.now()>=params.deadlineMs){
+      errors.push("Account incomplete. Resume on next sweep.");
+      break;
+    }
     let personHadError = false;
     let calendarNote = formatUpcomingCalendarCoverageNote({
       available: false, recordsRead: 0, truncated: false,
@@ -580,6 +585,7 @@ export async function syncGoldAccountInteractions(
       const seenCursors = new Set<string>();
 
       while (pages < maxPages) {
+        if(params.deadlineMs && Date.now()>=params.deadlineMs) throw new Error("Sync deadline reached");
         const res = await folkClient.listInteractions({
           entityId: person.folkPersonId,
           timeframe: "past",
@@ -590,6 +596,7 @@ export async function syncGoldAccountInteractions(
         pages += 1;
 
         for (const item of res.items) {
+          if(params.deadlineMs && Date.now()>=params.deadlineMs) throw new Error("Sync deadline reached");
           seenInteractionIds.add(item.id);
           await persistGoldInteractionItem(item, false);
         }
@@ -628,6 +635,7 @@ export async function syncGoldAccountInteractions(
             Boolean(upRes.pagination?.nextCursor || upRes.pagination?.nextLink) ||
             upRes.items.length >= UPCOMING_CALENDAR_PAGE_LIMIT;
           for (const item of upRes.items) {
+            if(params.deadlineMs && Date.now()>=params.deadlineMs) throw new Error("Sync deadline reached");
             if (seenInteractionIds.has(item.id)) continue;
             seenInteractionIds.add(item.id);
             await persistGoldInteractionItem(item, true);
@@ -840,7 +848,7 @@ export async function syncAllActiveGoldAccountInteractions(
 ) {
   const startedAt = new Date();
   const startedMs = Date.now();
-  const timeBudgetMs = params.timeBudgetMs ?? 42_000;
+  const timeBudgetMs = params.timeBudgetMs ?? 36_000;
   const batchSize = Math.max(1, Math.min(200, params.batchSize ?? 80));
   const maxPagesPerContact = Math.max(
     1,
@@ -910,7 +918,7 @@ export async function syncAllActiveGoldAccountInteractions(
   let actionsFlaggedForReview = 0;
   const errors: string[] = [];
 
-  const concurrency = Math.min(4, Math.max(1, batch.length));
+  const concurrency = Math.min(3, Math.max(1, batch.length));
   await Promise.all(
     Array.from({ length: concurrency }, async () => {
       while (true) {
@@ -932,6 +940,7 @@ export async function syncAllActiveGoldAccountInteractions(
             recordPerAccountSyncRun: false,
             recordPerAccountAudit: false,
             preloaded,
+            deadlineMs: startedMs+timeBudgetMs+8_000,
           });
           contactsSynced += res.contactsSynced;
           recordsRead += res.recordsRead;

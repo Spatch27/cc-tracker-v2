@@ -1,4 +1,4 @@
-import { and, eq, inArray, gte, lte } from "drizzle-orm";
+import { and, eq, inArray, gte, lte, sql } from "drizzle-orm";
 import { schema as s, type AppDatabase } from "@/db";
 import { isSubstantiveInboundActivity } from "@/lib/relationships/meaningful-activity";
 
@@ -124,12 +124,11 @@ export function matchReply(
     ["cancelled", "completed"].includes(event.status)
   )
     return;
-  // A matching date in a general conversation is insufficient. Require an
-  // event link, the original invitation thread, or a dated breakfast subject.
+  // Only explicit event, thread or dated matches can suggest an answer.
   const mail = activities.filter(
     (a) =>
       a.folkPersonLinkId === inv.folkPersonLinkId &&
-      a.channel === "email" &&
+      (a.channel === "email" || a.channel === "linkedin") &&
       a.occurredAt <= now &&
       (!a.breakfastEventId || a.breakfastEventId === event.id) &&
       ["sent", "logged"].includes(a.executionStatus),
@@ -148,10 +147,12 @@ export function matchReply(
         isSubstantiveInboundActivity(a, now),
     )
     .sort((a, b) => +b.occurredAt - +a.occurredAt || a.id.localeCompare(b.id));
+  let caution: PendingReply | undefined;
   for (const a of incoming) {
     const subject = a.visibilityRestricted ? null : a.subject;
     const exact = outgoing.some(
       (o) =>
+        o.channel === a.channel &&
         o.occurredAt <= a.occurredAt &&
         (a.replyToActivityId === o.id ||
           (!!o.conversationKey && a.conversationKey === o.conversationKey)),
@@ -164,7 +165,18 @@ export function matchReply(
           : dated(normal(subject), event)
             ? "Breakfast and date"
             : null;
-    if (!basis) continue;
+    // A different dated breakfast is evidence for another event. Unlinked
+    // messages only pause a chase for human review, never infer an RSVP.
+    if (
+      !basis &&
+      (caution ||
+        (subject &&
+          /\bbreakfast\b/.test(normal(subject)) &&
+          /\b(?:\d{1,2}(?:st|nd|rd|th)?\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+\d{1,2})\b/.test(
+            normal(subject),
+          )))
+    )
+      continue;
     const excerpt = a.visibilityRestricted
       ? null
       : replyText(a.bodyPreview) || null;
@@ -181,19 +193,26 @@ export function matchReply(
         ]),
       )
       .digest("hex");
-    return {
+    const candidate: PendingReply = {
       activityId: a.id,
       version,
       received: a.occurredAt.toISOString(),
       subject,
       excerpt,
-      basis,
+      basis:
+        basis ??
+        "Unmatched " +
+          (a.channel === "linkedin" ? "LinkedIn" : "email") +
+          " reply · check before chasing",
       suggestion:
-        a.visibilityRestricted || a.activitySubtype === "uncertain"
+        !basis || a.visibilityRestricted || a.activitySubtype === "uncertain"
           ? null
           : suggestReply(excerpt),
     };
+    if (basis) return candidate;
+    caution = candidate;
   }
+  return caution;
 }
 export async function pendingReplies(
   db: AppDatabase,
@@ -226,7 +245,7 @@ export async function pendingReplies(
     .from(a)
     .where(
       and(
-        eq(a.channel, "email"),
+        inArray(a.channel, ["email", "linkedin"]),
         inArray(
           a.folkPersonLinkId,
           open.map((i) => i.folkPersonLinkId),
@@ -242,32 +261,35 @@ export async function pendingReplies(
     group.push(row);
     byPerson.set(row.folkPersonLinkId, group);
   }
+  // Exclude dismissed messages before ranking. Otherwise an older dismissed
+  // thread match can hide a new unmatched LinkedIn message on the same invite.
+  const dismissed = new Set(
+    (
+      await db
+        .select({ id: s.auditEvents.entityId })
+        .from(s.auditEvents)
+        .where(
+          and(
+            eq(s.auditEvents.action, dismissedAction),
+            eq(s.auditEvents.outcome, "succeeded"),
+            inArray(
+              sql<string>`split_part(${s.auditEvents.entityId}, ':', 1)`,
+              open.map((i) => i.id),
+            ),
+          ),
+        )
+    ).map((row) => row.id),
+  );
   for (const i of open) {
     const reply = matchReply(
       i,
       byId.get(i.eventId)!,
-      byPerson.get(i.folkPersonLinkId) ?? [],
+      (byPerson.get(i.folkPersonLinkId) ?? []).filter(
+        (a) => !dismissed.has(i.id + ":" + a.id),
+      ),
       now,
     );
     if (reply) result.set(i.id, reply);
-  }
-  // A dismissal only applies to this message on this invitation. A later
-  // reply must be reviewed even if it has exactly the same wording.
-  if (result.size) {
-    const dismissed = await db
-      .select({ id: s.auditEvents.entityId })
-      .from(s.auditEvents)
-      .where(
-        and(
-          eq(s.auditEvents.action, dismissedAction),
-          eq(s.auditEvents.outcome, "succeeded"),
-          inArray(
-            s.auditEvents.entityId,
-            [...result].map(([id, r]) => id + ":" + r.activityId),
-          ),
-        ),
-      );
-    for (const { id } of dismissed) if (id) result.delete(id.split(":")[0]);
   }
   return result;
 }
