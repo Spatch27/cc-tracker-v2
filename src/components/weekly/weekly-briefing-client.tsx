@@ -60,6 +60,7 @@ export function WeeklyBriefingClient({
   const [selectedOwner, setSelectedOwner] = useState<string>(
     initialData.ownerUserId,
   );
+  const [editingPlan, setEditingPlan] = useState(false);
   const [loadingOwner, setLoadingOwner] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [notice, setNotice] = useState<{
@@ -230,7 +231,7 @@ export function WeeklyBriefingClient({
                 <button
                   key={f.id}
                   type="button"
-                  disabled={loadingOwner}
+                  disabled={loadingOwner || editingPlan} title={editingPlan ? "Save or cancel the commitment before switching founders" : undefined}
                   onClick={() => void loadOwnerBriefing(f.id)}
                   className={`rounded-md px-3 py-1.5 font-medium transition-colors ${
                     isSelected
@@ -244,7 +245,7 @@ export function WeeklyBriefingClient({
             })}
             <button
               type="button"
-              disabled={loadingOwner}
+              disabled={loadingOwner || editingPlan} title={editingPlan ? "Save or cancel the commitment before switching founders" : undefined}
               onClick={() => void loadOwnerBriefing("all")}
               className={`rounded-md px-3 py-1.5 font-medium transition-colors ${
                 selectedOwner === "all"
@@ -282,7 +283,7 @@ export function WeeklyBriefingClient({
         </div>
       </div>
 
-      {currentFounderUserId && <WeeklyPlan data={data} founder={currentFounderUserId} />}
+      {currentFounderUserId && <div inert={loadingOwner}><WeeklyPlan data={data} founder={currentFounderUserId} onEditingChange={setEditingPlan} /></div>}
 
       {!!data.breakfastReplies?.length && (
         <section className="space-y-2 rounded-xl border border-border bg-surface p-4 text-sm">

@@ -105,9 +105,11 @@ function candidates(d: WeeklyBriefingPayload, ownerId: string): Candidate[] {
 export function WeeklyPlan({
   data,
   founder,
+  onEditingChange,
 }: {
   data: WeeklyBriefingPayload;
   founder: string;
+  onEditingChange: (editing: boolean) => void;
 }) {
   const [plan, setPlan] = useState<Plan>();
   const [reload, setReload] = useState(0);
@@ -117,6 +119,11 @@ export function WeeklyPlan({
   const [view, setView] = useState("all");
   const [selected, setSelected] = useState("");
   const [draft, setDraft] = useState<Candidate | Row>();
+  const isEditing = !!draft;
+  useEffect(() => {
+    onEditingChange(isEditing);
+    return () => onEditingChange(false);
+  }, [isEditing, onEditingChange]);
   const [filter, setFilter] = useState("");
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState("");
