@@ -102,6 +102,178 @@ beforeEach(async () => {
     .returning();
   unlinked = "warm:" + rows[1].id;
 });
+
+const companySample = async () => {
+  const [c] = await db.select().from(s.folkCompaniesLink);
+  return {
+    prospectId: "company:" + c.id,
+    kind: "announcement",
+    author: "Example",
+    publishedAt: time(24),
+    observedAt: time(1),
+    summary: "A division appointed an agency",
+    interpretation: "Explore brand coordination",
+    sourceUrl: "https://example.org/news",
+    company: {
+      division: "Home",
+      decisionMakerId: person,
+      remit: "different_division",
+      remitEvidence: "Contact heads Commercial",
+    },
+  };
+};
+it("separates web-only company research from personal evidence and restricts ownership", async () => {
+  const item = await companySample();
+  const other = second;
+  const personal = (name: string, args: unknown) =>
+    runProspectTool(db, agent, name, args, now, owner);
+  expect(await personal(list, { list: "company" })).toMatchObject({
+    channel: "web",
+    items: [{ prospectId: item.prospectId, contacts: [{ id: person }] }],
+  });
+  await expect(
+    runProspectTool(db, agent, submit, item, now, other),
+  ).rejects.toThrow(/inactive/);
+  await expect(
+    personal(submit, { ...item, kind: "linkedin_post" }),
+  ).rejects.toThrow(/web/);
+  await expect(
+    personal(submit, { ...item, interpretation: undefined }),
+  ).rejects.toThrow(/interpretation/);
+  expect(
+    await personal("batch_submit_prospect_findings", {
+      items: [
+        { ...item, company: { ...item.company, decisionMakerId: other } },
+        item,
+        item,
+      ],
+    }),
+  ).toMatchObject({
+    results: [
+      { status: "error" },
+      { status: "created" },
+      { status: "duplicate" },
+    ],
+  });
+  const data = {
+    prospectId: item.prospectId,
+    channel: "web",
+    runId: "test",
+    status: "complete",
+    findingCount: 1,
+    checkedAt: time(1),
+  };
+  await expect(
+    personal(check, { ...data, channel: "linkedin" }),
+  ).rejects.toThrow(/web/);
+  await personal(check, data);
+  expect(await personal(read, { prospectId: key })).toMatchObject({
+    items: [],
+    checks: [],
+  });
+  expect(await sharedThemes(db, owner, now, owner)).toMatchObject({
+    covered: 0,
+    coverage: { checked: 0 },
+    companyCoverage: { checked: 1 },
+    companyReviews: [
+      {
+        warmRoutes: [],
+        reports: [{ company: { remit: "different_division" } }],
+      },
+    ],
+  });
+  await db.update(s.folkPeopleLink).set({ contactSuppressed: true });
+  expect(await sharedThemes(db, owner, now, owner)).toMatchObject({
+    companyReviews: [
+      { warmRoutes: [], reports: [{ company: { remit: "unverified" } }] },
+    ],
+  });
+  await db.update(s.goldAccounts).set({ holdUntil: new Date(time(-24)) });
+  expect(await personal(list, { list: "company" })).toMatchObject({ total: 0 });
+  await expect(personal(read, { prospectId: item.prospectId })).rejects.toThrow(
+    /inactive/,
+  );
+});
+it("supports company-only evidence and counts only explicit founder outcomes after planning", async () => {
+  vi.stubEnv("ALLOWED_FOUNDER_EMAILS", "test@example.org");
+  try {
+    const item = await companySample();
+    await db.delete(s.goldAccountContacts);
+    const { id } = (await call(submit, {
+      ...item,
+      company: {
+        division: "Home",
+        remit: "unverified",
+        remitEvidence: "No named owner",
+      },
+    })) as { id: string };
+    const result = await runWeeklyTool(
+      db,
+      "get_weekly_opportunities",
+      { kind: "research" },
+      now,
+      owner,
+    );
+    expect(result).toMatchObject({
+      items: [{ scope: "company", warmRoutes: [{ id: person }] }],
+      researchImpact: { planned: 0 },
+    });
+    const fields = {
+      week: planWeeks(now).current,
+      ownerId: owner,
+      action: "Check",
+      subject: "Home",
+      outcome: "Meeting",
+      status: "waiting",
+      evidence: "Asked",
+    };
+    const create = {
+      ...fields,
+      mode: "create",
+      source: "research",
+      sourceId: id,
+    };
+    await expect(
+      saveCommitment(db, owner, { ...create, researchOutcome: "meeting" }, now),
+    ).rejects.toThrow(/moved/);
+    const row = await saveCommitment(db, owner, create, now);
+    expect(await saveCommitment(db, owner, create, now)).toBeNull();
+    expect((await sharedThemes(db, owner, now)).impact).toMatchObject({
+      planned: 1,
+      meetings: 0,
+    });
+    await saveCommitment(
+      db,
+      owner,
+      {
+        ...fields,
+        mode: "edit",
+        id: row!.id,
+        revision: 1,
+        status: "moved",
+        evidence: "Met director",
+        researchOutcome: "meeting",
+      },
+      now,
+    );
+    const later = new Date(+now + 32 * 86400000);
+    expect(await sharedThemes(db, owner, later)).toMatchObject({
+      companyReviews: [],
+      impact: { planned: 1, meetings: 1, conversations: 0, opportunities: 0 },
+    });
+    await expect(
+      saveCommitment(
+        db,
+        owner,
+        { ...create, week: planWeeks(later).current },
+        later,
+      ),
+    ).rejects.toThrow(/current research/);
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
 const call = (name: string, args: unknown = {}, id = agent) =>
   runProspectTool(db, id, name, args, now);
 const finding = () => ({

@@ -712,6 +712,7 @@ export const weeklyCommitments = pgTable("weekly_commitments", {
   subject: text("subject").notNull(),
   action: text("action").notNull(),
   outcome: text("outcome").notNull(),
+  researchOutcome: text("research_outcome"),
   status: text("status").notNull().default("open"),
   evidence: text("evidence").notNull().default(""),
   revision: integer("revision").notNull().default(1),
@@ -724,6 +725,12 @@ export const weeklyCommitments = pgTable("weekly_commitments", {
 ]);
 
 export interface ProspectAssessment {
+  company?: {
+    division: string;
+    decisionMakerId?: string;
+    remit: "confirmed" | "unverified" | "different_division";
+    remitEvidence: string;
+  };
   signal?: "job_move" | "reconnection" | "commercial";
   observedAt: string;
   summary: string;
@@ -732,7 +739,7 @@ export interface ProspectAssessment {
   commentAngle?: string;
 }
 
-// The prospect key is a tracker ID with an explicit person: or warm: namespace.
+// The prospect key is a tracker ID with an explicit company:, person: or warm: namespace.
 // This keeps provisional Warm records distinct until a founder links them.
 export const prospectFindings = pgTable("prospect_findings", {
   id: uuid("id").defaultRandom().primaryKey(),

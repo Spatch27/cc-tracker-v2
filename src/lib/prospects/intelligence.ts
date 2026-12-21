@@ -6,7 +6,7 @@ import { directory, linkedinHost, watchlist } from "./watchlist";
 
 const day = 86400000;
 const text = (max: number) => z.string().trim().min(1).max(max);
-const key = z.string().regex(/^(person|warm):[0-9a-f-]{36}$/);
+const key = z.string().regex(/^(person|warm|company):[0-9a-f-]{36}$/);
 const channel = z.enum(["linkedin", "web"]);
 const date = z.string().datetime({ offset: true });
 const page = { limit: z.number().int().min(1).max(100).default(25) };
@@ -14,9 +14,9 @@ const watch = z
   .object({
     ...page,
     after: key.optional(),
-    channel: channel.default("linkedin"),
+    channel: channel.optional(),
     ownerId: z.string().uuid().optional(),
-    list: z.enum(["warm", "gold", "breakfast"]).optional(),
+    list: z.enum(["warm", "gold", "breakfast", "company"]).optional(),
     withProfile: z.boolean().optional(),
   })
   .strict();
@@ -41,6 +41,15 @@ const finding = z
     observedAt: date,
     relevantUntil: date.optional(),
     signal: z.enum(["job_move", "reconnection", "commercial"]).optional(),
+    company: z
+      .object({
+        division: text(160),
+        decisionMakerId: z.string().uuid().optional(),
+        remit: z.enum(["confirmed", "unverified", "different_division"]),
+        remitEvidence: text(500),
+      })
+      .strict()
+      .optional(),
     summary: text(1500),
     interpretation: text(1000).optional(),
     themes: z.array(text(70)).max(10).default([]),
@@ -117,7 +126,7 @@ export function canonicalSource(raw: string, post: boolean) {
 }
 type Directory = Awaited<ReturnType<typeof directory>>;
 function validTarget(d: Directory, id: string) {
-  if (!d.targets.has(id))
+  if (!d.targets.has(id) && !d.companies.has(id))
     throw new Invalid("Unknown or inactive prospect. Refresh the watchlist.");
 }
 async function storeFinding(
@@ -129,6 +138,28 @@ async function storeFinding(
 ) {
   const v = parse(finding, args);
   validTarget(d, v.prospectId);
+  const company = d.companies.get(v.prospectId);
+  if (company) {
+    const a = v.company;
+    if (
+      !a ||
+      !v.interpretation ||
+      v.kind === "linkedin_post" ||
+      v.commentAngle ||
+      (v.signal && v.signal !== "commercial")
+    )
+      throw new Invalid(
+        "Company findings require web evidence, division, remit and commercial interpretation.",
+      );
+    if (
+      (a.decisionMakerId || a.remit !== "unverified") &&
+      !company.contacts.some((p) => p.id === a.decisionMakerId)
+    )
+      throw new Invalid(
+        "Select a current mapped contact or leave the remit unverified.",
+      );
+  } else if (v.company)
+    throw new Invalid("Use a company watchlist ID for company research.");
   const publishedAt = new Date(v.publishedAt),
     observed = new Date(v.observedAt);
   const relevantUntil = v.relevantUntil
@@ -152,6 +183,7 @@ async function storeFinding(
     [agentId]: {
       observedAt: observed.toISOString(),
       signal: v.signal,
+      company: v.company,
       summary: v.summary,
       interpretation: v.interpretation,
       themes: [...new Set(v.themes)],
@@ -195,6 +227,8 @@ async function recordCheck(
   now: Date,
 ) {
   const v = parse(check, args);
+  if (v.prospectId.startsWith("company:") && v.channel !== "web")
+    throw new Invalid("Company checks are web only.");
   const checkedAt = new Date(v.checkedAt);
   if (
     checkedAt > now ||
@@ -277,7 +311,7 @@ async function intelligence(
     .orderBy(desc(t.checkedAt), t.id)
     .limit(10);
   return {
-    prospect: d.targets.get(v.prospectId),
+    prospect: d.targets.get(v.prospectId) ?? d.companies.get(v.prospectId),
     checks: checks.map((c) => ({
       ...c,
       provisional: c.prospectId.startsWith("warm:"),
@@ -349,8 +383,21 @@ export async function runProspectTool(
     )
       throw new Invalid("This connection is restricted to its founder.");
     switch (name) {
-      case "get_prospect_watchlist":
-        return await watchlist(db, now, parse(watch, args), boundOwner);
+      case "get_prospect_watchlist": {
+        const options = parse(watch, args);
+        const company = options.list === "company";
+        if (company && (options.channel === "linkedin" || options.withProfile))
+          throw new Invalid("Company checks are web only.");
+        return await watchlist(
+          db,
+          now,
+          {
+            ...options,
+            channel: options.channel ?? (company ? "web" : "linkedin"),
+          },
+          boundOwner,
+        );
+      }
       case "submit_prospect_finding":
         return await storeFinding(
           db,

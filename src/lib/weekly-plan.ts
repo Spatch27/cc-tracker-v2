@@ -1,6 +1,7 @@
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 import { schema, type AppDatabase } from "@/db";
+import { directory } from "./prospects/watchlist";
 import { requireAvailablePost } from "@/lib/prospects/research";
 import { parseAllowedEmails } from "@/lib/auth";
 import { planWeeks } from "./plan-weeks";
@@ -40,9 +41,15 @@ async function suppressedSources(db: AppDatabase) {
       eq(finding.prospectId, sql`'person:' || ${person.id}::text`),
     )
     .where(
-      and(eq(table.source, "linkedin"), eq(person.contactSuppressed, true)),
+      and(
+        inArray(table.source, ["linkedin", "research"]),
+        eq(person.contactSuppressed, true),
+      ),
     );
-  for (const post of posts) blocked.add("linkedin:" + post.id);
+  for (const post of posts) {
+    blocked.add("linkedin:" + post.id);
+    blocked.add("research:" + post.id);
+  }
   return blocked;
 }
 
@@ -54,10 +61,30 @@ export async function readPlan(db: AppDatabase, now = new Date()) {
     .where(inArray(table.week, [weeks.current, weeks.previous]))
     .orderBy(asc(table.createdAt));
   const blocked = await suppressedSources(db);
+  const ids = rows.flatMap((r) =>
+    r.source === "research" && r.sourceId ? [r.sourceId] : [],
+  );
+  const f = schema.prospectFindings;
+  const findings = ids.length
+    ? await db
+        .select({
+          id: f.id,
+          url: f.sourceUrl,
+          until: f.relevantUntil,
+          author: f.author,
+        })
+        .from(f)
+        .where(inArray(f.id, ids))
+    : [];
+
   return {
     ...weeks,
     rows: rows.map((row) => ({
       ...row,
+      research:
+        row.source === "research"
+          ? findings.find((f) => f.id === row.sourceId)
+          : undefined,
       suppressed: blocked.has(row.source + ":" + row.sourceId),
     })),
   };
@@ -72,6 +99,9 @@ const change = z.object({
   action: required,
   outcome: required,
   status: z.enum(["open", "waiting", "moved", "parked"]),
+  researchOutcome: z
+    .enum(["", "conversation", "meeting", "opportunity"])
+    .optional(),
   evidence: z.string().trim().max(1000),
 });
 const input = z.discriminatedUnion("mode", [
@@ -86,6 +116,7 @@ const input = z.discriminatedUnion("mode", [
         "breakfast",
         "manual",
         "linkedin",
+        "research",
       ]),
       sourceId: z.string().uuid().nullable(),
     })
@@ -120,7 +151,44 @@ export async function saveCommitment(
     )
   )
     throw new PlanInputError("Select an active founder.");
+  const prior =
+    v.mode === "edit"
+      ? (await db.select().from(table).where(eq(table.id, v.id)))[0]
+      : undefined;
+  const source = v.mode === "edit" ? prior : v;
+  if (
+    v.researchOutcome &&
+    (v.status !== "moved" ||
+      !["research", "linkedin"].includes(source?.source ?? ""))
+  )
+    throw new PlanInputError(
+      "Record a research outcome only for a moved research commitment.",
+    );
+  if (
+    source?.source === "research" &&
+    (v.mode === "create" || prior?.ownerId !== v.ownerId)
+  ) {
+    const f = schema.prospectFindings;
+    if (!source.sourceId) throw new PlanInputError("Select a finding.");
+    const [row] = await db.select().from(f).where(eq(f.id, source.sourceId));
+    const d = await directory(db, now);
+    const p = d.targets.get(row?.prospectId);
+    if (
+      !row ||
+      row.relevantUntil <= now ||
+      row.publishedAt > now ||
+      !(
+        d.companies.get(row.prospectId)?.ownerId === v.ownerId ||
+        (p?.identity === "linked" &&
+          p.memberships.some((m) => m.ownerId === v.ownerId || m.shared))
+      )
+    )
+      throw new PlanInputError(
+        "Select current research available to this founder.",
+      );
+  }
   const fields = {
+    researchOutcome: v.researchOutcome || null,
     ownerId: v.ownerId,
     subject: v.subject,
     action: v.action,
@@ -149,7 +217,7 @@ export async function saveCommitment(
         if (!past || past.status === "moved")
           throw new PlanInputError("Invalid carry-over.");
       }
-    } else {
+    } else if (v.source !== "research") {
       if (!v.sourceId) throw new PlanInputError("Missing source.");
       const source = sources[v.source];
       const [row] = await db
@@ -177,7 +245,7 @@ export async function saveCommitment(
       .returning();
     return created ?? null;
   }
-  const [prior] = await db.select().from(table).where(eq(table.id, v.id));
+
   if (
     prior &&
     v.status !== "parked" &&

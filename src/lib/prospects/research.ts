@@ -277,7 +277,7 @@ export async function sharedThemes(
 ) {
   const start = new Date(+now - 90 * day);
   const c = s.prospectChecks;
-  const [{ targets }, rows, names, checks] = await Promise.all([
+  const [{ targets, companies }, rows, names, checks] = await Promise.all([
     directory(db, now, boundOwner),
     db
       .select()
@@ -310,6 +310,48 @@ export async function sharedThemes(
     (!!boundOwner ||
       owner === "all" ||
       target.memberships.some((m) => m.shared || m.ownerId === owner));
+  const companyOwner = boundOwner ?? (owner === "all" ? undefined : owner);
+  const allowedCompany = (id: string) => {
+    const c = companies.get(id);
+    return c && (!companyOwner || companyOwner === c.ownerId) ? c : undefined;
+  };
+  const companyChecks = checks.filter((c) => allowedCompany(c.prospectId));
+  const companyRows = rows.filter((r) => allowedCompany(r.prospectId));
+  const companyReviews = companyRows.flatMap((row) => {
+    const company = allowedCompany(row.prospectId)!;
+    const item = evidence(row, names);
+    if (!item.url || row.relevantUntil <= now) return [];
+    const reports = item.reports.map((r) => {
+      const assessment = r.company!;
+      const contact = company.contacts.find(
+        (c) => c.id === assessment.decisionMakerId,
+      );
+      return {
+        ...r,
+        company: {
+          ...assessment,
+          decisionMakerId: contact?.id,
+          contact: contact?.name,
+          remit: contact ? assessment.remit : ("unverified" as const),
+        },
+      };
+    });
+    return [
+      {
+        ...item,
+        url: item.url,
+        reports,
+        prospectId: row.prospectId,
+        companyId: company.companyId,
+        accountId: company.accountId,
+        ownerId: company.ownerId,
+        name: company.name,
+        warmRoutes: company.warmRoutes.filter(
+          (c) => !reports.some((r) => r.company.decisionMakerId === c.id),
+        ),
+      },
+    ];
+  });
   const attempted = new Set<string>(),
     completed = new Set<string>();
   let partial = 0,
@@ -441,7 +483,52 @@ export async function sharedThemes(
         b.sources - a.sources ||
         a.label.localeCompare(b.label),
     );
+  const eligible = rows
+    .filter(
+      (r) => visible(targets.get(r.prospectId)) || allowedCompany(r.prospectId),
+    )
+    .map((r) => r.id);
+  const w = s.weeklyCommitments;
+  const plans = eligible.length
+    ? await db
+        .select({
+          id: w.sourceId,
+          outcome: w.researchOutcome,
+          status: w.status,
+        })
+        .from(w)
+        .where(
+          and(
+            inArray(w.source, ["research", "linkedin"]),
+            inArray(w.sourceId, eligible),
+            companyOwner ? eq(w.ownerId, companyOwner) : undefined,
+          ),
+        )
+    : [];
+  const count = (outcome?: string) =>
+    new Set(
+      plans
+        .filter(
+          (p) => !outcome || (p.status === "moved" && p.outcome === outcome),
+        )
+        .map((p) => p.id),
+    ).size;
   return {
+    impact: {
+      days: 90,
+      findings: eligible.length,
+      planned: count(),
+      conversations: count("conversation"),
+      meetings: count("meeting"),
+      opportunities: count("opportunity"),
+    },
+    companyCoverage: {
+      days: 90,
+      attempted: companyChecks.length,
+      checked: companyChecks.filter((c) => c.status === "complete").length,
+      withFindings: new Set(companyRows.map((r) => r.prospectId)).size,
+    },
+    companyReviews,
     covered: covered.size,
     themes,
     reviews,

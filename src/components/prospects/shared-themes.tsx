@@ -30,10 +30,18 @@ export function SharedThemePanel({
   owner,
   onPlan,
   onReview,
+  planned,
 }: {
   owner: string;
   onPlan: (label: string) => void;
-  onReview: (subject: string, action: string, outcome: string) => void;
+  onReview: (
+    subject: string,
+    action: string,
+    outcome: string,
+    id: string,
+    ownerId?: string,
+  ) => void;
+  planned: (id: string) => boolean;
 }) {
   const [data, setData] = useState<SharedThemes | null>();
   const [maxReviews, setMaxReviews] = useState(3);
@@ -98,6 +106,113 @@ export function SharedThemePanel({
             Linked prospects only. Checked means at least one channel’s latest
             check was complete. Findings include older evidence within 90 days.
           </p>
+          <details className="text-sm rounded-lg bg-background p-3">
+            <summary className="cursor-pointer">
+              Research outcomes · {data.impact.planned} of{" "}
+              {data.impact.findings} findings planned
+            </summary>
+            <p className="my-2">
+              {data.impact.conversations} conversations · {data.impact.meetings}{" "}
+              meetings · {data.impact.opportunities} opportunities
+            </p>
+            <p className="text-xs text-muted">
+              Distinct findings published in the last 90 days, including expired
+              evidence. Outcomes are marked by founders. A finding can
+              contribute to more than one outcome across weeks.
+            </p>
+          </details>
+          <h4 className="font-medium">
+            Company research · {data.companyReviews.length}
+          </h4>
+          <p className="text-xs text-muted">
+            {data.companyCoverage.checked} companies checked ·{" "}
+            {data.companyCoverage.withFindings} with findings in 90 days
+          </p>
+          {data.companyReviews.slice(0, maxReviews).map((item) => (
+            <article
+              key={item.id}
+              className="rounded-lg border border-border p-4 space-y-3 [overflow-wrap:anywhere]"
+            >
+              <Link
+                href={"/gold-lists/" + item.accountId}
+                className="font-semibold hover:underline"
+              >
+                {item.name} →
+              </Link>
+              {item.reports.map((r, i) => (
+                <div key={i} className="space-y-2">
+                  <p>
+                    <strong>{r.company.division}</strong> · {r.summary}
+                  </p>
+                  <p className="text-muted">
+                    <strong>Why it may matter</strong> · {r.interpretation}
+                  </p>
+                  <p
+                    className={
+                      r.company.remit === "confirmed"
+                        ? "text-muted"
+                        : "text-warning"
+                    }
+                  >
+                    {r.company.contact || "Decision-maker"} ·{" "}
+                    {r.company.remit === "confirmed"
+                      ? "Remit supported by source"
+                      : r.company.remit === "different_division"
+                        ? "Different division"
+                        : "Remit unverified"}{" "}
+                    · {r.company.remitEvidence}
+                  </p>
+                </div>
+              ))}
+              <p className="text-sm">
+                Possible introductions ·{" "}
+                {item.warmRoutes.length
+                  ? item.warmRoutes.map((c) => (
+                      <Link
+                        key={c.id}
+                        href={"/contacts/" + c.id}
+                        className="mr-3 text-accent"
+                      >
+                        {c.name} ↗
+                      </Link>
+                    ))
+                  : "No current Warm List route"}
+              </p>
+              <div className="flex flex-wrap justify-between items-center gap-2 text-xs">
+                <span>
+                  <a
+                    href={item.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-accent"
+                  >
+                    {item.author} ↗
+                  </a>{" "}
+                  · {dateLabel(item.published)} · Review by{" "}
+                  {dateLabel(item.until)}
+                </span>
+                <button
+                  className="rounded-lg bg-accent px-3 py-2 font-semibold text-black"
+                  onClick={() =>
+                    onReview(
+                      item.name + " · " + item.reports[0].company.division,
+                      "Check who owns this development and review possible introductions",
+                      "Identify the right person and agree a reason for a conversation",
+                      item.id,
+                      item.ownerId,
+                    )
+                  }
+                >
+                  {planned(item.id) ? "View commitment" : "Add to plan"}
+                </button>
+              </div>
+            </article>
+          ))}
+          {data.companyReviews.length > maxReviews && (
+            <button onClick={() => setMaxReviews((n) => n + 5)}>
+              Show more companies
+            </button>
+          )}
           <h4 className="font-medium">
             Research to review · {data.reviews.length}
           </h4>
@@ -153,10 +268,15 @@ export function SharedThemePanel({
                   <button
                     className="rounded-lg bg-accent px-3 py-2 font-semibold text-black"
                     onClick={() =>
-                      onReview(item.name + " · " + label, action, outcome)
+                      onReview(
+                        item.name + " · " + label,
+                        action,
+                        outcome,
+                        item.id,
+                      )
                     }
                   >
-                    Add to plan
+                    {planned(item.id) ? "View commitment" : "Add to plan"}
                   </button>
                 </div>
               </article>

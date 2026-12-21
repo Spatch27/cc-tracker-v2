@@ -59,6 +59,22 @@ const finding = {
       description:
         "Facts visible in the source. Do not infer employer or buying intent.",
     },
+    company: {
+      type: "object",
+      additionalProperties: false,
+      description:
+        "Required only for company IDs. Include interpretation explaining relevance to Committed Citizens. Use unverified unless the source supports remit. Copy decisionMakerId from contacts[].id for confirmed or different_division.",
+      properties: {
+        division: short,
+        decisionMakerId: { type: "string", format: "uuid" },
+        remit: {
+          type: "string",
+          enum: ["confirmed", "unverified", "different_division"],
+        },
+        remitEvidence: short,
+      },
+      required: ["division", "remit", "remitEvidence"],
+    },
     interpretation: {
       ...short,
       maxLength: 1000,
@@ -109,13 +125,16 @@ export const prospectTools: McpToolDefinition[] = [
     name: "get_prospect_watchlist",
     requiredScope: "read:context",
     description:
-      "List active Gold contacts, Warm prospects and breakfast guests. Page with nextCursor as after. Last successful check is specific to the requested channel (default linkedin). Do not guess identities for unlinked prospects.",
+      "Use list company for active Gold companies (web only). Company news belongs on company IDs even when a contact is known. List active Gold contacts, Warm prospects and breakfast guests. Page with nextCursor as after. Last successful check is specific to the requested channel (default linkedin). Do not guess identities for unlinked prospects.",
     inputSchema: {
       type: "object",
       properties: {
         channel,
         ownerId,
-        list: { type: "string", enum: ["gold", "warm", "breakfast"] },
+        list: {
+          type: "string",
+          enum: ["gold", "warm", "breakfast", "company"],
+        },
         withProfile: {
           type: "boolean",
           description: "Only return prospects with a LinkedIn profile link.",

@@ -76,10 +76,18 @@ export async function directory(
         company: g.folkCompanyLinkId,
         hold: g.holdUntil,
         person: c.folkPersonLinkId,
+        name: s.folkCompaniesLink.name,
       })
       .from(g)
-      .innerJoin(c, eq(c.goldAccountId, g.id))
-      .where(and(eq(g.status, "active"), eq(c.coverageStatus, "mapped"))),
+      .innerJoin(
+        s.folkCompaniesLink,
+        eq(g.folkCompanyLinkId, s.folkCompaniesLink.id),
+      )
+      .leftJoin(
+        c,
+        and(eq(c.goldAccountId, g.id), eq(c.coverageStatus, "mapped")),
+      )
+      .where(eq(g.status, "active")),
     db
       .select({
         id: w.id,
@@ -181,6 +189,48 @@ export async function directory(
   }
   for (const [key, p] of targets)
     if (!p.memberships.length) targets.delete(key);
+  type Contact = { id: string; name: string; role: string | null };
+  const companies = new Map<
+    string,
+    {
+      prospectId: string;
+      name: string;
+      ownerId: string;
+      companyId: string;
+      accountId: string;
+      contacts: Contact[];
+      warmRoutes: Contact[];
+    }
+  >();
+  for (const x of gold) {
+    if (isAccountOnHold(x.hold, now) || (boundOwner && x.owner !== boundOwner))
+      continue;
+    const prospectId = "company:" + x.company;
+    if (!companies.has(prospectId))
+      companies.set(prospectId, {
+        prospectId,
+        name: x.name,
+        ownerId: x.owner,
+        companyId: x.company,
+        accountId: x.id,
+        contacts: [],
+        warmRoutes: [],
+      });
+  }
+  for (const p of people) {
+    const company = companies.get("company:" + p.companyId);
+    const target = targets.get("person:" + p.id);
+    if (!company || !target) continue;
+    const contact = { id: p.id, name: p.name, role: p.role };
+    if (target.memberships.some((m) => m.list === "gold"))
+      company.contacts.push(contact);
+    if (
+      target.memberships.some(
+        (m) => m.list === "warm" && m.ownerId === company.ownerId,
+      )
+    )
+      company.warmRoutes.push(contact);
+  }
   if (boundOwner) {
     // A shared membership is context, not a research assignment.
     const w = s.weeklyCommitments;
@@ -203,11 +253,12 @@ export async function directory(
     }
     return {
       targets,
+      companies,
       aliases,
       founders: founders.filter((f) => f.id === boundOwner),
     };
   }
-  return { targets, aliases, founders };
+  return { targets, companies, aliases, founders };
 }
 export async function watchlist(
   db: AppDatabase,
@@ -222,22 +273,28 @@ export async function watchlist(
   },
   boundOwner?: string,
 ) {
-  const { targets, founders } = await directory(db, now, boundOwner);
-  const matches = [...targets.values()]
-    .filter(
-      (p) =>
-        (!options.withProfile || p.linkedinUrl) &&
-        p.memberships.some(
-          (m) =>
-            (!options.list || m.list === options.list) &&
-            (boundOwner
-              ? m.ownerId === boundOwner ||
-                p.researchBasis === "weekly_commitment" ||
-                (!options.list && p.researchBasis === "owned")
-              : !options.ownerId || m.shared || m.ownerId === options.ownerId),
-        ),
-    )
-    .sort((a, b) => (a.prospectId < b.prospectId ? -1 : 1));
+  const { targets, companies, founders } = await directory(db, now, boundOwner);
+  const matches = (
+    options.list === "company"
+      ? [...companies.values()].filter(
+          (c) => !options.ownerId || options.ownerId === c.ownerId,
+        )
+      : [...targets.values()].filter(
+          (p) =>
+            (!options.withProfile || p.linkedinUrl) &&
+            p.memberships.some(
+              (m) =>
+                (!options.list || m.list === options.list) &&
+                (boundOwner
+                  ? m.ownerId === boundOwner ||
+                    p.researchBasis === "weekly_commitment" ||
+                    (!options.list && p.researchBasis === "owned")
+                  : !options.ownerId ||
+                    m.shared ||
+                    m.ownerId === options.ownerId),
+            ),
+        )
+  ).sort((a, b) => (a.prospectId < b.prospectId ? -1 : 1));
   const rest = matches.filter(
     (p) => !options.after || p.prospectId > options.after,
   );

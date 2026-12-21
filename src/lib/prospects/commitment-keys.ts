@@ -9,11 +9,11 @@ export async function prospectKeys(db: AppDatabase, rows: Row[]) {
       r.source === kind && r.sourceId && !r.suppressed ? [r.sourceId] : [],
     );
   await Promise.all(
-    (["warm", "invitation", "followup", "linkedin"] as const).map(
+    (["warm", "invitation", "followup", "linkedin", "research"] as const).map(
       async (kind) => {
         const selected = ids(kind);
         if (!selected.length) return;
-        if (kind === "linkedin") {
+        if (kind === "linkedin" || kind === "research") {
           const f = s.prospectFindings;
           for (const r of await db
             .select({ id: f.id, key: f.prospectId })

@@ -25,6 +25,7 @@ const labels: Record<string, string> = {
   breakfast: "CMO Breakfast",
   invitation: "Breakfast chase",
   manual: "Other",
+  research: "Research",
   linkedin: "LinkedIn post",
 };
 const statuses: Record<string, string> = {
@@ -200,6 +201,10 @@ export function WeeklyPlan({
     r.source === "linkedin"
       ? posts.context.find((x) => x.id === r.sourceId)
       : undefined;
+  const expiredResearch =
+    active?.source === "research" &&
+    (!active.research ||
+      new Date(active.research.until) <= new Date(data.generatedAt));
   const activePost = active && postFor(active);
   const options = candidates(data, owner);
   const choices = options.filter((c) =>
@@ -426,6 +431,26 @@ export function WeeklyPlan({
               ))}
             </select>
           </label>
+          {status === "moved" &&
+            ["research", "linkedin"].includes(draft.source) && (
+              <label>
+                Research outcome
+                <select
+                  className={input}
+                  name="researchOutcome"
+                  defaultValue={
+                    "researchOutcome" in draft
+                      ? (draft.researchOutcome ?? "")
+                      : ""
+                  }
+                >
+                  <option value="">Other progress</option>
+                  <option value="conversation">Conversation</option>
+                  <option value="meeting">Meeting</option>
+                  <option value="opportunity">Commercial opportunity</option>
+                </select>
+              </label>
+            )}
           <label>
             {status === "moved"
               ? "What changed for the client?"
@@ -556,17 +581,36 @@ export function WeeklyPlan({
               <SharedThemePanel
                 key={data.ownerUserId + data.generatedAt + reload}
                 owner={data.ownerUserId}
-                onReview={(subject, action, outcome) =>
+                planned={(id) =>
+                  current.some(
+                    (r) =>
+                      r.source === "research" &&
+                      r.sourceId === id &&
+                      visible(r),
+                  )
+                }
+                onReview={(subject, action, outcome, id, accountOwner) => {
+                  const linked = current.find(
+                    (r) =>
+                      r.source === "research" &&
+                      r.sourceId === id &&
+                      visible(r),
+                  );
+                  if (linked) {
+                    setSelected(linked.id);
+                    setTab("Plan");
+                    return;
+                  }
                   start({
-                    source: "manual",
-                    sourceId: null,
-                    ownerId: owner,
+                    source: "research",
+                    sourceId: id,
+                    ownerId: accountOwner ?? owner,
                     subject,
                     action,
                     outcome,
                     hint: "",
-                  })
-                }
+                  });
+                }}
                 onPlan={(label) =>
                   start({
                     source: "manual",
@@ -768,6 +812,22 @@ export function WeeklyPlan({
                     Do not contact · Park this commitment.
                   </p>
                 )}
+                {active.research && (
+                  <a
+                    className="block text-sm text-accent"
+                    href={active.research.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    {active.research.author} ↗{" "}
+                    {expiredResearch ? " · Evidence expired" : ""}
+                  </a>
+                )}
+                {active.researchOutcome && (
+                  <p className="text-sm">
+                    Research outcome · {active.researchOutcome}
+                  </p>
+                )}
                 {active.evidence && (
                   <div>
                     <p className="mb-1 flex items-center gap-1 text-xs text-muted">
@@ -788,6 +848,7 @@ export function WeeklyPlan({
                         disabled={
                           active.suppressed ||
                           !!existing(active) ||
+                          expiredResearch ||
                           (active.source === "linkedin" && !activePost?.live)
                         }
                         onClick={() =>
@@ -807,11 +868,13 @@ export function WeeklyPlan({
                       >
                         {active.suppressed
                           ? "Do not contact"
-                          : active.source === "linkedin" && !activePost?.live
-                            ? "Post unavailable"
-                            : existing(active)
-                              ? "Already planned"
-                              : "Carry into this week"}
+                          : expiredResearch
+                            ? "Evidence expired"
+                            : active.source === "linkedin" && !activePost?.live
+                              ? "Post unavailable"
+                              : existing(active)
+                                ? "Already planned"
+                                : "Carry into this week"}
                       </button>
                     )
                   ) : (

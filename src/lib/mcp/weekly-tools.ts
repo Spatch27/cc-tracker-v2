@@ -59,7 +59,7 @@ export const weeklyTools = [
   {
     name: "get_weekly_opportunities",
     description:
-      "Read current relationship opportunities, LinkedIn posts awaiting review, individual research for review (kind research) and shared research themes. Verify job moves before any outreach. Suggestions only. Themes do not establish intent. Follow nextOffset.",
+      "Read current relationship opportunities, LinkedIn posts awaiting review, person and company research for review (kind research) and shared research themes. Verify job moves before any outreach. Suggestions only. Themes do not establish intent. Follow nextOffset.",
     requiredScope: "read:context",
     inputSchema: {
       type: "object",
@@ -246,10 +246,26 @@ export async function runWeeklyTool(
             ...item,
             kind: "research",
           }));
-    const items = [...relationships, ...linked, ...reviews, ...themes];
+    const companies =
+      kind === "theme"
+        ? []
+        : (research?.companyReviews ?? []).map((item) => ({
+            ...item,
+            kind: "research",
+            scope: "company",
+          }));
+    const items = [
+      ...relationships,
+      ...linked,
+      ...companies,
+      ...reviews,
+      ...themes,
+    ];
     return {
       ...context,
       incompleteHistoryCount: report?.incomplete ?? null,
+      researchImpact: research?.impact ?? null,
+      companyCoverage: research?.companyCoverage ?? null,
       researchCoverage: research?.covered ?? null,
       researchCoverageDetails: research?.coverage ?? null,
       ...page(items, input),
