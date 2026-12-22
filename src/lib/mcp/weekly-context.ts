@@ -1,7 +1,6 @@
 import { eq, inArray } from "drizzle-orm";
 import { schema as s, type AppDatabase } from "@/db";
 import { pendingReplies } from "../breakfasts/replies";
-import { directory } from "../prospects/watchlist";
 import type { Plan } from "../weekly-plan";
 import { withTasks, type TaskState } from "../weekly-tasks";
 
@@ -11,7 +10,6 @@ export async function breakfastHolds(
   rows: Row[],
   now: Date,
   owner: string,
-  bound?: string,
 ) {
   const i = s.breakfastInvitations;
   const [invitations, events] = await Promise.all([
@@ -29,7 +27,6 @@ export async function breakfastHolds(
   ]);
   const pending = await pendingReplies(db, invitations, events, now);
   if (!pending.size) return [];
-  const scoped = bound ? (await directory(db, now, bound)).targets : undefined;
   const people = await db
     .select({
       id: s.folkPeopleLink.id,
@@ -53,8 +50,8 @@ export async function breakfastHolds(
         (r) => r.source === "invitation" && r.sourceId === inv.id,
       );
       if (planned && owner !== "all" && planned.ownerId !== owner) return [];
-      if (scoped && !planned && !scoped.has("person:" + inv.folkPersonLinkId))
-        return [];
+      // Breakfast invitations are shared context. An unassigned reply hold
+      // must be visible to both founders, without assigning research or outreach.
       const person = people.find((p) => p.id === inv.folkPersonLinkId);
       if (!person || person.blocked || planned?.suppressed) return [];
       return [
@@ -98,7 +95,6 @@ export async function planContext(
   now: Date,
   today: string,
   previous: boolean,
-  bound?: string,
 ) {
   const [linked, holds] = await Promise.all([
     withTasks(db, { ...plan, rows }, owner, now),
@@ -108,7 +104,6 @@ export async function planContext(
           plan.rows.filter((r) => r.week === plan.current),
           now,
           owner,
-          bound,
         )
       : [],
   ]);

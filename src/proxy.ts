@@ -17,9 +17,15 @@ const isPublicRoute = createRouteMatcher([
 ]);
 
 const clerkHandler = clerkMiddleware(async (auth, req) => {
-  if (!isPublicRoute(req)) {
-    await auth.protect();
+  if (isPublicRoute(req)) return;
+  // Browser pages should lead signed-out visitors to our local sign-in page.
+  // Preserve Clerk's original protection for API and RPC calls.
+  const path = req.nextUrl.pathname;
+  const machineRoute = /^(?:\/api|\/trpc)(?:\/|$)/.test(path);
+  if (!machineRoute && !(await auth()).userId) {
+    return NextResponse.redirect(new URL("/sign-in", req.url));
   }
+  await auth.protect();
 });
 
 export function proxy(request: NextRequest, event: unknown) {

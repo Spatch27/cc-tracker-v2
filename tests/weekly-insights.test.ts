@@ -505,6 +505,35 @@ it("binds the founder across all weekly reads and leaves unassigned work out", a
     vi.unstubAllEnvs();
   }
 });
+it("shares an unassigned unanswered reply without sharing private Warm work or assigning it", async () => {
+  vi.stubEnv("ALLOWED_FOUNDER_EMAILS", "first@test.example,second@test.example");
+  try {
+    await warm({ sharedWithBothFounders: true, nextFollowUpDate: ago(1) });
+    const [w] = await db.select().from(s.warmListItems);
+    await touch(4, { bodyPreview: "Private conversation body" });
+    for (const founderId of [owner, other]) {
+      const risks = await runWeeklyTool(db, "get_weekly_risks", {}, now, founderId);
+      expect(risks.items).toEqual(expect.arrayContaining([
+        expect.objectContaining({ code: "REPLY", sourceId: w.id, ownerId: null }),
+      ]));
+      expect(JSON.stringify(risks)).not.toContain("Private conversation body");
+      expect(await runWeeklyTool(db, "get_weekly_plan", {}, now, founderId)).toMatchObject({ total: 0 });
+    }
+    await db.update(s.warmListItems).set({ sharedWithBothFounders: false });
+    const first = await runWeeklyTool(db, "get_weekly_risks", {}, now, owner);
+    expect(first.items).not.toEqual(expect.arrayContaining([
+      expect.objectContaining({ sourceId: w.id }),
+    ]));
+    await touch(2, { direction: "outbound" });
+    const second = await runWeeklyTool(db, "get_weekly_risks", {}, now, other);
+    expect(second.items).not.toEqual(expect.arrayContaining([
+      expect.objectContaining({ code: "REPLY", sourceId: w.id }),
+    ]));
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
 it("keeps confirmed edits per reviewer, respects other founders and plans the source only once", async () => {
   vi.stubEnv(
     "ALLOWED_FOUNDER_EMAILS",
@@ -749,6 +778,14 @@ it("shows a private-safe breakfast hold once and respects founder assignment", a
       activitySubtype: "genuine",
       bodyPreview: "Count me in. Private sample.",
     });
+    // The second founder has no owned membership or assigned work for this guest.
+    for (const founderId of [owner, other]) {
+      const shared = await runWeeklyTool(db, "get_weekly_risks", {}, now, founderId);
+      expect(shared).toMatchObject({ breakfastReplyCount: 1 });
+      expect(shared.items.filter((x) => "sourceId" in x && x.sourceId === inv.id))
+        .toMatchObject([{ code: "BREAKFAST_REPLY", ownerId: null, chasesPaused: true }]);
+      expect(JSON.stringify(shared)).not.toContain("Private sample");
+    }
     await db
       .insert(s.weeklyCommitments)
       .values({

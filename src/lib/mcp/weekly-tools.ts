@@ -77,7 +77,7 @@ export const weeklyTools = [
   {
     name: "get_weekly_risks",
     description:
-      "Read current weekly commercial risks and evidence, including overlapping follow-ups and links to planned work. A BREAKFAST_REPLY pauses chasing until founder review. Suggestions do not confirm acceptance. Check incomplete history before outreach. Follow nextOffset.",
+      "Read current weekly commercial risks and evidence, including overlapping follow-ups, shared unanswered replies and links to planned work. Shared reply warnings are context, not an assignment. A BREAKFAST_REPLY pauses chasing until founder review. Suggestions do not confirm acceptance. Check incomplete history before outreach. Follow nextOffset.",
     requiredScope: "read:context",
     inputSchema: { type: "object", properties: common },
   },
@@ -208,7 +208,6 @@ export async function runWeeklyTool(
           now,
           today,
           week === plan.previous,
-          boundOwner,
         ),
       ]);
       const counts = Object.fromEntries(
@@ -248,7 +247,7 @@ export async function runWeeklyTool(
         ? sharedThemes(db, owner, now, boundOwner)
         : undefined,
       preferences(db, opportunities ? (founder?.id ?? null) : null),
-      opportunities ? [] : breakfastHolds(db, rows, now, owner, boundOwner),
+      opportunities ? [] : breakfastHolds(db, rows, now, owner),
     ]);
     const resolved = opportunities
       ? await resolvedEvidence(db, week)
@@ -283,7 +282,11 @@ export async function runWeeklyTool(
     const relationships = weeklySelection(report, owner, rows)
       .filter(
         (x) =>
-          (!boundOwner || x.ownerId === boundOwner) &&
+          (!boundOwner ||
+            x.ownerId === boundOwner ||
+            // Shared reply warnings are coordination context, not work ownership.
+            (!opportunities && x.ownerId === null && x.code === "REPLY" &&
+              (x.source === "warm" || x.source === "invitation"))) &&
           (opportunities
             ? !resolved(x.fingerprint) &&
               matches(x.fingerprint, x.dismissed ? "dismissed" : "review")
