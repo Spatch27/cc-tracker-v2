@@ -298,72 +298,98 @@ export function AdminAgentsPanel({
 
       <div className="rounded-xl border border-border bg-surface p-5 space-y-3">
         <h2 className="text-sm font-medium">Registered Agent Identities</h2>
-        {agents.length === 0 ? (
-          <p className="text-sm text-muted">
-            No external agent identities registered yet.
-          </p>
-        ) : (
-          <div className="space-y-2.5">
-            {agents.map((agent) => (
-              <div
-                key={agent.id}
-                className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-lg border border-border bg-surface-elevated p-3.5"
-              >
-                <div className="space-y-1">
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <span className="text-sm font-medium">{agent.name}</span>
-                    <code className="text-xs font-mono text-muted">
-                      {agent.tokenPrefix}…
-                    </code>
-                    {agent.revokedAt ? (
-                      <span className="rounded-full bg-danger/15 text-danger px-2 py-0.5 text-[11px]">
-                        Revoked
-                      </span>
-                    ) : (
-                      <span className="rounded-full bg-success/15 text-success px-2 py-0.5 text-[11px]">
-                        Active
-                      </span>
-                    )}
-                  </div>
-                  <p className="text-xs text-muted">
-                    {agent.founderUserId
-                      ? "Personal · " +
-                        (agent.founderUserId === founderId
-                          ? founderName
-                          : agent.founderName || "Other founder")
-                      : "Workspace · no founder restriction"}
-                  </p>
-                  {agent.description && (
-                    <p className="text-xs text-muted">{agent.description}</p>
+        {(() => {
+          const activeAgents = agents.filter((a) => !a.revokedAt);
+          const revokedAgents = agents.filter((a) => !!a.revokedAt);
+          const renderAgent = (agent: AgentListItem) => (
+            <div
+              key={agent.id}
+              className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-lg border border-border bg-surface-elevated p-3.5"
+            >
+              <div className="space-y-1">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="text-sm font-medium">{agent.name}</span>
+                  <code className="text-xs font-mono text-muted">
+                    {agent.tokenPrefix}…
+                  </code>
+                  {agent.revokedAt ? (
+                    <span className="rounded-full bg-danger/15 text-danger px-2 py-0.5 text-[11px]">
+                      Revoked
+                    </span>
+                  ) : (
+                    <span className="rounded-full bg-success/15 text-success px-2 py-0.5 text-[11px]">
+                      Active
+                    </span>
                   )}
-                  <p className="text-xs font-mono text-muted">
-                    Scopes: {agent.scopes.join(", ")}
-                  </p>
-                  <p className="text-[11px] text-muted">
-                    Last used:{" "}
-                    {agent.lastUsedAt
-                      ? new Date(agent.lastUsedAt).toLocaleString("en-GB")
-                      : "Never"}
-                  </p>
                 </div>
-
-                {!agent.revokedAt &&
-                  (!agent.founderUserId ||
-                    agent.founderUserId === founderId) && (
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => handleRevoke(agent.id)}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-danger/40 bg-danger/10 px-3 py-1.5 text-xs text-danger hover:bg-danger/20"
-                    >
-                      <ShieldOff className="h-3.5 w-3.5" />
-                      Revoke
-                    </button>
-                  )}
+                <p className="text-xs text-muted">
+                  {agent.founderUserId
+                    ? "Personal · " +
+                      (agent.founderUserId === founderId
+                        ? founderName
+                        : agent.founderName || "Other founder")
+                    : "Workspace · no founder restriction"}
+                </p>
+                {agent.description && (
+                  <p className="text-xs text-muted">{agent.description}</p>
+                )}
+                <p className="text-xs font-mono text-muted">
+                  Scopes: {agent.scopes.join(", ")}
+                </p>
+                <p className="text-[11px] text-muted">
+                  Last used:{" "}
+                  {agent.lastUsedAt
+                    ? new Date(agent.lastUsedAt).toLocaleString("en-GB")
+                    : "Never"}
+                </p>
               </div>
-            ))}
-          </div>
-        )}
+
+              {!agent.revokedAt &&
+                (!agent.founderUserId ||
+                  agent.founderUserId === founderId) && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => handleRevoke(agent.id)}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-danger/40 bg-danger/10 px-3 py-1.5 text-xs text-danger hover:bg-danger/20"
+                  >
+                    <ShieldOff className="h-3.5 w-3.5" />
+                    Revoke
+                  </button>
+                )}
+            </div>
+          );
+
+          if (agents.length === 0) {
+            return (
+              <p className="text-sm text-muted">
+                No external agent identities registered yet.
+              </p>
+            );
+          }
+
+          return (
+            <>
+              {activeAgents.length === 0 ? (
+                <p className="text-sm text-muted">No active agent tokens.</p>
+              ) : (
+                <div className="space-y-2.5">
+                  {activeAgents.map(renderAgent)}
+                </div>
+              )}
+              {revokedAgents.length > 0 && (
+                <details className="pt-2">
+                  <summary className="cursor-pointer text-xs text-muted hover:text-foreground">
+                    Revoked tokens ({revokedAgents.length})
+                  </summary>
+                  <div className="mt-2.5 space-y-2.5 opacity-80">
+                    {revokedAgents.map(renderAgent)}
+                  </div>
+                </details>
+              )}
+            </>
+          );
+        })()}
       </div>
     </div>
   );
