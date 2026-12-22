@@ -775,4 +775,69 @@ describe("CMO Breakfast domain rules (Phase 2 exit checks)", () => {
     expect(resentLinkedIn.recommendedChannel).toBe("linkedin");
     expect(resentLinkedIn.dueBucket).toBe("upcoming");
   });
+
+  it("rolls weekend, Christmas shutdown, and bank holiday chases to the next UK working day", () => {
+    const eventDate = "2027-02-03T08:30:00.000Z";
+    const dec22 = new Date("2026-12-22T10:00:00.000Z");
+
+    // 7 days after Sat 12 Dec 2026 = Sat 19 Dec -> Mon 21 Dec 2026
+    const weekendChase = evaluateBreakfastChaseSchedule(
+      {
+        responseStatus: "no_response",
+        chaseStatus: "invited",
+        inviteChannel: "email",
+        invitedAt: "2026-12-12T09:00:00.000Z",
+        eventDate,
+        eventStatus: "inviting",
+      },
+      dec22,
+    );
+    expect(weekendChase.nextChaseDueAt).toBe("2026-12-21T09:00:00.000Z");
+
+    // 7 days after Thu 17 Dec 2026 = Thu 24 Dec (Christmas shutdown) -> Mon 4 Jan 2027
+    const dec24Chase = evaluateBreakfastChaseSchedule(
+      {
+        responseStatus: "no_response",
+        chaseStatus: "invited",
+        inviteChannel: "email",
+        invitedAt: "2026-12-17T09:00:00.000Z",
+        eventDate,
+        eventStatus: "inviting",
+      },
+      dec22,
+    );
+    expect(dec24Chase.nextChaseDueAt).toBe("2027-01-04T09:00:00.000Z");
+    expect(dec24Chase.isDueThisWeek).toBe(false);
+    expect(dec24Chase.dueBucket).toBe("upcoming");
+
+    // 7 days after Fri 18 Dec 2026 = Fri 25 Dec (Christmas Day) -> Mon 4 Jan 2027
+    const dec25Chase = evaluateBreakfastChaseSchedule(
+      {
+        responseStatus: "no_response",
+        chaseStatus: "invited",
+        inviteChannel: "email",
+        invitedAt: "2026-12-18T09:00:00.000Z",
+        eventDate,
+        eventStatus: "inviting",
+      },
+      dec22,
+    );
+    expect(dec25Chase.nextChaseDueAt).toBe("2027-01-04T09:00:00.000Z");
+    expect(dec25Chase.isDueThisWeek).toBe(false);
+    expect(dec25Chase.dueBucket).toBe("upcoming");
+
+    // 7 days after Fri 19 Mar 2027 = Fri 26 Mar (Good Friday) -> skips weekend + Easter Monday -> Tue 30 Mar 2027
+    const easterChase = evaluateBreakfastChaseSchedule(
+      {
+        responseStatus: "no_response",
+        chaseStatus: "invited",
+        inviteChannel: "email",
+        invitedAt: "2027-03-19T09:00:00.000Z",
+        eventDate: "2027-05-01T08:30:00.000Z",
+        eventStatus: "inviting",
+      },
+      new Date("2027-03-22T10:00:00.000Z"),
+    );
+    expect(easterChase.nextChaseDueAt).toBe("2027-03-30T09:00:00.000Z");
+  });
 });

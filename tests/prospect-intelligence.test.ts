@@ -230,6 +230,7 @@ it("supports company-only evidence and counts only explicit founder outcomes aft
     };
     const create = {
       ...fields,
+      reviewOn: "2026-12-21",
       mode: "create",
       source: "research",
       sourceId: id,
@@ -964,11 +965,21 @@ it("limits personal research to owned or explicitly planned people and rechecks 
   expect(await db.select().from(s.prospectFindings)).toHaveLength(1);
   expect(await db.select().from(s.prospectChecks)).toHaveLength(1);
 });
-it("requires a personal credential for writes and never exposes unrelated workspace tools to personal credentials", async () => {
+it("requires a personal credential for research writes while allowing operational scopes on personal credentials", async () => {
   for (const [founderUserId, scopes] of [
     [null, ["read:context", "write:intelligence"]],
     [owner, ["read:context"]],
-    [owner, ["read:context", "write:intelligence"]],
+    [
+      owner,
+      [
+        "read:context",
+        "write:intelligence",
+        "propose:research",
+        "draft:message",
+        "log:activity",
+        "manage:actions",
+      ],
+    ],
   ] as const) {
     const ctx = {
       agent: {
@@ -985,10 +996,15 @@ it("requires a personal credential for writes and never exposes unrelated worksp
     const tools = (
       (await rpc("tools/list")).body?.result as { tools: { name: string }[] }
     ).tools.map((t) => t.name);
+    const hasScope = (scope: string) =>
+      (scopes as readonly string[]).includes(scope);
     expect(tools.includes(submit)).toBe(
-      !!founderUserId && ctx.agent.scopes.includes("write:intelligence"),
+      !!founderUserId && hasScope("write:intelligence"),
     );
-    expect(tools.includes("get_weekly_briefing")).toBe(!founderUserId);
+    expect(tools).toContain("get_weekly_briefing");
+    expect(tools.includes("manage_follow_up_action")).toBe(
+      hasScope("manage:actions"),
+    );
     expect(tools).toContain("get_contact_warnings");
     expect(tools).toContain("get_agent_access");
     if (!tools.includes(submit))
@@ -996,11 +1012,11 @@ it("requires a personal credential for writes and never exposes unrelated worksp
         (await rpc("tools/call", { name: submit, arguments: finding() })).body
           ?.error,
       ).toMatchObject({ code: -32003 });
-    if (founderUserId)
+    if (!tools.includes("manage_follow_up_action"))
       expect(
         (
           await rpc("tools/call", {
-            name: "get_weekly_briefing",
+            name: "manage_follow_up_action",
             arguments: {},
           })
         ).body?.error,

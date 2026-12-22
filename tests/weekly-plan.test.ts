@@ -102,6 +102,9 @@ it("persists founder decisions, checks evidence, protects concurrent edits and k
     await expect(save({ ...waiting, reviewOn: "2026-12-16" })).rejects.toThrow(
       "today",
     );
+    await expect(
+      save({ ...waiting, reviewOn: undefined }),
+    ).rejects.toThrow("review date");
     const pending = await save(waiting);
     expect(pending?.reviewOn).toBe(waiting.reviewOn);
     const finish = {
@@ -130,18 +133,26 @@ it("persists founder decisions, checks evidence, protects concurrent edits and k
       outcome: create.outcome,
       ownerId: b.id,
       status: "waiting",
+      reviewOn: "2026-12-21",
       evidence: "Sent",
     };
     expect((await save(edit))?.status).toBe("waiting");
     expect(await save(edit)).toBeNull();
     await expect(
-      save({ ...edit, revision: 2, status: "moved", evidence: " " }),
+      save({
+        ...edit,
+        reviewOn: undefined,
+        revision: 2,
+        status: "moved",
+        evidence: " ",
+      }),
     ).rejects.toThrow("update");
     await expect(
-      save({ ...edit, revision: 2, status: "moved" }),
+      save({ ...edit, reviewOn: undefined, revision: 2, status: "moved" }),
     ).rejects.toThrow("outcome");
     const moved = await save({
       ...edit,
+      reviewOn: undefined,
       revision: 2,
       status: "moved",
       evidence: "Client agreed Friday",
@@ -149,6 +160,7 @@ it("persists founder decisions, checks evidence, protects concurrent edits and k
     expect(moved).toMatchObject({
       ownerId: b.id,
       status: "moved",
+      reviewOn: null,
       revision: 3,
     });
     const late = await save(create);

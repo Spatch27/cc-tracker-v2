@@ -40,7 +40,7 @@ const statusLabels = {
   open: "Open",
   waiting: "Action taken",
   moved: "Moved",
-  completed: "Completed",
+  completed: "Closed — no result",
   parked: "Parked",
 } as const;
 const displayLabels = {

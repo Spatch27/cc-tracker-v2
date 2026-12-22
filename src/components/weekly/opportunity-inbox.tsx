@@ -429,7 +429,10 @@ export function OpportunityInbox({
                         required
                         maxLength={500}
                         name="outcome"
-                        defaultValue={x.outcome}
+                        defaultValue={ready ? x.outcome : ""}
+                        placeholder={
+                          x.outcome || "What result would you recognise by Friday?"
+                        }
                         className={input}
                       />
                     </label>

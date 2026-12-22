@@ -32,7 +32,7 @@ const statuses: Record<string, string> = {
   open: "To do",
   waiting: "Waiting",
   moved: "Progressed",
-  completed: "Completed",
+  completed: "Closed — no result",
   parked: "Parked",
 };
 const input =
@@ -440,8 +440,24 @@ export function WeeklyPlan({
                   name="outcome"
                   required
                   maxLength={500}
-                  defaultValue={"outcome" in draft ? draft.outcome : ""}
-                  placeholder="The introduction is made"
+                  defaultValue={
+                    !("id" in draft) &&
+                    "outcome" in draft &&
+                    draft.outcome ===
+                      "Validate a live client need or rule out the signal"
+                      ? ""
+                      : "outcome" in draft
+                        ? draft.outcome
+                        : ""
+                  }
+                  placeholder={
+                    !("id" in draft) &&
+                    "outcome" in draft &&
+                    draft.outcome ===
+                      "Validate a live client need or rule out the signal"
+                      ? draft.outcome
+                      : "The introduction is made"
+                  }
                 />
               </label>
             </div>

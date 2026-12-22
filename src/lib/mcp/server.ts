@@ -1431,12 +1431,9 @@ function summarizeCalendarCoverageStatus(syncNote: string | null | undefined) {
 }
 
 const sharedLookups=new Set(["get_contact_relationship_context","get_company_relationship_context","get_contact_warnings"]);
-const personalTools=new Set(["get_agent_access",...sharedLookups,...weeklyTools.map(t=>t.name),...prospectTools.map(t=>t.name)]);
 function toolPermission(agent:AgentIdentityRecord,tool:McpToolDefinition){
   const grant=verifyAgentPermissions(agent,tool.requiredScope);
   if(!grant.allowed)return grant;
-  if(agent.founderUserId && !personalTools.has(tool.name))
-    return {allowed:false as const,reason:"Unavailable on a personal planning and research connection."};
   if(!agent.founderUserId && tool.requiredScope==="write:intelligence")
     return {allowed:false as const,reason:"Research writes require a founder-linked connection."};
   return grant;

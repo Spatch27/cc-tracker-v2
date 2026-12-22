@@ -184,9 +184,12 @@ export function AdminAgentsPanel({
           <p className="text-xs text-muted">
             Works for {founderName}. Reads your weekly plan, risks and
             opportunities, your research watchlist and shared relationship
-            context. Optional research writes cover active prospects you own or
-            have explicitly committed to this week. Issue a separate token for
-            each connection you want to attribute independently.
+            context. Can hold both research writes (
+            <code>write:intelligence</code>) and operational permissions (
+            <code>propose:research</code>, <code>draft:message</code>,{" "}
+            <code>log:activity</code>, <code>manage:actions</code>) on a single
+            token. Issue a separate token for each connection you want to
+            attribute independently.
           </p>
         ) : (
           <p className="text-xs text-warning">
@@ -220,25 +223,41 @@ export function AdminAgentsPanel({
         </div>
 
         <div className="space-y-2">
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-xs text-muted">Allowed Scopes</span>
             {personal && (
-              <button
-                type="button"
-                className="text-xs text-accent hover:underline"
-                onClick={() =>
-                  setSelectedScopes(["read:context", "write:intelligence"])
-                }
-              >
-                Use prospect research permissions
-              </button>
+              <div className="flex flex-wrap items-center gap-3">
+                <button
+                  type="button"
+                  className="text-xs text-accent hover:underline"
+                  onClick={() =>
+                    setSelectedScopes([
+                      "read:context",
+                      "write:intelligence",
+                      "propose:research",
+                      "draft:message",
+                      "log:activity",
+                      "manage:actions",
+                    ])
+                  }
+                >
+                  Full Claude assistant
+                </button>
+                <button
+                  type="button"
+                  className="text-xs text-accent hover:underline"
+                  onClick={() =>
+                    setSelectedScopes(["read:context", "write:intelligence"])
+                  }
+                >
+                  Research only
+                </button>
+              </div>
             )}
           </div>
           <div className="flex flex-wrap gap-2">
             {AGENT_SCOPES.filter((s) =>
-              personal
-                ? s === "read:context" || s === "write:intelligence"
-                : s !== "write:intelligence",
+              personal ? true : s !== "write:intelligence",
             ).map((scope) => {
               const checked = selectedScopes.includes(scope);
               return (

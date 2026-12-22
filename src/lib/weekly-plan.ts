@@ -201,9 +201,12 @@ export async function saveCommitment(
     v.reviewOn !== prior?.reviewOn
   )
     throw new PlanInputError("Choose today or a later review date.");
+  const nextReviewOn =
+    v.status === "waiting" ? (v.reviewOn ?? prior?.reviewOn ?? null) : null;
+  if (v.status === "waiting" && !nextReviewOn)
+    throw new PlanInputError("Choose a review date for waiting commitments.");
   const fields = {
-    reviewOn:
-      v.status === "waiting" ? (v.reviewOn ?? prior?.reviewOn ?? null) : null,
+    reviewOn: nextReviewOn,
     researchOutcome: v.researchOutcome || null,
     ownerId: v.ownerId,
     subject: v.subject,

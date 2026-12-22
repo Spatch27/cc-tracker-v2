@@ -736,6 +736,70 @@ export function isPaymentOverdue(
 
 export const BREAKFAST_CHASE_INTERVAL_DAYS = 7;
 
+const UK_BANK_HOLIDAYS = new Set([
+  // 2026 (England & Wales)
+  "2026-01-01",
+  "2026-04-03",
+  "2026-04-06",
+  "2026-05-04",
+  "2026-05-25",
+  "2026-08-31",
+  "2026-12-25",
+  "2026-12-28",
+  // 2027 (England & Wales)
+  "2027-01-01",
+  "2027-03-26",
+  "2027-03-29",
+  "2027-05-03",
+  "2027-05-31",
+  "2027-08-30",
+  "2027-12-27",
+  "2027-12-28",
+  // 2028 (England & Wales)
+  "2028-01-03",
+  "2028-04-14",
+  "2028-04-17",
+  "2028-05-01",
+  "2028-05-29",
+  "2028-08-28",
+  "2028-12-25",
+  "2028-12-26",
+]);
+
+const londonDateFormatter = new Intl.DateTimeFormat("en-CA", {
+  timeZone: "Europe/London",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+});
+
+const londonWeekdayFormatter = new Intl.DateTimeFormat("en-GB", {
+  timeZone: "Europe/London",
+  weekday: "short",
+});
+
+/**
+ * Roll a date forward to the next UK working day (skipping weekends,
+ * England & Wales bank holidays, and the 24 Dec – 1 Jan Christmas shutdown).
+ */
+export function adjustToNextUkWorkingDay(date: Date): Date {
+  let cursor = new Date(date.getTime());
+  for (let i = 0; i < 31; i += 1) {
+    const weekday = londonWeekdayFormatter.format(cursor);
+    const isoDate = londonDateFormatter.format(cursor);
+    const monthDay = isoDate.slice(5);
+    const isWeekend = weekday === "Sat" || weekday === "Sun";
+    const isChristmasShutdown =
+      monthDay === "01-01" || (monthDay >= "12-24" && monthDay <= "12-31");
+    const isBankHoliday = UK_BANK_HOLIDAYS.has(isoDate);
+    if (!isWeekend && !isChristmasShutdown && !isBankHoliday) {
+      return cursor;
+    }
+    cursor = new Date(cursor.getTime() + 86_400_000);
+  }
+  return cursor;
+}
+
 export const BREAKFAST_INVITE_CHANNELS = [
   "email",
   "linkedin",
@@ -935,8 +999,8 @@ export function evaluateBreakfastChaseSchedule(
     referenceDate = invitedDate ?? updatedDate ?? now;
   }
 
-  const nextChaseDueAt = new Date(
-    referenceDate.getTime() + BREAKFAST_CHASE_INTERVAL_DAYS * 86_400_000,
+  const nextChaseDueAt = adjustToNextUkWorkingDay(
+    new Date(referenceDate.getTime() + BREAKFAST_CHASE_INTERVAL_DAYS * 86_400_000),
   );
   const endOfWeek = getEndOfCurrentWeekUtc(now);
   const dueBucket: "overdue" | "due_this_week" | "upcoming" =

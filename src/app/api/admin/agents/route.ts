@@ -63,22 +63,22 @@ export async function POST(request: Request) {
       );
     const body = parsed.data;
     const founderUserId = body.mode === "personal" ? founder.userId : null;
-    if (
-      founderUserId
-        ? !body.scopes.includes("read:context") ||
-          body.scopes.some(
-            (scope) =>
-              scope !== "read:context" && scope !== "write:intelligence",
-          )
-        : body.scopes.includes("write:intelligence")
-    )
+    if (founderUserId) {
+      if (!body.scopes.includes("read:context")) {
+        return Response.json(
+          { error: "Personal connections require read:context." },
+          { status: 400 },
+        );
+      }
+    } else if (body.scopes.includes("write:intelligence")) {
       return Response.json(
         {
           error:
-            "Research writes require a personal connection with context access. Operational permissions require a separate workspace connection.",
+            "Research writes require a personal connection with context access.",
         },
         { status: 400 },
       );
+    }
     const { rawToken, tokenHash, tokenPrefix } = createAgentToken();
     const db = getDb();
 
