@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import Image from "next/image";
 import Link from "next/link";
 import { UserButton } from "@clerk/nextjs";
 import {
@@ -96,9 +97,14 @@ export function AppShellNav({
   const brandHeader = (
     <div className="px-5 py-5 border-b border-border flex items-center justify-between gap-2">
       <div className="flex items-center gap-2">
-        <span className="inline-flex h-7 w-7 items-center justify-center rounded-md bg-accent text-accent-foreground font-mono text-xs font-bold">
-          CC
-        </span>
+        <Image
+          src="/icon.svg"
+          alt="Committed Citizens"
+          width={28}
+          height={28}
+          unoptimized
+          className="h-7 w-7 shrink-0 rounded-md"
+        />
         <div>
           <p className="text-sm font-semibold tracking-tight">
             Opportunity Tracker
