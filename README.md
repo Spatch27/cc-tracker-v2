@@ -68,6 +68,14 @@ This Week links to outstanding email replies in the event workspace. For active,
 
 A founder can change the suggestion and confirm the response, or dismiss an unrelated message. Acceptance uses the usual capacity and waitlist checks. Interested next time uses the event’s carry-forward rules. While pending, the tracker omits that guest from scheduled chases and pauses guest-specific messages linked to the event. An external email client cannot enforce this hold. Agents should consult breakfastReplies in get_weekly_briefing before suggesting any chases. No RSVP is applied automatically.
 
+Pending replies appear in **Review Queue → Breakfast replies to review** even when no proposals exist. Open **Review reply** to see the available excerpt. An agent can also use `propose_invitee_status_change` to queue an outcome. **Approve & Apply** checks the reply again. If the evidence changed, review the current reply instead.
+
+For an explicit founder instruction, use `list_breakfast_invitees` to read the current `replyReview.version`. Call `review_breakfast_reply` with `eventId`, `invitationId`, `decision` and an `approval` object. Decisions are `accepted`, `maybe`, `declined`, `interested_next_time` and `manual_review` (keeps the hold). Optional `carryForwardReason` and `carryForwardLocales` support future invitations.
+
+- Include `approvedBy` (founder name or email), `instruction` (their exact words), `version`, `sourceNote` and `evidenceDate` (ISO date or timestamp) in `approval`. Add `gmailMessageId` or `gmailThreadId` when available. A guest’s reply alone never authorises a change.
+- The same object works with `responseStatus` on `update_breakfast_invitee` and separately for each row in `batch_update_breakfast_invitees`. Keep chase, delivery and note edits separate. Inspect each batch result.
+- The write requires `propose:research`. The tracker checks the active allowlisted founder linked to the token, falling back to its creator for workspace tokens. The agent attests to the instruction. For independent confirmation use the proposal route. Direct decisions leave an audit record and never send messages or edit Folk.
+
 ## 4. Agent Onboarding & Tracker MCP (`/api/mcp`)
 
 External agents (Claude, research bots, sending assistants) authenticate via **Administration (`/admin`)** using revocable SHA-256-hashed Bearer tokens (`cc_ag_...`). Raw tokens are shown once at creation and never stored in plaintext.

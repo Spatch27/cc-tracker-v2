@@ -1,3 +1,4 @@
+import { loadReplyQueue } from "@/lib/breakfasts/replies";
 import { and, desc, eq, inArray } from "drizzle-orm";
 import { redirect } from "next/navigation";
 import { AppShell } from "@/components/app-shell";
@@ -39,11 +40,12 @@ export default async function ReviewsPage({
   let lastReconcileRun: SerializedSyncRun | null = null;
   let syncHealth: SyncHealthSummary | null = null;
   let dbReady = false;
+  let breakfastReplies: Awaited<ReturnType<typeof loadReplyQueue>> | null = null;
 
   if (envStatus.databaseConfigured) {
     try {
       const db = getDb();
-      const [loadedFounders, activeRows, historyRows, reconcileRows] =
+      const [loadedFounders, activeRows, historyRows, reconcileRows, replies] =
         await Promise.all([
           ensureAllowlistedFounders(db),
           db
@@ -75,8 +77,10 @@ export default async function ReviewsPage({
             .where(and(eq(schema.syncRuns.source, "folk_reconcile")))
             .orderBy(desc(schema.syncRuns.startedAt))
             .limit(25),
+          loadReplyQueue(db).catch(() => null),
         ]);
       founders = loadedFounders;
+      breakfastReplies = replies;
       const proposalRows = [...activeRows, ...historyRows].sort(
         (a, b) => b.createdAt.getTime() - a.createdAt.getTime(),
       );
@@ -124,6 +128,7 @@ export default async function ReviewsPage({
   return (
     <AppShell activePath="/reviews" founder={founder}>
       <ReviewsClient
+        breakfastReplies={breakfastReplies}
         initialProposals={proposals}
         initialContextById={contextById}
         initialLastReconcileRun={lastReconcileRun}

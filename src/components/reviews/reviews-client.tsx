@@ -1,4 +1,6 @@
 "use client";
+import { WeeklyReply } from "@/components/weekly/weekly-reply";
+import type { WeeklyBriefingPayload } from "@/lib/weekly-briefing";
 import { meFirst, founderLabel, SyncDetails } from "@/components/founder-controls";
 
 import { useState, type ReactNode } from "react";
@@ -499,6 +501,7 @@ function getEntityLabelFallback(
 }
 
 export function ReviewsClient({
+  breakfastReplies,
   initialProposals,
   initialContextById = {},
   initialLastReconcileRun,
@@ -509,6 +512,7 @@ export function ReviewsClient({
   dbReady,
   folkConfigured,
 }: {
+  breakfastReplies?: WeeklyBriefingPayload["breakfastReplies"] | null;
   initialProposals: SerializedProposal[];
   initialContextById?: Record<string, ProposalContext>;
   initialLastReconcileRun: SerializedSyncRun | null;
@@ -593,7 +597,7 @@ export function ReviewsClient({
   const [creating, setCreating] = useState(false);
 
   const ownerScopedProposals = proposals.filter((p) =>
-    matchesProposalOwnerFilter(contextById[p.id]?.ownerUserIds, ownerFilter),
+    isBreakfastStatusChangeProposal(p) || matchesProposalOwnerFilter(contextById[p.id]?.ownerUserIds, ownerFilter),
   );
 
   const counts = {
@@ -1468,6 +1472,22 @@ export function ReviewsClient({
           </button>
         </div>
       </div>
+
+      {breakfastReplies === null ? (
+        <p role="alert">Could not load breakfast replies. Check This Week → Risks before chasing.</p>
+      ) : breakfastReplies?.length ? (
+        <section id="breakfast-replies" className="space-y-3">
+          <h2 className="font-semibold">Breakfast replies to review · {breakfastReplies.length}</h2>
+          <p className="text-sm text-muted">
+            Shared by both founders. Chases stay paused until you review each reply.
+            If there’s a matching proposal below, use Approve &amp; Apply there or review the reply here.
+          </p>
+          {breakfastReplies.map(reply => (
+            <WeeklyReply key={reply.invitationId + ":" + reply.version} reply={reply}
+              onReviewed={async message => { setNotice(message); router.refresh(); }} />
+          ))}
+        </section>
+      ) : null}
 
       <SyncDetails health={syncHealth} latest={lastRun}>
       <div

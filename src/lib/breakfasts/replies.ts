@@ -17,7 +17,8 @@ export type PendingReply = {
   suggestion: Answer | null;
   basis: string;
 };
-export const pauseMessage = "Review the breakfast reply before following up.";
+export const pauseMessage = "Review the breakfast reply before following up. Open Review Queue (/reviews) or use review_breakfast_reply with explicit founder approval.";
+export const replyAnswers = ["accepted", "maybe", "declined", "interested_next_time"] as const;
 export const dismissedAction = "breakfast_reply_dismissed";
 
 export function replyText(raw: string | null) {
@@ -340,4 +341,23 @@ export async function pendingMessage(
       )
     ).size > 0
   );
+}
+
+export async function loadReplyQueue(db: AppDatabase, now = new Date()) {
+  const [events, invitations] = await Promise.all([
+    db.select().from(s.breakfastEvents).where(gte(s.breakfastEvents.eventDate, now)),
+    db.select().from(s.breakfastInvitations).where(eq(s.breakfastInvitations.responseStatus, "no_response")),
+  ]);
+  const pending = await pendingReplies(db, invitations, events, now);
+  const held = invitations.filter(i => pending.has(i.id));
+  if (!held.length) return [];
+  const people = await db.select({ id: s.folkPeopleLink.id, name: s.folkPeopleLink.fullName })
+    .from(s.folkPeopleLink).where(inArray(s.folkPeopleLink.id, held.map(i => i.folkPersonLinkId)));
+  return held.map(i => ({
+    ...pending.get(i.id)!,
+    eventId: i.eventId,
+    eventTitle: events.find(e => e.id === i.eventId)!.title,
+    invitationId: i.id,
+    name: people.find(p => p.id === i.folkPersonLinkId)?.name ?? "Guest",
+  })).sort((a,b) => b.received.localeCompare(a.received));
 }

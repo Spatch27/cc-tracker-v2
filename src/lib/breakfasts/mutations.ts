@@ -1,4 +1,6 @@
-import { pauseMessage, pendingReplies } from "./replies";
+import { findSuppressedRecipient } from "@/lib/governance/do-not-contact";
+import { buildAuditEvent, recordAuditEvent } from "@/lib/governance/audit";
+import { pauseMessage, pendingReplies, replyAnswers } from "./replies";
 import { sql, and, asc, eq, inArray, isNull, ne } from "drizzle-orm";
 import type { AppDatabase } from "@/db";
 import { schema } from "@/db";
@@ -25,12 +27,22 @@ import {
   type BreakfastInviteChannel,
   type ResponseStatus,
 } from "@/lib/breakfasts/rules";
-import { recordAuditEvent } from "@/lib/governance/audit";
 
 export interface ApplyInvitationUpdateInput {
   eventId: string;
   invitationId: string;
   expectedUpdatedAt?: Date;
+  replyApproval?: {
+    founderId: string;
+    approvedBy: string;
+    instruction: string;
+    sourceNote: string;
+    evidenceDate: string;
+    gmailMessageId?: string;
+    gmailThreadId?: string;
+    version: string;
+  };
+  proposalReview?: { id: string; version: string | null };
   actorUserId: string | null;
   actorAgentId?: string | null;
   actorType: "human" | "agent";
@@ -415,9 +427,38 @@ export async function applyBreakfastInvitationUpdate(
 
   const chasing = input.lastChasedAt ||
     (input.chaseStatus && ["chased_1", "chased_2", "final_chase"].includes(input.chaseStatus));
-  if ((chasing || (input.actorType === "agent" && input.responseStatus !== undefined)) &&
-      (await pendingReplies(db, [existing], [event])).size) {
-    throw new BreakfastRuleError(pauseMessage);
+  const approval = input.replyApproval;
+  const proposal = input.proposalReview;
+  const version = approval?.version ?? proposal?.version;
+  const deliveryEdit = input.chaseStatus !== undefined || input.lastChasedAt !== undefined ||
+    input.invitedAt !== undefined || input.inviteChannel !== undefined ||
+    input.emailBounced !== undefined || input.recordBouncedAttempt !== undefined;
+  const needsCheck = chasing || approval || proposal ||
+    (input.actorType === "agent" && (deliveryEdit || input.responseStatus !== undefined ||
+      input.carryForwardLocales !== undefined || input.carryForwardReason !== undefined));
+  const pending = needsCheck
+    ? (await pendingReplies(db, [existing], [event])).get(existing.id)
+    : undefined;
+  if (version && (!pending || pending.version !== version)) {
+    throw new BreakfastRuleError("Reply changed or already reviewed. Refresh the Review Queue before retrying.");
+  }
+  if (pending) {
+    const validAnswer = replyAnswers.some(answer => answer === input.responseStatus);
+    if (deliveryEdit || input.specialRequests !== undefined || !version || !validAnswer)
+      throw new BreakfastRuleError(pauseMessage);
+    if (await findSuppressedRecipient(db, { folkPersonLinkId: person.id, recipientAddress: person.email })) {
+      throw new BreakfastRuleError("Do Not Contact. Leave this reply for a founder in /reviews.");
+    }
+    input = {
+      ...input,
+      expectedUpdatedAt: existing.updatedAt,
+      note: [
+        input.note,
+        "Reply " + pending.activityId + " received " + pending.received + ".",
+        approval ? "On instruction from " + approval.approvedBy + ": " + approval.instruction
+          : "Founder approved proposal " + proposal?.id,
+      ].join(" "),
+    };
   }
   if (input.contactSuppressed !== undefined) {
     await db
@@ -868,7 +909,15 @@ export async function applyBreakfastInvitationUpdate(
         removedQueuedLocales: [],
       };
 
-  await recordAuditEvent({
+  const audit = {
+    ...(pending ? {
+      initiatingUserId: approval?.founderId ?? input.actorUserId,
+      evidenceDate: new Date(approval?.evidenceDate ?? pending.received),
+      metadata: {
+        eventId: event.id, activityId: pending.activityId, received: pending.received,
+        replyApproval: approval, proposalReview: proposal,
+      },
+    } : {}),
     actorType: input.actorType,
     actorUserId: input.actorUserId,
     actorAgentId: input.actorAgentId ?? null,
@@ -896,8 +945,10 @@ export async function applyBreakfastInvitationUpdate(
       removedEvents: carrySummary.removedEvents,
       removedQueuedLocales: carrySummary.removedQueuedLocales,
     },
-    outcome: "succeeded",
-  });
+    outcome: "succeeded" as const,
+  };
+  if (pending) await db.insert(schema.auditEvents).values(buildAuditEvent(audit));
+  else await recordAuditEvent(audit);
 
   const latestInvitations = postSaveCapacityCheck
     ? postSaveCapacityCheck.invitations

@@ -1,3 +1,4 @@
+import { withReplyTransaction } from "@/lib/breakfasts/reply-transaction";
 import { and, eq } from "drizzle-orm";
 import type { AppDatabase } from "@/db";
 import { schema } from "@/db";
@@ -268,7 +269,7 @@ export async function applyTrackerProposalMutation(
         }
       }
 
-      return applyBreakfastInvitationUpdate(db, {
+      const apply = (tx: AppDatabase) => applyBreakfastInvitationUpdate(tx, {
         eventId,
         invitationId,
         actorUserId: params.founderUserId,
@@ -277,8 +278,13 @@ export async function applyTrackerProposalMutation(
         chaseStatus,
         carryForwardReason,
         carryForwardLocales,
+        proposalReview: {
+          id: params.proposal.id,
+          version: typeof changes._replyVersion === "string" ? changes._replyVersion : null,
+        },
         note: "Applied from approved Review Queue proposal",
       });
+      return changes._replyVersion ? withReplyTransaction(db, eventId, apply) : apply(db);
     }
 
     if (op !== undefined && op !== "update_breakfast_event") {

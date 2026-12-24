@@ -1,4 +1,5 @@
-import { pendingMessage, pauseMessage } from "@/lib/breakfasts/replies";
+import { applyAgentUpdate, approvalProperty, approvalSchema, reviewArgs, reviewBreakfastReply } from "./breakfast-review";
+import { pendingReplies, replyAnswers, pendingMessage, pauseMessage } from "@/lib/breakfasts/replies";
 import { and, desc, eq, gte, inArray, or, type SQL } from "drizzle-orm";
 import { z } from "zod";
 import { weeklyTools, runWeeklyTool } from "./weekly-tools";
@@ -17,7 +18,6 @@ import {
 import type { AgentScope } from "@/lib/agent-scopes";
 import {
   advanceBreakfastInvitationForSentMessage,
-  applyBreakfastInvitationUpdate,
 } from "@/lib/breakfasts/mutations";
 import { buildBreakfastPrereadContext } from "@/lib/breakfasts/preread";
 import {
@@ -173,7 +173,7 @@ export const MCP_TOOLS: readonly McpToolDefinition[] = [
   {
     name: "list_breakfast_invitees",
     description:
-      "List every invitee on a CMO Breakfast event (all statuses: provisional, no_response, accepted, maybe, interested_next_time, declined) with Folk link IDs, chase count, carry-forward reason/locales, and last activity date.",
+      "List every invitee on a CMO Breakfast event (all statuses: provisional, no_response, accepted, maybe, interested_next_time, declined) with Folk link IDs, chase count, carry-forward reason/locales, last activity date and replyReview.version for founder-instructed reviews.",
     requiredScope: "read:context",
     inputSchema: {
       type: "object",
@@ -253,15 +253,32 @@ export const MCP_TOOLS: readonly McpToolDefinition[] = [
     },
   },
   {
+    name: "review_breakfast_reply",
+    description: "Record only the founder’s explicitly requested RSVP for a pending reply. Read list_breakfast_invitees first. manual_review keeps chases paused. Without an instruction use propose_invitee_status_change. No sends or Folk updates.",
+    requiredScope: "propose:research",
+    inputSchema: {
+      type: "object",
+      required: ["eventId", "invitationId", "decision", "approval"],
+      properties: {
+        eventId: { type: "string" }, invitationId: { type: "string" },
+        decision: { type: "string", enum: reviewArgs.shape.decision.options },
+        approval: approvalProperty,
+        carryForwardReason: { type: "string" },
+        carryForwardLocales: { type: "array", items: { type: "string" } },
+      },
+    },
+  },
+  {
     name: "update_breakfast_invitee",
     description:
-      "Directly update a breakfast invitee's responseStatus, chaseStatus, carryForwardReason, carryForwardLocales, or notes in the tracker. Tracker-only: never modifies Folk CRM. Enforces capacity/waitlist and Do Not Contact rules and records history & audit logs.",
+      "Directly update a breakfast invitee's responseStatus, chaseStatus, carryForwardReason, carryForwardLocales, or notes in the tracker. A pending reply requires per-invitation approval and responseStatus only, with optional carry-forward details. Tracker-only: never modifies Folk CRM. Enforces capacity/waitlist and Do Not Contact rules and records history & audit logs.",
     requiredScope: "propose:research",
     inputSchema: {
       type: "object",
       properties: {
         eventId: { type: "string", description: "UUID of the breakfast event." },
         invitationId: { type: "string", description: "UUID of the invitation row." },
+        approval: approvalProperty,
         responseStatus: {
           type: "string",
           enum: [
@@ -324,7 +341,7 @@ export const MCP_TOOLS: readonly McpToolDefinition[] = [
   {
     name: "batch_update_breakfast_invitees",
     description:
-      "Directly update multiple invitees on a single breakfast event in one call (up to 50). Tracker-only: never modifies Folk CRM. Enforces capacity/waitlist and Do Not Contact rules sequentially and records history & audit logs.",
+      "Directly update multiple invitees on a single breakfast event in one call (up to 50). A pending reply requires per-invitation approval and responseStatus only, with optional carry-forward details. Tracker-only: never modifies Folk CRM. Enforces capacity/waitlist and Do Not Contact rules sequentially and records history & audit logs.",
     requiredScope: "propose:research",
     inputSchema: {
       type: "object",
@@ -337,6 +354,7 @@ export const MCP_TOOLS: readonly McpToolDefinition[] = [
             type: "object",
             properties: {
               invitationId: { type: "string" },
+              approval: approvalProperty,
               responseStatus: {
                 type: "string",
                 enum: [
@@ -375,7 +393,7 @@ export const MCP_TOOLS: readonly McpToolDefinition[] = [
   {
     name: "propose_invitee_status_change",
     description:
-      "Queue a proposed breakfast invitee response or chase change into the Review Queue (for human approval before applying; prefer update_breakfast_invitee when updating breakfast statuses directly).",
+      "Queue a proposed breakfast invitee response or chase change into the Review Queue (for human approval before applying; pending replies stay paused until the founder approves and applies the outcome in /reviews).",
     requiredScope: "propose:research",
     inputSchema: {
       type: "object",
@@ -997,6 +1015,7 @@ const inviteChannelEnum = z.enum([
 const updateInviteeItemSchema = z
   .object({
     invitationId: z.string().uuid(),
+    approval: approvalSchema.optional(),
     responseStatus: responseStatusEnum.optional(),
     chaseStatus: chaseStatusEnum.optional(),
     inviteChannel: inviteChannelEnum.nullable().optional(),
@@ -1035,6 +1054,7 @@ const updateInviteeArgsSchema = z
   .object({
     eventId: z.string().uuid(),
     invitationId: z.string().uuid(),
+    approval: approvalSchema.optional(),
     responseStatus: responseStatusEnum.optional(),
     chaseStatus: chaseStatusEnum.optional(),
     inviteChannel: inviteChannelEnum.nullable().optional(),
@@ -1073,6 +1093,14 @@ const batchUpdateInviteesArgsSchema = z.object({
   eventId: z.string().uuid(),
   updates: z.array(updateInviteeItemSchema).min(1).max(50),
 });
+
+function parseInviteeUpdate<T extends z.ZodTypeAny>(validator: T, args: unknown): z.output<T> {
+  const parsed = validator.safeParse(args);
+  if (parsed.success) return parsed.data;
+  if (parsed.error.issues.some(issue => issue.path.includes("approval")))
+    throw new Error(pauseMessage + " Check approval fields and use the latest replyReview.version.");
+  throw parsed.error;
+}
 
 const proposeInviteeStatusArgsSchema = z
   .object({
@@ -1555,7 +1583,7 @@ export function createDefaultMcpHandlers(agent: AgentIdentityRecord): McpToolHan
           responseStatus: inv.responseStatus,
           attendanceOutcome: inv.attendanceOutcome,
           waitlistStatus: inv.waitlistStatus,
-          replyReview: inv.pendingReply ? {basis:inv.pendingReply.basis,received:inv.pendingReply.received,suggestion:inv.pendingReply.suggestion,chasesPaused:true} : null,
+          replyReview: inv.pendingReply ? {version:inv.pendingReply.version,basis:inv.pendingReply.basis,received:inv.pendingReply.received,suggestion:inv.pendingReply.suggestion,chasesPaused:true} : null,
           chaseStatus: inv.chaseStatus,
           inviteChannel: inviteChannelRaw,
           emailBounced: emailBouncedVal,
@@ -1653,11 +1681,16 @@ export function createDefaultMcpHandlers(agent: AgentIdentityRecord): McpToolHan
       return { proposal };
     },
 
+    async review_breakfast_reply(args) {
+      if (!isDatabaseConfigured()) throw new Error("Database is not configured");
+      return reviewBreakfastReply(getDb(), agent, args);
+    },
+
     async update_breakfast_invitee(args) {
       if (!isDatabaseConfigured()) throw new Error("Database is not configured");
-      const input = updateInviteeArgsSchema.parse(args);
+      const input = parseInviteeUpdate(updateInviteeArgsSchema, args);
       const db = getDb();
-      const res = await applyBreakfastInvitationUpdate(db, {
+      const res = await applyAgentUpdate(db, agent, {
         eventId: input.eventId,
         invitationId: input.invitationId,
         actorUserId: null,
@@ -1678,7 +1711,7 @@ export function createDefaultMcpHandlers(agent: AgentIdentityRecord): McpToolHan
           input.sourceNote,
           input.chaseStatus,
         ),
-      });
+      }, input.approval);
       return {
         invitation: res.invitation,
         capacity: res.capacity,
@@ -1690,7 +1723,7 @@ export function createDefaultMcpHandlers(agent: AgentIdentityRecord): McpToolHan
 
     async batch_update_breakfast_invitees(args) {
       if (!isDatabaseConfigured()) throw new Error("Database is not configured");
-      const input = batchUpdateInviteesArgsSchema.parse(args);
+      const input = parseInviteeUpdate(batchUpdateInviteesArgsSchema, args);
       const db = getDb();
       const results: Array<{
         invitationId: string;
@@ -1705,7 +1738,7 @@ export function createDefaultMcpHandlers(agent: AgentIdentityRecord): McpToolHan
 
       for (const item of input.updates) {
         try {
-          const res = await applyBreakfastInvitationUpdate(db, {
+          const res = await applyAgentUpdate(db, agent, {
             eventId: input.eventId,
             invitationId: item.invitationId,
             actorUserId: null,
@@ -1726,7 +1759,7 @@ export function createDefaultMcpHandlers(agent: AgentIdentityRecord): McpToolHan
               item.sourceNote,
               item.chaseStatus,
             ),
-          });
+          }, item.approval);
           latestCapacity = res.capacity;
           results.push({
             invitationId: item.invitationId,
@@ -1790,9 +1823,13 @@ export function createDefaultMcpHandlers(agent: AgentIdentityRecord): McpToolHan
         .where(eq(schema.folkPeopleLink.id, invitation.folkPersonLinkId))
         .limit(1);
 
+      const reply = (await pendingReplies(db, [invitation], [event])).get(invitation.id);
+      if (reply && (input.chaseStatus !== undefined ||
+          !replyAnswers.some(answer => answer === input.responseStatus))) throw new Error(pauseMessage);
       const personName = person?.fullName ?? "Unknown invitee";
       const proposedChangesJson: Record<string, unknown> = {
         _operation: "update_breakfast_invitation_status",
+        ...(reply ? { _replyVersion: reply.version } : {}),
         _eventId: event.id,
         _invitationId: invitation.id,
         ...(input.responseStatus !== undefined

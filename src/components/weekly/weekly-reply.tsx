@@ -26,6 +26,9 @@ export function WeeklyReply({
         UK
       </p>
       <p className="text-xs text-muted">Match · {reply.basis}</p>
+      <p className="text-xs text-muted">
+        Suggested outcome · {reply.suggestion?.replaceAll("_", " ") || "Check manually"}
+      </p>
       <details
         open={focus}
         ref={(node) => {
