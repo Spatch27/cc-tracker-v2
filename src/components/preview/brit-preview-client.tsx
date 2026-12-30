@@ -323,6 +323,12 @@ export function BritPreviewClient({
               className={`inline-flex items-center rounded-md border p-0.5 ${cardClass}`}
             >
               <Link
+                href="/preview"
+                className={`rounded px-2 py-0.5 font-medium transition-colors ${inactivePillClass}`}
+              >
+                All previews
+              </Link>
+              <Link
                 href="/preview/brewdog"
                 className={`rounded px-2 py-0.5 font-medium transition-colors ${inactivePillClass}`}
               >
