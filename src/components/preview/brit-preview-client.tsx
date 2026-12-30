@@ -7,8 +7,6 @@ import {
   Check,
   ChevronDown,
   ChevronUp,
-  MessageSquare,
-  Mic,
   Moon,
   Send,
   Sparkles,
@@ -16,7 +14,6 @@ import {
 } from "lucide-react";
 
 type CardReaction = "spot_on" | "not_quite" | "different_priority";
-type AgentMode = "voice" | "text";
 
 interface BriefCard {
   id: string;
@@ -31,7 +28,7 @@ interface BriefCard {
 interface CardFeedback {
   reaction: CardReaction;
   note: string;
-  via: "click" | "voice";
+  via: "click" | "chat";
 }
 
 interface ChatMessage {
@@ -82,7 +79,7 @@ const CARD_REACTION_LABELS: Record<CardReaction, string> = {
 const INITIAL_MESSAGES: ChatMessage[] = [
   {
     role: "agent",
-    text: "Hi Lois — I’m a preview of Committed Citizens’ working-brief agent. I only know the public notes on this page and how Tim and Ben work. Tell me what’s off, ask how we’d help, or ask about the London breakfasts.",
+    text: "Hi Lois — I’m a preview of Committed Citizens’ brief assistant. I only know the public notes above and how Tim and Ben work with marketing teams. To make any chat with Tim genuinely useful: how is your team currently set up across London and Bermuda, and what’s the biggest priority on your plate for 2027?",
   },
 ];
 
@@ -104,9 +101,7 @@ export function BritPreviewClient({
   // Focus captured naturally via the Voice / Text agent
   const [biggestDrag, setBiggestDrag] = useState<string | null>(null);
 
-  // Interactive Voice / Text agent demo state
-  const [agentMode, setAgentMode] = useState<AgentMode>("voice");
-  const [listening, setListening] = useState(false);
+  // Interactive text assistant demo state
   const [messages, setMessages] = useState<ChatMessage[]>(INITIAL_MESSAGES);
   const [chatInput, setChatInput] = useState("");
   const [agentBreakfastOffer, setAgentBreakfastOffer] = useState(false);
@@ -175,8 +170,9 @@ export function BritPreviewClient({
     setDraftNote("");
   }
 
-  function runDemoPrompt(promptKey: "signoff" | "help" | "breakfast") {
-    setListening(false);
+  function runDemoPrompt(
+    promptKey: "signoff" | "ai_priority" | "two_markets" | "breakfast",
+  ) {
     setAgentBreakfastOffer(false);
 
     if (promptKey === "signoff") {
@@ -184,11 +180,11 @@ export function BritPreviewClient({
         ...prev,
         {
           role: "user",
-          text: "We already have a dedicated Brit Re lead — our real headache is technical sign-off speed.",
+          text: "We already have a Brit Re lead — sign-off speed is the real headache.",
         },
         {
           role: "agent",
-          text: "Helpful correction — I’ve updated the team card and flagged technical sign-offs as the main drag heading into 2027. I’ll keep that in the note for Tim so you don’t have to repeat yourself.",
+          text: "Helpful correction — I’ve updated the notes above and flagged technical sign-offs as the focus. Where do drafts usually sit longest: with underwriters, compliance, or going back and forth with agencies?",
           updatedBadge: "Updated Card 1, Card 3 & focus",
         },
       ]);
@@ -197,28 +193,45 @@ export function BritPreviewClient({
         "two-speeds": {
           reaction: "not_quite",
           note: "Real headache is technical sign-off speed rather than two-speed stretch.",
-          via: "voice",
+          via: "chat",
         },
         "team-setup": {
           reaction: "not_quite",
           note: "Dedicated Brit Re lead already in place.",
-          via: "voice",
+          via: "chat",
         },
       }));
       setBiggestDrag("Technical sign-offs");
       return;
     }
 
-    if (promptKey === "help") {
+    if (promptKey === "ai_priority") {
       setMessages((prev) => [
         ...prev,
         {
           role: "user",
-          text: "How would you actually help with something like that?",
+          text: "Our main 2027 priority is making AI useful without adding noise.",
         },
         {
           role: "agent",
-          text: "In a regulated home security business we worked with before starting Committed Citizens, personalised campaigns went from three weeks to six days by agreeing one clear sign-off flow upfront — not by throwing more AI copy at the team. Anything specific to Brit, or pricing, is always best discussed directly with Tim.",
+          text: "That matches what you said at FP Live. I’ve noted disciplined AI workflows as your focus above. What’s holding that back most right now — tooling, team confidence, or agreeing clear review rules?",
+          updatedBadge: "Focus noted: Disciplined AI workflows",
+        },
+      ]);
+      setBiggestDrag("Disciplined AI workflows");
+      return;
+    }
+
+    if (promptKey === "two_markets") {
+      setMessages((prev) => [
+        ...prev,
+        {
+          role: "user",
+          text: "How do other lean teams handle two markets moving at different speeds?",
+        },
+        {
+          role: "agent",
+          text: "Usually not by adding headcount or separate agencies — it’s getting team roles, briefing process, tech, and shared reporting aligned on one rhythm so work isn’t duplicated. How are London and Bermuda sharing briefs and reporting today?",
         },
       ]);
       return;
@@ -228,7 +241,7 @@ export function BritPreviewClient({
       ...prev,
       {
         role: "user",
-        text: "Tell me about your London CMO Breakfasts.",
+        text: "Tell me about the London CMO Breakfasts.",
       },
       {
         role: "agent",
@@ -259,24 +272,32 @@ export function BritPreviewClient({
       setAgentBreakfastOffer(true);
     } else if (lower.includes("sign") || lower.includes("approval") || lower.includes("compliance") || lower.includes("review")) {
       reply =
-        "I’ve noted technical sign-offs as the main drag in your working picture above. Before starting Committed Citizens, Tim and Ben helped a regulated home security business cut campaign turnaround from three weeks to six days by fixing the review flow upfront.";
+        "I’ve noted technical sign-offs as your focus above. Where do drafts usually stall longest — with underwriters, compliance, or agency handoffs?";
       setBiggestDrag("Technical sign-offs");
       badge = "Focus noted: Technical sign-offs";
     } else if (lower.includes("bermuda") || lower.includes("brit re") || lower.includes("dedicated")) {
       reply =
-        "Got it — I’ve marked that note as updated on the team card so Tim sees the right picture straight away.";
+        "Got it — I’ve marked that note as updated on the team card so Tim sees the right picture straight away. What’s the biggest thing competing for your team’s time heading into 2027?";
       setFeedbackByCard((prev) => ({
         ...prev,
         "team-setup": {
           reaction: "not_quite",
           note: raw,
-          via: "voice",
+          via: "chat",
         },
       }));
       badge = "Updated Card 3 from your reply";
+    } else if (lower.includes("team") || lower.includes("process") || lower.includes("tech") || lower.includes("data") || lower.includes("setup") || lower.includes("set up")) {
+      reply =
+        "That’s right in our wheelhouse — we support the team doing the work across team, process, tech, and data rather than taking over the marketing. Which of those four feels clunkiest for your team right now?";
+    } else if (lower.includes("priority") || lower.includes("priorities") || lower.includes("2027")) {
+      reply =
+        "Useful to hear — I’ve kept that in mind for Tim. Is the main challenge getting leadership alignment, freeing up team bandwidth, or tightening how data and tools support the work?";
     } else if (lower.includes("ai")) {
       reply =
-        "On AI, our view matches what you said publicly: faster generic drafts usually create more editing work than they save. It only pays off when there’s a clear human-checked flow around it.";
+        "On AI, our view matches what you said publicly: faster generic drafts usually create more editing work than they save. Is the bottleneck today tooling, team confidence, or review rules?";
+      setBiggestDrag("Disciplined AI workflows");
+      badge = "Focus noted: Disciplined AI workflows";
     }
 
     setMessages((prev) => [
@@ -371,13 +392,19 @@ export function BritPreviewClient({
             Growing in Bermuda while London softens
           </h1>
 
-          <p className="max-w-2xl text-[15px] leading-relaxed sm:text-base">
-            Lois — rather than sending another credentials deck, we put together
-            a short working picture of Brit from public sources. It’s an
-            outside-in view, so parts of it will be slightly off. Click any card
-            to sharpen it, tell us where we’ve missed the mark, or talk it
-            through with our agent below.
-          </p>
+          <div className="max-w-2xl space-y-3 text-[15px] leading-relaxed sm:text-base">
+            <p>
+              Lois — we’re not here to do Brit’s marketing. We support the teams
+              that do the work — across team, process, tech, and data — so they
+              can do the best work of their careers.
+            </p>
+            <p className={mutedClass}>
+              Rather than sending a credentials deck, we put together a short
+              outside-in picture of Brit from public sources. Parts of it will
+              be slightly off — click any note to sharpen it, or tell us how
+              you’re set up below.
+            </p>
+          </div>
 
           {/* Live Picture Meter */}
           <div
@@ -413,7 +440,7 @@ export function BritPreviewClient({
               )}
               {!biggestDrag && (
                 <span className={mutedClass}>
-                  Updates live as you click or talk
+                  Updates live as you click or reply
                 </span>
               )}
             </div>
@@ -461,8 +488,8 @@ export function BritPreviewClient({
                         className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-xs font-medium ${successBorderClass} ${successBgClass} ${successTextClass}`}
                       >
                         <Check className="h-3 w-3" aria-hidden="true" />
-                        {fb.via === "voice"
-                          ? "Updated via voice"
+                        {fb.via === "chat"
+                          ? "Updated from chat"
                           : "Updated by you"}
                         {" · "}
                         {CARD_REACTION_LABELS[fb.reaction]}
@@ -497,7 +524,7 @@ export function BritPreviewClient({
                       className={`rounded-lg border px-4 py-2.5 text-sm ${successBorderClass} ${successBgClass}`}
                     >
                       <p className={`text-xs font-medium ${successTextClass}`}>
-                        {fb.via === "voice" ? "Your voice note" : "Your note"}
+                        {fb.via === "chat" ? "Added from your reply" : "Your note"}
                       </p>
                       <p className="mt-0.5">“{fb.note}”</p>
                     </div>
@@ -615,102 +642,33 @@ export function BritPreviewClient({
           </div>
         </section>
 
-        {/* 3. Interactive Voice & Text Agent Preview */}
+        {/* 3. Interactive Brief Assistant (Setup & Priorities) */}
         <section
           aria-labelledby="agent-heading"
           className={`space-y-5 border-t pt-10 ${dividerClass}`}
         >
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <div className="max-w-xl space-y-1.5">
-              <p
-                className={`inline-flex items-center gap-1.5 text-xs uppercase tracking-wider ${mutedClass}`}
-              >
-                <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-                Interactive Agent Preview · Voice &amp; Text
-              </p>
-              <h2 id="agent-heading" className="text-xl font-semibold">
-                Talk it through instead of filling in forms
-              </h2>
-              <p className={`text-xs leading-relaxed sm:text-sm ${mutedClass}`}>
-                Grounded only in this public brief and how Committed Citizens
-                works — no pricing quotes, no internal data. In the live
-                version, voice is opt-in and only transcribed if you start a
-                session.
-              </p>
-            </div>
-
-            <div
-              className={`inline-flex rounded-lg border p-1 text-xs ${cardClass}`}
-              role="tablist"
-              aria-label="Choose voice or text mode"
+          <div className="max-w-2xl space-y-1.5">
+            <p
+              className={`inline-flex items-center gap-1.5 text-xs uppercase tracking-wider ${mutedClass}`}
             >
-              <button
-                type="button"
-                role="tab"
-                aria-selected={agentMode === "voice"}
-                onClick={() => setAgentMode("voice")}
-                className={`inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md px-3 py-1.5 font-medium transition-colors ${
-                  agentMode === "voice" ? activePillClass : inactivePillClass
-                }`}
-              >
-                <Mic className="h-3.5 w-3.5" aria-hidden="true" />
-                Voice
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={agentMode === "text"}
-                onClick={() => setAgentMode("text")}
-                className={`inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md px-3 py-1.5 font-medium transition-colors ${
-                  agentMode === "text" ? activePillClass : inactivePillClass
-                }`}
-              >
-                <MessageSquare className="h-3.5 w-3.5" aria-hidden="true" />
-                Type instead
-              </button>
-            </div>
+              <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+              Interactive Preview · Ask or Share Context
+            </p>
+            <h2 id="agent-heading" className="text-xl font-semibold">
+              Tell us how you’re set up — or ask a question
+            </h2>
+            <p className={`text-xs leading-relaxed sm:text-sm ${mutedClass}`}>
+              Grounded only in this public note and how Committed Citizens works
+              — no pricing quotes, no internal data. It asks a few questions
+              about your setup and priorities so any conversation with Tim
+              starts in the right place.
+            </p>
           </div>
 
           <div className={`space-y-4 rounded-xl border p-5 sm:p-6 ${cardClass}`}>
-            {agentMode === "voice" && (
-              <div
-                className={`flex flex-col items-start justify-between gap-4 border-b pb-4 sm:flex-row sm:items-center ${softDividerClass}`}
-              >
-                <div className="flex items-center gap-3.5">
-                  <button
-                    type="button"
-                    onClick={() => setListening((prev) => !prev)}
-                    className={`inline-flex h-12 w-12 shrink-0 cursor-pointer items-center justify-center rounded-full transition-colors ${
-                      listening
-                        ? "bg-[#15803d] text-white"
-                        : activePillClass
-                    }`}
-                    aria-label={
-                      listening
-                        ? "Stop simulated listening"
-                        : "Start simulated voice session"
-                    }
-                  >
-                    <Mic className="h-5 w-5" aria-hidden="true" />
-                  </button>
-                  <div className="space-y-0.5">
-                    <p className="text-sm font-medium">
-                      {listening
-                        ? "Simulated mic listening — click a prompt below"
-                        : "Try a simulated voice prompt"}
-                    </p>
-                    <p className={`text-xs ${mutedClass}`}>
-                      Preview only — real audio stays off until Phase 2. Watch
-                      the cards above update live.
-                    </p>
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {/* Quick demo prompts */}
+            {/* Quick setup & priority prompts */}
             <div className="space-y-2">
-              <p className={`text-xs ${mutedClass}`}>Try asking:</p>
+              <p className={`text-xs ${mutedClass}`}>Try a reply or question:</p>
               <div className="flex flex-wrap gap-2">
                 <button
                   type="button"
@@ -721,17 +679,24 @@ export function BritPreviewClient({
                 </button>
                 <button
                   type="button"
-                  onClick={() => runDemoPrompt("help")}
+                  onClick={() => runDemoPrompt("ai_priority")}
                   className={`cursor-pointer rounded-lg border px-3 py-1.5 text-left text-xs font-medium transition-colors ${subtleCardClass} hover:opacity-85`}
                 >
-                  “How would you actually help?”
+                  “Our main 2027 priority is making AI useful without adding noise.”
+                </button>
+                <button
+                  type="button"
+                  onClick={() => runDemoPrompt("two_markets")}
+                  className={`cursor-pointer rounded-lg border px-3 py-1.5 text-left text-xs font-medium transition-colors ${subtleCardClass} hover:opacity-85`}
+                >
+                  “How do other lean teams handle two markets moving at different speeds?”
                 </button>
                 <button
                   type="button"
                   onClick={() => runDemoPrompt("breakfast")}
                   className={`cursor-pointer rounded-lg border px-3 py-1.5 text-left text-xs font-medium transition-colors ${subtleCardClass} hover:opacity-85`}
                 >
-                  “Tell me about your London CMO Breakfasts.”
+                  “Tell me about the London CMO Breakfasts.”
                 </button>
               </div>
             </div>
