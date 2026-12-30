@@ -17,9 +17,7 @@ export interface WarmBriefCard {
   tag: string;
   title: string;
   responseMode: CardResponseMode;
-  leadLabel: string;
   leadText: string;
-  hunchLabel?: string;
   hunchText?: string;
 }
 
@@ -75,10 +73,7 @@ export interface WarmBriefData {
     title: string;
     detail: string;
   }[];
-  secondaryCloseCard: {
-    eyebrow: string;
-    body: string;
-  } | null;
+  closeNote?: string;
   allowWaypointMention?: boolean;
   founderNotes: WarmBriefFounderNotes;
 }
@@ -128,10 +123,8 @@ export const WARM_BRIEFS: readonly WarmBriefData[] = [
         tag: "Public fact + Our hunch",
         title: "Moving from financial turnaround into three-year implementation",
         responseMode: "reaction",
-        leadLabel: "What’s public",
         leadText:
           "University Council approved the Final Business Case for Future Nottingham 2 in October 2026, beginning a three-year implementation phase, followed in December by 2025/26 accounts showing a return from deficit to surplus and positive cash flow for the first time in four years.¹ ²",
-        hunchLabel: "Our hunch",
         hunchText:
           "Shifting from stabilisation into multi-year institutional change puts huge pressure on communications and marketing to stay commercial, clear, and calm without burning out the team.",
       },
@@ -140,10 +133,8 @@ export const WARM_BRIEFS: readonly WarmBriefData[] = [
         tag: "From our conversation + Our hunch",
         title: "Changing how the team works without stopping the day job",
         responseMode: "reaction",
-        leadLabel: "From our conversation",
         leadText:
           "When we spoke in July, one theme stood out clearly: senior leaders know they need to modernise ways of working and make shared tools easier for busy teams to use, but day-to-day delivery leaves very little space to pause.",
-        hunchLabel: "Our hunch",
         hunchText:
           "Fixing one visible workflow or reporting knot alongside business as usual builds far more confidence than a sweeping restructure.",
       },
@@ -152,7 +143,6 @@ export const WARM_BRIEFS: readonly WarmBriefData[] = [
         tag: "Open question",
         title: "Where is operational drag costing the most hours?",
         responseMode: "open_answer",
-        leadLabel: "Open question",
         leadText:
           "Six months into the role, where is the biggest gap between what your teams are trying to do and how the underlying process, workflows, or data support them?",
       },
@@ -208,10 +198,8 @@ export const WARM_BRIEFS: readonly WarmBriefData[] = [
     proofHeading: "Getting marketing and commercial onto one shared view",
     proofBody: IT_CONSULTANCY_PROOF,
     sixWeekSteps: DEFAULT_SIX_WEEK_STEPS,
-    secondaryCloseCard: {
-      eyebrow: "Confirmed call",
-      body: "Looking forward to speaking on Friday 8 January at 9.30am.",
-    },
+    closeNote:
+      "Looking forward to speaking on Friday 8 January at 9.30am. Easier to drop a note beforehand? Write to Tim directly.",
     founderNotes: {
       sendTimingBadge: "Pre-call · 6–7 Jan",
       sendTimingTone: "pre_call",
@@ -253,10 +241,8 @@ export const WARM_BRIEFS: readonly WarmBriefData[] = [
         tag: "Public fact + From our conversation",
         title: "Integrating acquired teams at pace",
         responseMode: "reaction",
-        leadLabel: "What’s public & from our call",
         leadText:
           "Affinia has grown rapidly into a UK Top 20 firm of around 1,600 colleagues across 33 offices following the UHY Hacker Young and Wilson Partners deals in 2026.¹ ² When we spoke in September, bringing multiple marketing teams, systems, and ways of working into one joined-up operating model sounded like a live priority.",
-        hunchLabel: "Our hunch",
         hunchText:
           "The hardest part is rarely drawing the new structure on paper, it is agreeing how briefs, approvals, and regional requests actually flow once everyone is under one roof.",
       },
@@ -265,10 +251,8 @@ export const WARM_BRIEFS: readonly WarmBriefData[] = [
         tag: "Public fact + Our hunch",
         title: "One shared view between marketing and business development",
         responseMode: "reaction",
-        leadLabel: "What’s public",
         leadText:
           "With more than 25,000 clients across tax, audit, corporate finance, and advisory, cross-selling across newly combined offices is a clear prize.³",
-        hunchLabel: "Our hunch",
         hunchText:
           "When newly combined firms run different reporting habits and CRM routines, marketing and commercial teams end up debating whose numbers to trust rather than acting on them.",
       },
@@ -277,7 +261,6 @@ export const WARM_BRIEFS: readonly WarmBriefData[] = [
         tag: "Open question",
         title: "Where practical AI saves hours right now",
         responseMode: "open_answer",
-        leadLabel: "What’s public & open question",
         leadText:
           "Affinia’s Wilson Partners announcement notes continued investment in shared technology platforms and embracing technology responsibly, while RedBird Capital Partners pointed to deploying AI across the company.¹ ⁴ Where is your team seeing genuine hours saved in day-to-day marketing work, and where is new tooling still creating extra review drag?",
       },
@@ -343,10 +326,6 @@ export const WARM_BRIEFS: readonly WarmBriefData[] = [
     proofHeading: "Getting marketing and commercial onto one shared view",
     proofBody: IT_CONSULTANCY_PROOF,
     sixWeekSteps: DEFAULT_SIX_WEEK_STEPS,
-    secondaryCloseCard: {
-      eyebrow: "London CMO Breakfast",
-      body: "If your diary opens up for our London CMO Breakfast at The Ivy Club on Thursday 4 February, we would still love to hold you a seat.",
-    },
     allowWaypointMention: true,
     founderNotes: {
       sendTimingBadge: "Send now · w/c 5 Jan",
@@ -391,10 +370,8 @@ export const WARM_BRIEFS: readonly WarmBriefData[] = [
         tag: "Public fact + Our hunch",
         title: "Supporting rapid Flex growth with a lean team",
         responseMode: "reaction",
-        leadLabel: "What’s public",
         leadText:
           "GPE’s half-year results to September 2026 showed Fully Managed services income rising to £16.7m and the committed Flex portfolio reaching 598,000 sq ft (28.3% of the office portfolio).¹",
-        hunchLabel: "Our hunch",
         hunchText:
           "Supporting a faster, more service-led Flex offer across Central London puts real pressure on a lean marketing team’s day-to-day capacity.",
       },
@@ -403,10 +380,8 @@ export const WARM_BRIEFS: readonly WarmBriefData[] = [
         tag: "From our conversation + Public fact",
         title: "Moving faster from plan to first practical fix",
         responseMode: "reaction",
-        leadLabel: "From our conversation & what’s public",
         leadText:
           "When you shared your draft AI plan in October, the fundamentals were clear: keeping people accountable and proving value before scaling.",
-        hunchLabel: "Our hunch",
         hunchText:
           "Multi-phase roadmaps often stall when a lean team is busy supporting live schemes such as Soho Square.² Picking one high-friction workflow and fixing it in six weeks usually builds far more momentum, and frees up hours for the higher-value brand and leasing work.",
       },
@@ -415,7 +390,6 @@ export const WARM_BRIEFS: readonly WarmBriefData[] = [
         tag: "Open question",
         title: "What would you do with the time saved?",
         responseMode: "open_answer",
-        leadLabel: "Open question",
         leadText:
           "If your team got a full day a week back from routine production, reporting, or approvals in Q1, where would you point that time first across Fully Managed, brand, or upcoming developments?",
       },
@@ -467,10 +441,9 @@ export const WARM_BRIEFS: readonly WarmBriefData[] = [
           "We keep things deliberately light — picking one recurring workflow that’s eating the most hours and fixing it alongside your day job in six weeks, rather than launching a heavy programme. Tim would happily grab a quiet 30 minutes in January whenever suits.",
       },
     ],
-    proofHeading: "How this looked in another regulated business",
+    proofHeading: "Cutting campaign turnaround from three weeks to six days",
     proofBody: HOME_SECURITY_PROOF,
     sixWeekSteps: DEFAULT_SIX_WEEK_STEPS,
-    secondaryCloseCard: null,
     founderNotes: {
       sendTimingBadge: "Hold · w/c 12 Jan",
       sendTimingTone: "hold",
@@ -514,10 +487,8 @@ export const WARM_BRIEFS: readonly WarmBriefData[] = [
         tag: "Public fact + Our hunch",
         title: "Landing Fit for Impact inside brand and marketing",
         responseMode: "reaction",
-        leadLabel: "What’s public",
         leadText:
           "Triodos Bank’s 2026 Half Year Results confirmed that Fit for Impact is on schedule, with a redesigned operating model built around end-to-end customer journeys and multidisciplinary teams now operational.¹",
-        hunchLabel: "Our hunch",
         hunchText:
           "Moving to a new operating model on paper is only half the job; the harder part is making day-to-day briefs, brand standards, and local commercial requests flow cleanly between Group Head Office and country teams.",
       },
@@ -526,10 +497,8 @@ export const WARM_BRIEFS: readonly WarmBriefData[] = [
         tag: "Public fact + Our hunch",
         title: "Doing distinctive work within tighter cost discipline",
         responseMode: "reaction",
-        leadLabel: "What’s public",
         leadText:
           "Through Fit for Impact, Triodos is targeting EUR 25–30m in annual cost savings and aiming for the lower end of a 70–75% cost-to-income ratio by the end of 2028.¹ ²",
-        hunchLabel: "Our hunch",
         hunchText:
           "Protecting a principled, distinctive brand across multiple European markets while tightening operating costs usually comes down to stripping out duplicated effort and slow sign-off loops.",
       },
@@ -538,7 +507,6 @@ export const WARM_BRIEFS: readonly WarmBriefData[] = [
         tag: "Open question",
         title: "Responsible AI without losing the Triodos voice",
         responseMode: "open_answer",
-        leadLabel: "What’s public & open question",
         leadText:
           "The half-year update highlights investment in digitalisation and the responsible use of AI.¹ In brand and marketing specifically, where could practical AI save your teams real hours in 2027 without compromising Triodos’s tone, ethics, or regulatory standards?",
       },
@@ -591,7 +559,6 @@ export const WARM_BRIEFS: readonly WarmBriefData[] = [
     proofHeading: "How this looked in another regulated business",
     proofBody: HOME_SECURITY_PROOF,
     sixWeekSteps: DEFAULT_SIX_WEEK_STEPS,
-    secondaryCloseCard: null,
     founderNotes: {
       sendTimingBadge: "Hold · Align with Ben",
       sendTimingTone: "hold",
@@ -633,10 +600,8 @@ export const WARM_BRIEFS: readonly WarmBriefData[] = [
         tag: "Public fact + Our hunch",
         title: "Growing international demand alongside fresh leadership",
         responseMode: "reaction",
-        leadLabel: "What’s public",
         leadText:
           "In Q3 2026, AIG’s International Commercial net premiums written grew 13% year-on-year to $2,387m, alongside newer leadership across International Commercial and Global Personal Insurance.¹ ² ³",
-        hunchLabel: "Our hunch",
         hunchText:
           "Stronger momentum across regions and fresh executive priorities usually increase the volume and urgency of local requests landing on an international marketing team.",
       },
@@ -645,10 +610,8 @@ export const WARM_BRIEFS: readonly WarmBriefData[] = [
         tag: "From our conversation + Our hunch",
         title: "Turning new marketing and AI tools into real hours saved",
         responseMode: "reaction",
-        leadLabel: "From our conversation",
         leadText:
           "When we spoke in August, landing new marketing and AI tools across very different international teams sounded like a major piece of change management.",
-        hunchLabel: "Our hunch",
         hunchText:
           "Tool rollouts often stop at licences and training; the real payoff comes when one or two high-volume workflows are redesigned around the tools so busy local marketers actually get hours back.",
       },
@@ -657,7 +620,6 @@ export const WARM_BRIEFS: readonly WarmBriefData[] = [
         tag: "Open question",
         title: "Global narrative vs. local market reality",
         responseMode: "open_answer",
-        leadLabel: "Open question",
         leadText:
           "As you move from a historically federated setup toward global consistency with local accountability, where is the sharpest friction right now: intake and prioritisation, local adaptation, or getting consistent sign-off across regulated markets?",
       },
@@ -718,10 +680,8 @@ export const WARM_BRIEFS: readonly WarmBriefData[] = [
     proofHeading: "How this looked in another regulated business",
     proofBody: HOME_SECURITY_PROOF,
     sixWeekSteps: DEFAULT_SIX_WEEK_STEPS,
-    secondaryCloseCard: {
-      eyebrow: "London CMO Breakfast",
-      body: "Looking forward to seeing you at The Ivy Club on Thursday 4 February.",
-    },
+    closeNote:
+      "Looking forward to seeing you at The Ivy Club on Thursday 4 February. Easier to just reply? Write to Tim directly.",
     founderNotes: {
       sendTimingBadge: "Hold · Post-4 Feb",
       sendTimingTone: "hold",
@@ -763,10 +723,8 @@ export const WARM_BRIEFS: readonly WarmBriefData[] = [
         tag: "Public fact + Our hunch",
         title: "New owners, bigger European ambition",
         responseMode: "reaction",
-        leadLabel: "What’s public",
         leadText:
           "Sojitz Corporation’s acquisition of Sealaska Foods International Holdings in October 2026 positions NESI as a strategic European hub, with a stated focus on higher value-added lines such as ready-to-eat, ready-to-heat, and sushi across the UK and Europe.¹",
-        hunchLabel: "Our hunch",
         hunchText:
           "Fresh ownership usually brings new commercial opportunities and reporting expectations at the exact moment a lean marketing team is trying to keep UK retail delivery moving.",
       },
@@ -775,10 +733,8 @@ export const WARM_BRIEFS: readonly WarmBriefData[] = [
         tag: "From our conversation + Our hunch",
         title: "Team shape and the agency vs. in-house split",
         responseMode: "reaction",
-        leadLabel: "From our conversation",
         leadText:
           "When we spoke in the summer, turning your brand strategy into a clear roadmap for team shape, content production, and where external creative partners add the most value was front of mind.",
-        hunchLabel: "Our hunch",
         hunchText:
           "The biggest hours drain for growing food brands is paying senior talent or creative agencies to handle routine adaptations instead of building one simple, repeatable flow.",
       },
@@ -787,7 +743,6 @@ export const WARM_BRIEFS: readonly WarmBriefData[] = [
         tag: "Open question",
         title: "Where AI actually earns its keep",
         responseMode: "open_answer",
-        leadLabel: "Open question",
         leadText:
           "If you are building a lean marketing team for 2027, which parts of content planning, retail support, or campaign production would you happily automate first, and which parts must stay firmly human?",
       },
@@ -833,13 +788,9 @@ export const WARM_BRIEFS: readonly WarmBriefData[] = [
           "We help turn the brand plan into a practical team shape and one simple day-to-day flow — without adding headcount or taking over your marketing. If helpful, Tim can suggest a short 30-minute call in January.",
       },
     ],
-    proofHeading: "How this looked in another regulated business",
+    proofHeading: "Cutting campaign turnaround from three weeks to six days",
     proofBody: HOME_SECURITY_PROOF,
     sixWeekSteps: DEFAULT_SIX_WEEK_STEPS,
-    secondaryCloseCard: {
-      eyebrow: "London CMO Breakfast",
-      body: "We still have a couple of seats left for our London CMO Breakfast at The Ivy Club on Thursday 4 February if you happen to be in town.",
-    },
     founderNotes: {
       sendTimingBadge: "Hold · Mid–late Jan",
       sendTimingTone: "hold",
