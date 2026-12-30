@@ -4,35 +4,8 @@ import Link from "next/link";
 import { useState, type FormEvent } from "react";
 import { ArrowLeft, Check, Moon, Sun } from "lucide-react";
 
-type ComparisonMode = "today" | "week6";
+type ComparisonMode = "before" | "after";
 type ReactionKey = "got_it_covered" | "worth_a_chat" | "different_issue";
-
-const PHASES = [
-  {
-    label: "Weeks 1–2",
-    title: "Put the numbers side by side",
-    summary:
-      "Half an hour each with Marketing, Off-Trade Sales, and Bars using the reports they already trust. No new tools, no rebuild.",
-    output: "One page showing where the numbers disagree",
-    teamTime: "About 3 hours in total",
-  },
-  {
-    label: "Weeks 3–4",
-    title: "Agree what “it worked” means",
-    summary:
-      "One 90-minute session with all three teams to pick the five or six numbers that separate listings, promos, and repeat sales.",
-    output: "One shared set of definitions everyone signs off",
-    teamTime: "One 90-minute session",
-  },
-  {
-    label: "Weeks 5–6",
-    title: "Use it in a real review",
-    summary:
-      "Run one real monthly trading meeting off the new pack, tidy up anything clunky, and hand it over to your team.",
-    output: "A monthly review your team owns",
-    teamTime: "Your normal meeting, plus 30 minutes to tidy up",
-  },
-] as const;
 
 const REACTION_META: Record<
   ReactionKey,
@@ -61,16 +34,12 @@ export function BrewdogPreviewClient({
   viewerName: string | null;
 }) {
   const [dark, setDark] = useState(false);
-  const [comparison, setComparison] = useState<ComparisonMode>("today");
-  const [phaseIdx, setPhaseIdx] = useState(0);
+  const [comparison, setComparison] = useState<ComparisonMode>("before");
   const [reaction, setReaction] = useState<ReactionKey | null>(null);
   const [note, setNote] = useState("");
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [confirmedSummary, setConfirmedSummary] = useState<string | null>(null);
-  const [breakfastMarked, setBreakfastMarked] = useState(false);
-
-  const activePhase = PHASES[phaseIdx];
 
   const shellClass = dark
     ? "bg-[#090b0f] text-[#f4f6fb]"
@@ -251,317 +220,177 @@ export function BrewdogPreviewClient({
           </p>
         </header>
 
-        {/* 2. The Visual Differentiator — What 6 Weeks Actually Looks Like */}
+        {/* 2. Real Third-Party Before / After Visual */}
         <section
-          aria-labelledby="visual-heading"
-          className={`space-y-8 border-t pt-10 ${dividerClass}`}
+          aria-labelledby="story-heading"
+          className={`space-y-6 border-t pt-10 ${dividerClass}`}
         >
           <div className="max-w-2xl space-y-2">
             <p className={`text-xs uppercase tracking-wider ${mutedClass}`}>
-              What six weeks looks like
+              How this looked somewhere else
             </p>
             <h2
-              id="visual-heading"
+              id="story-heading"
               className="text-xl font-semibold tracking-tight sm:text-2xl"
             >
-              Three teams, one number
+              An IT consultancy with two sets of numbers
             </h2>
             <p className={`text-sm leading-relaxed ${mutedClass}`}>
-              If it helps to share this with Sales or Bars, here’s how we’d get
-              everyone onto the same page without building another dashboard.
+              Before Committed Citizens, we worked with a B2B team where
+              marketing and commercial didn’t agree on what was working.
             </p>
           </div>
 
-          {/* Module A: Now vs. Six weeks later */}
-          <div className="space-y-5">
-            <div className="flex flex-wrap items-center gap-3">
-              <div
-                className={`inline-flex rounded-lg border p-1 text-xs ${cardClass}`}
-                role="tablist"
-                aria-label="Compare now and six weeks later"
-              >
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={comparison === "today"}
-                  onClick={() => setComparison("today")}
-                  className={`cursor-pointer whitespace-nowrap rounded-md px-3 py-1.5 font-medium transition-colors ${
-                    comparison === "today" ? activePillClass : inactivePillClass
-                  }`}
-                >
-                  Now
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={comparison === "week6"}
-                  onClick={() => setComparison("week6")}
-                  className={`cursor-pointer whitespace-nowrap rounded-md px-3 py-1.5 font-medium transition-colors ${
-                    comparison === "week6" ? activePillClass : inactivePillClass
-                  }`}
-                >
-                  Six weeks later
-                </button>
-              </div>
-            </div>
+          <div
+            className={`inline-flex rounded-lg border p-1 text-xs ${cardClass}`}
+            role="tablist"
+            aria-label="Compare before and after"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={comparison === "before"}
+              onClick={() => setComparison("before")}
+              className={`cursor-pointer whitespace-nowrap rounded-md px-3.5 py-1.5 font-medium transition-colors ${
+                comparison === "before" ? activePillClass : inactivePillClass
+              }`}
+            >
+              Before
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={comparison === "after"}
+              onClick={() => setComparison("after")}
+              className={`cursor-pointer whitespace-nowrap rounded-md px-3.5 py-1.5 font-medium transition-colors ${
+                comparison === "after" ? activePillClass : inactivePillClass
+              }`}
+            >
+              After
+            </button>
+          </div>
 
-            {comparison === "today" ? (
-              <div role="tabpanel" className="space-y-4">
-                <div className="grid grid-cols-1 gap-3 sm:gap-4 md:grid-cols-3">
-                  <div
-                    className={`flex flex-col justify-between gap-4 rounded-xl border p-5 ${cardClass}`}
-                  >
-                    <div className="space-y-2.5">
-                      <div className="flex items-center gap-2">
-                        <span
-                          className="inline-block h-2.5 w-2.5 rounded-full bg-[#d97706]"
-                          aria-hidden="true"
-                        />
-                        <h3 className="text-sm font-semibold">Marketing</h3>
-                      </div>
-                      <div className="space-y-1">
-                        <p className={`text-xs ${mutedClass}`}>Their view</p>
-                        <p className="text-sm leading-snug">
-                          “The reset and <em>Choose Craft</em> brought drinkers
-                          back.”
-                        </p>
-                      </div>
-                    </div>
-                    <div className={`space-y-0.5 border-t pt-3 ${softDividerClass}`}>
-                      <p className={`text-xs ${mutedClass}`}>
-                        Where they’d spend
-                      </p>
-                      <p className="text-xs font-medium">Brand and creative</p>
-                    </div>
-                  </div>
-
-                  <div
-                    className={`flex flex-col justify-between gap-4 rounded-xl border p-5 ${cardClass}`}
-                  >
-                    <div className="space-y-2.5">
-                      <div className="flex items-center gap-2">
-                        <span
-                          className="inline-block h-2.5 w-2.5 rounded-full bg-[#2563eb]"
-                          aria-hidden="true"
-                        />
-                        <h3 className="text-sm font-semibold">
-                          Off-Trade Sales
-                        </h3>
-                      </div>
-                      <div className="space-y-1">
-                        <p className={`text-xs ${mutedClass}`}>Their view</p>
-                        <p className="text-sm leading-snug">
-                          “Promos and new listings drove the 2.87× lift.”
-                        </p>
-                      </div>
-                    </div>
-                    <div className={`space-y-0.5 border-t pt-3 ${softDividerClass}`}>
-                      <p className={`text-xs ${mutedClass}`}>
-                        Where they’d spend
-                      </p>
-                      <p className="text-xs font-medium">
-                        Price promos and trade support
-                      </p>
-                    </div>
-                  </div>
-
-                  <div
-                    className={`flex flex-col justify-between gap-4 rounded-xl border p-5 ${cardClass}`}
-                  >
-                    <div className="space-y-2.5">
-                      <div className="flex items-center gap-2">
-                        <span
-                          className="inline-block h-2.5 w-2.5 rounded-full bg-[#0d9488]"
-                          aria-hidden="true"
-                        />
-                        <h3 className="text-sm font-semibold">Bars</h3>
-                      </div>
-                      <div className="space-y-1">
-                        <p className={`text-xs ${mutedClass}`}>Their view</p>
-                        <p className="text-sm leading-snug">
-                          “Our venues and taps got people trying it again.”
-                        </p>
-                      </div>
-                    </div>
-                    <div className={`space-y-0.5 border-t pt-3 ${softDividerClass}`}>
-                      <p className={`text-xs ${mutedClass}`}>
-                        Where they’d spend
-                      </p>
-                      <p className="text-xs font-medium">
-                        Bars and local activity
-                      </p>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Convergence connector */}
-                <div className="hidden px-8 md:block" aria-hidden="true">
-                  <svg
-                    viewBox="0 0 640 36"
-                    className={`h-9 w-full ${mutedClass}`}
-                    fill="none"
-                  >
-                    <path
-                      d="M100 0 V18 H320 M320 0 V32 M540 0 V18 H320"
-                      stroke="currentColor"
-                      strokeWidth="1.25"
-                      strokeDasharray="4 4"
-                      opacity="0.55"
+          {comparison === "before" ? (
+            <div role="tabpanel" className="space-y-4">
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <div className={`space-y-2 rounded-xl border p-5 ${cardClass}`}>
+                  <div className="flex items-center gap-2">
+                    <span
+                      className="inline-block h-2.5 w-2.5 rounded-full bg-[#d97706]"
+                      aria-hidden="true"
                     />
-                    <path
-                      d="M315 27 L320 33 L325 27"
-                      stroke="currentColor"
-                      strokeWidth="1.25"
-                      opacity="0.8"
-                    />
-                  </svg>
-                </div>
-
-                <div
-                  className={`flex flex-col justify-between gap-2 rounded-xl border px-5 py-3.5 sm:flex-row sm:items-center ${subtleCardClass}`}
-                >
-                  <p
-                    className={`text-xs font-semibold uppercase tracking-wider ${accentTextClass}`}
-                  >
-                    Why it matters
-                  </p>
-                  <p className="text-sm sm:text-right">
-                    Three decks, three stories — and budget goes to whoever
-                    argues hardest.
-                  </p>
-                </div>
-              </div>
-            ) : (
-              <div
-                role="tabpanel"
-                className={`space-y-5 rounded-xl border p-5 sm:p-6 ${cardClass}`}
-              >
-                <div
-                  className={`flex flex-wrap items-center justify-between gap-3 border-b pb-4 ${softDividerClass}`}
-                >
-                  <div className="space-y-1">
-                    <p
-                      className={`text-xs font-semibold uppercase tracking-wider ${successTextClass}`}
-                    >
-                      Six weeks later
-                    </p>
-                    <h3 className="text-base font-semibold sm:text-lg">
-                      One set of numbers all three teams will stand behind
+                    <h3 className="text-sm font-semibold">
+                      Marketing’s numbers
                     </h3>
                   </div>
-                  <div className={`flex flex-wrap items-center gap-2 text-xs ${mutedClass}`}>
-                    <span className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 ${subtleCardClass}`}>
-                      <span className="h-2 w-2 rounded-full bg-[#d97706]" aria-hidden="true" />
-                      Marketing
-                    </span>
-                    <span className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 ${subtleCardClass}`}>
-                      <span className="h-2 w-2 rounded-full bg-[#2563eb]" aria-hidden="true" />
-                      Off-Trade
-                    </span>
-                    <span className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 ${subtleCardClass}`}>
-                      <span className="h-2 w-2 rounded-full bg-[#0d9488]" aria-hidden="true" />
-                      Bars
-                    </span>
-                  </div>
+                  <p className={`text-sm leading-relaxed ${mutedClass}`}>
+                    Had one set of numbers showing what was working.
+                  </p>
                 </div>
 
-                <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-                  <div className={`space-y-2 rounded-lg border p-4 ${subtleCardClass}`}>
-                    <p className={`font-mono text-xs ${mutedClass}`}>01</p>
-                    <h4 className="text-sm font-semibold">
-                      Agreed ground rules
-                    </h4>
-                    <p className={`text-sm leading-relaxed ${mutedClass}`}>
-                      How you split out new listings, promos, and regular repeat
-                      sales, so everyone shares the credit fairly.
-                    </p>
+                <div className={`space-y-2 rounded-xl border p-5 ${cardClass}`}>
+                  <div className="flex items-center gap-2">
+                    <span
+                      className="inline-block h-2.5 w-2.5 rounded-full bg-[#2563eb]"
+                      aria-hidden="true"
+                    />
+                    <h3 className="text-sm font-semibold">
+                      Commercial’s numbers
+                    </h3>
                   </div>
-                  <div className={`space-y-2 rounded-lg border p-4 ${subtleCardClass}`}>
-                    <p className={`font-mono text-xs ${mutedClass}`}>02</p>
-                    <h4 className="text-sm font-semibold">One trading pack</h4>
-                    <p className={`text-sm leading-relaxed ${mutedClass}`}>
-                      Not another dashboard. Just five or six numbers used in
-                      both marketing and commercial meetings.
-                    </p>
-                  </div>
-                  <div className={`space-y-2 rounded-lg border p-4 ${subtleCardClass}`}>
-                    <p className={`font-mono text-xs ${mutedClass}`}>03</p>
-                    <h4 className="text-sm font-semibold">
-                      Clear rules for next quarter
-                    </h4>
-                    <p className={`text-sm leading-relaxed ${mutedClass}`}>
-                      What would make you shift budget next time, agreed{" "}
-                      <em>while trading is good</em> rather than after a tough
-                      month.
-                    </p>
-                  </div>
+                  <p className={`text-sm leading-relaxed ${mutedClass}`}>
+                    Had a different set of numbers for the same business.
+                  </p>
                 </div>
               </div>
-            )}
-          </div>
 
-          {/* Module B: Clickable 6-Week Stepper */}
-          <div className="space-y-4 pt-4">
-            <h3 className="text-sm font-semibold">How we’d get there</h3>
-
-            <div
-              className="grid grid-cols-1 gap-2.5 sm:grid-cols-3"
-              role="tablist"
-              aria-label="Six week steps"
-            >
-              {PHASES.map((phase, idx) => {
-                const active = idx === phaseIdx;
-                return (
-                  <button
-                    key={phase.label}
-                    type="button"
-                    role="tab"
-                    aria-selected={active}
-                    onClick={() => setPhaseIdx(idx)}
-                    className={`cursor-pointer rounded-xl border p-3.5 text-left transition-colors ${
-                      active
-                        ? `${cardClass} ${dark ? "border-[#f59e0b]" : "border-[#14171f]"}`
-                        : `${subtleCardClass} hover:opacity-90`
-                    }`}
-                  >
-                    <p className={`font-mono text-xs ${mutedClass}`}>
-                      {phase.label}
-                    </p>
-                    <p className="mt-0.5 text-sm font-medium">{phase.title}</p>
-                  </button>
-                );
-              })}
-            </div>
-
-            <div className={`space-y-4 rounded-xl border p-5 sm:p-6 ${cardClass}`}>
-              <div className="space-y-1.5">
-                <p className={`font-mono text-xs ${mutedClass}`}>
-                  {activePhase.label} · {activePhase.title}
-                </p>
-                <p className="text-sm leading-relaxed sm:text-base">
-                  {activePhase.summary}
-                </p>
+              <div className="hidden px-12 sm:block" aria-hidden="true">
+                <svg
+                  viewBox="0 0 600 32"
+                  className={`h-8 w-full ${mutedClass}`}
+                  fill="none"
+                >
+                  <path
+                    d="M150 0 V16 H300 M450 0 V16 H300 M300 16 V28"
+                    stroke="currentColor"
+                    strokeWidth="1.25"
+                    strokeDasharray="4 4"
+                    opacity="0.55"
+                  />
+                  <path
+                    d="M295 23 L300 29 L305 23"
+                    stroke="currentColor"
+                    strokeWidth="1.25"
+                    opacity="0.8"
+                  />
+                </svg>
               </div>
+
               <div
-                className={`grid grid-cols-1 gap-3 border-t pt-3.5 sm:grid-cols-2 ${softDividerClass}`}
+                className={`flex flex-col justify-between gap-2 rounded-xl border px-5 py-3.5 sm:flex-row sm:items-center ${subtleCardClass}`}
               >
-                <div className="space-y-0.5">
-                  <p className={`text-xs ${mutedClass}`}>What you get</p>
-                  <p className="text-sm font-medium">{activePhase.output}</p>
-                </div>
-                <div className="space-y-0.5">
-                  <p className={`text-xs ${mutedClass}`}>Time from your team</p>
-                  <p className="text-sm font-medium">{activePhase.teamTime}</p>
-                </div>
+                <p
+                  className={`shrink-0 text-xs font-semibold uppercase tracking-wider ${accentTextClass}`}
+                >
+                  What happened
+                </p>
+                <p className="text-sm sm:text-right">
+                  Decisions went to whoever argued hardest — and another
+                  dashboard wouldn’t have fixed it.
+                </p>
               </div>
             </div>
-          </div>
+          ) : (
+            <div
+              role="tabpanel"
+              className={`space-y-4 rounded-xl border p-6 sm:p-7 ${cardClass}`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <p
+                  className={`text-xs font-semibold uppercase tracking-wider ${successTextClass}`}
+                >
+                  What changed
+                </p>
+                <div className={`flex items-center gap-2 text-xs ${mutedClass}`}>
+                  <span
+                    className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 ${subtleCardClass}`}
+                  >
+                    <span
+                      className="h-2 w-2 rounded-full bg-[#d97706]"
+                      aria-hidden="true"
+                    />
+                    Marketing
+                  </span>
+                  <span
+                    className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 ${subtleCardClass}`}
+                  >
+                    <span
+                      className="h-2 w-2 rounded-full bg-[#2563eb]"
+                      aria-hidden="true"
+                    />
+                    Commercial
+                  </span>
+                </div>
+              </div>
+
+              <div className="max-w-xl space-y-2">
+                <h3 className="text-lg font-semibold sm:text-xl">
+                  One view both sides would defend
+                </h3>
+                <p className={`text-sm leading-relaxed sm:text-base ${mutedClass}`}>
+                  Not another dashboard. Getting marketing and commercial onto
+                  one shared view they’d each stand behind changed how decisions
+                  got made.
+                </p>
+              </div>
+            </div>
+          )}
         </section>
 
-        {/* 3. Lightweight 1-Click Response Strip (Simulated) */}
+        {/* 3. Low-Decision-Load Close */}
         <section
           aria-labelledby="respond-heading"
-          className={`space-y-4 border-t pt-10 ${dividerClass}`}
+          className={`space-y-5 border-t pt-10 ${dividerClass}`}
         >
           <div className="space-y-1">
             <h2 id="respond-heading" className="text-lg font-semibold">
@@ -702,66 +531,25 @@ export function BrewdogPreviewClient({
               </p>
             </div>
           )}
+
+          <p className={`pt-2 text-sm ${mutedClass}`}>
+            Or just write to Ben directly —{" "}
+            <a
+              href="mailto:ben@committedcitizens.co.uk"
+              className={`font-medium hover:underline ${linkClass}`}
+            >
+              ben@committedcitizens.co.uk
+            </a>
+          </p>
         </section>
 
-        {/* 4. Unhurried Close */}
-        <footer className={`space-y-8 border-t pt-10 ${dividerClass}`}>
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <div className={`space-y-2 rounded-xl border p-5 ${cardClass}`}>
-              <p className={`text-xs uppercase tracking-wider ${mutedClass}`}>
-                Email Ben
-              </p>
-              <p className="text-sm leading-relaxed">
-                Easier to just reply? Write to Ben directly.
-              </p>
-              <a
-                href="mailto:ben@committedcitizens.co.uk"
-                className={`inline-block pt-1 text-sm font-medium hover:underline ${linkClass}`}
-              >
-                ben@committedcitizens.co.uk
-              </a>
-            </div>
-
-            <div className={`space-y-2 rounded-xl border p-5 ${cardClass}`}>
-              <p className={`text-xs uppercase tracking-wider ${mutedClass}`}>
-                CMO Breakfast
-              </p>
-              <p className="text-sm leading-relaxed">
-                We host small, informal breakfasts for CMOs to compare notes off
-                the record.
-              </p>
-              <button
-                type="button"
-                onClick={() => setBreakfastMarked((prev) => !prev)}
-                className={`mt-1 inline-flex cursor-pointer items-center gap-2 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors ${
-                  breakfastMarked
-                    ? `${subtleCardClass} ${successBorderClass} ${successTextClass}`
-                    : `${subtleCardClass} hover:opacity-85`
-                }`}
-              >
-                {breakfastMarked && (
-                  <Check className="h-3.5 w-3.5" aria-hidden="true" />
-                )}
-                {breakfastMarked
-                  ? "Got it — we’ll let you know about the next one"
-                  : "Let me know about the next one"}
-              </button>
-              {breakfastMarked && (
-                <p className={`text-xs ${successTextClass}`}>
-                  Preview only — in the live version this goes to /reviews.
-                </p>
-              )}
-            </div>
-          </div>
-
-          <div
-            className={`flex flex-wrap items-center justify-between gap-2 pb-4 pt-2 text-xs ${mutedClass}`}
-          >
-            <span>Private link · Not listed on Google · Committed Citizens</span>
-            <span className="font-mono">
-              committedcitizens.co.uk/for/&lt;opaque-code&gt;
-            </span>
-          </div>
+        <footer
+          className={`flex flex-wrap items-center justify-between gap-2 border-t pb-4 pt-6 text-xs ${dividerClass} ${mutedClass}`}
+        >
+          <span>Private link · Not listed on Google · Committed Citizens</span>
+          <span className="font-mono">
+            committedcitizens.co.uk/for/&lt;opaque-code&gt;
+          </span>
         </footer>
       </main>
     </div>

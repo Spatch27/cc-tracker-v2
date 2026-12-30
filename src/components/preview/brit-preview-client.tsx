@@ -4,35 +4,8 @@ import Link from "next/link";
 import { useState, type FormEvent } from "react";
 import { ArrowLeft, Check, Moon, Sun } from "lucide-react";
 
-type ComparisonMode = "today" | "week6";
+type ComparisonMode = "before" | "after";
 type ReactionKey = "got_it_covered" | "worth_a_chat" | "different_issue";
-
-const PHASES = [
-  {
-    label: "Weeks 1–2",
-    title: "See where drafts get stuck",
-    summary:
-      "Half an hour each with Marketing, a London underwriter, and a Brit Re lead, tracing three recent broker pieces from start to sign-off.",
-    output: "One page showing where time actually goes",
-    teamTime: "About 2.5 hours in total",
-  },
-  {
-    label: "Weeks 3–4",
-    title: "Build one simpler way of working",
-    summary:
-      "Set up and test a clear capture-to-draft workflow (including sensible AI rules) on two real London and Bermuda briefs.",
-    output: "A working process and tone checklist",
-    teamTime: "One 90-minute session",
-  },
-  {
-    label: "Weeks 5–6",
-    title: "Run two real pieces through it",
-    summary:
-      "Take two live updates from underwriter chat to finished broker material, check how much faster it runs, and hand it over.",
-    output: "A way of working your team owns",
-    teamTime: "Your normal reviews, plus 30 minutes to tidy up",
-  },
-] as const;
 
 const REACTION_META: Record<
   ReactionKey,
@@ -61,16 +34,12 @@ export function BritPreviewClient({
   viewerName: string | null;
 }) {
   const [dark, setDark] = useState(false);
-  const [comparison, setComparison] = useState<ComparisonMode>("today");
-  const [phaseIdx, setPhaseIdx] = useState(0);
+  const [comparison, setComparison] = useState<ComparisonMode>("before");
   const [reaction, setReaction] = useState<ReactionKey | null>(null);
   const [note, setNote] = useState("");
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [confirmedSummary, setConfirmedSummary] = useState<string | null>(null);
-  const [breakfastMarked, setBreakfastMarked] = useState(false);
-
-  const activePhase = PHASES[phaseIdx];
 
   const shellClass = dark
     ? "bg-[#090b0f] text-[#f4f6fb]"
@@ -181,7 +150,7 @@ export function BritPreviewClient({
       </div>
 
       <main className="mx-auto max-w-3xl space-y-12 px-4 py-10 sm:space-y-14 sm:px-6 sm:py-16">
-        {/* 1. Editorial Header & Tim's 4-Beat Ops Note */}
+        {/* 1. Editorial Header & Tim's 4-Beat Note */}
         <header className="space-y-5">
           <div
             className={`flex flex-wrap items-center justify-between gap-2 text-xs ${mutedClass}`}
@@ -293,330 +262,170 @@ export function BritPreviewClient({
           </div>
         </header>
 
-        {/* 2. The Visual Differentiator — What 6 Weeks Actually Looks Like */}
+        {/* 2. Real Third-Party Before / After Visual */}
         <section
-          aria-labelledby="visual-heading"
-          className={`space-y-8 border-t pt-10 ${dividerClass}`}
+          aria-labelledby="story-heading"
+          className={`space-y-6 border-t pt-10 ${dividerClass}`}
         >
           <div className="max-w-2xl space-y-2">
             <p className={`text-xs uppercase tracking-wider ${mutedClass}`}>
-              What six weeks looks like
+              How this looked somewhere else
             </p>
             <h2
-              id="visual-heading"
+              id="story-heading"
               className="text-xl font-semibold tracking-tight sm:text-2xl"
             >
-              Two speeds, one team
+              A regulated business stuck in sign-off
             </h2>
             <p className={`text-sm leading-relaxed ${mutedClass}`}>
-              If it helps to share this with underwriting or Brit Re, here’s how
-              we’d speed up broker material without losing precision or pulling
-              underwriters off the box.
+              Before Committed Citizens, we worked with a home security business
+              where personalised campaigns kept stalling in review.{" "}
+              <span className="italic">
+                (Founder note: verified pre-CC story — swap if you prefer
+                another B2B example.)
+              </span>
             </p>
           </div>
 
-          {/* Module A: Now vs. Six weeks later */}
-          <div className="space-y-5">
-            <div className="flex flex-wrap items-center gap-3">
-              <div
-                className={`inline-flex rounded-lg border p-1 text-xs ${cardClass}`}
-                role="tablist"
-                aria-label="Compare now and six weeks later"
-              >
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={comparison === "today"}
-                  onClick={() => setComparison("today")}
-                  className={`cursor-pointer whitespace-nowrap rounded-md px-3 py-1.5 font-medium transition-colors ${
-                    comparison === "today" ? activePillClass : inactivePillClass
-                  }`}
-                >
-                  Now
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={comparison === "week6"}
-                  onClick={() => setComparison("week6")}
-                  className={`cursor-pointer whitespace-nowrap rounded-md px-3 py-1.5 font-medium transition-colors ${
-                    comparison === "week6" ? activePillClass : inactivePillClass
-                  }`}
-                >
-                  Six weeks later
-                </button>
-              </div>
-            </div>
+          <div
+            className={`inline-flex rounded-lg border p-1 text-xs ${cardClass}`}
+            role="tablist"
+            aria-label="Compare before and after"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={comparison === "before"}
+              onClick={() => setComparison("before")}
+              className={`cursor-pointer whitespace-nowrap rounded-md px-3.5 py-1.5 font-medium transition-colors ${
+                comparison === "before" ? activePillClass : inactivePillClass
+              }`}
+            >
+              Before
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={comparison === "after"}
+              onClick={() => setComparison("after")}
+              className={`cursor-pointer whitespace-nowrap rounded-md px-3.5 py-1.5 font-medium transition-colors ${
+                comparison === "after" ? activePillClass : inactivePillClass
+              }`}
+            >
+              After
+            </button>
+          </div>
 
-            {comparison === "today" ? (
-              <div role="tabpanel" className="space-y-4">
-                <div className="grid grid-cols-1 gap-3 sm:gap-4 md:grid-cols-3">
-                  <div
-                    className={`flex flex-col justify-between gap-4 rounded-xl border p-5 ${cardClass}`}
-                  >
-                    <div className="space-y-2.5">
-                      <div className="flex items-center gap-2">
-                        <span
-                          className="inline-block h-2.5 w-2.5 rounded-full bg-[#2563eb]"
-                          aria-hidden="true"
-                        />
-                        <h3 className="text-sm font-semibold">London Lead</h3>
-                      </div>
-                      <div className="space-y-1">
-                        <p className={`text-xs ${mutedClass}`}>What they need</p>
-                        <p className="text-sm leading-snug">
-                          Clear proof of underwriting and claims strength as
-                          rates soften.
-                        </p>
-                      </div>
-                    </div>
-                    <div className={`space-y-0.5 border-t pt-3 ${softDividerClass}`}>
-                      <p className={`text-xs ${mutedClass}`}>
-                        Where it slows down
-                      </p>
-                      <p className="text-xs font-medium">
-                        Senior underwriters are busy on the box, so drafts
-                        bounce back and forth.
-                      </p>
-                    </div>
-                  </div>
-
-                  <div
-                    className={`flex flex-col justify-between gap-4 rounded-xl border p-5 ${cardClass}`}
-                  >
-                    <div className="space-y-2.5">
-                      <div className="flex items-center gap-2">
-                        <span
-                          className="inline-block h-2.5 w-2.5 rounded-full bg-[#0d9488]"
-                          aria-hidden="true"
-                        />
-                        <h3 className="text-sm font-semibold">
-                          Brit Re (Bermuda)
-                        </h3>
-                      </div>
-                      <div className="space-y-1">
-                        <p className={`text-xs ${mutedClass}`}>What they need</p>
-                        <p className="text-sm leading-snug">
-                          Fast turnaround for newer US and global lines where
-                          brokers know Brit less well.
-                        </p>
-                      </div>
-                    </div>
-                    <div className={`space-y-0.5 border-t pt-3 ${softDividerClass}`}>
-                      <p className={`text-xs ${mutedClass}`}>
-                        Where it slows down
-                      </p>
-                      <p className="text-xs font-medium">
-                        Faster growth pulls marketing into one-off requests and
-                        separate decks.
-                      </p>
-                    </div>
-                  </div>
-
-                  <div
-                    className={`flex flex-col justify-between gap-4 rounded-xl border p-5 ${cardClass}`}
-                  >
-                    <div className="space-y-2.5">
-                      <div className="flex items-center gap-2">
-                        <span
-                          className="inline-block h-2.5 w-2.5 rounded-full bg-[#d97706]"
-                          aria-hidden="true"
-                        />
-                        <h3 className="text-sm font-semibold">Marketing</h3>
-                      </div>
-                      <div className="space-y-1">
-                        <p className={`text-xs ${mutedClass}`}>
-                          What they’re balancing
-                        </p>
-                        <p className="text-sm leading-snug">
-                          Moving faster without dropping London-market
-                          standards.
-                        </p>
-                      </div>
-                    </div>
-                    <div className={`space-y-0.5 border-t pt-3 ${softDividerClass}`}>
-                      <p className={`text-xs ${mutedClass}`}>
-                        Where it slows down
-                      </p>
-                      <p className="text-xs font-medium">
-                        Generic AI drafts take longer to fix and sign off than
-                        writing from scratch.
-                      </p>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Convergence connector */}
-                <div className="hidden px-8 md:block" aria-hidden="true">
-                  <svg
-                    viewBox="0 0 640 36"
-                    className={`h-9 w-full ${mutedClass}`}
-                    fill="none"
-                  >
-                    <path
-                      d="M100 0 V18 H320 M320 0 V32 M540 0 V18 H320"
-                      stroke="currentColor"
-                      strokeWidth="1.25"
-                      strokeDasharray="4 4"
-                      opacity="0.55"
+          {comparison === "before" ? (
+            <div role="tabpanel" className="space-y-4">
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <div className={`space-y-2 rounded-xl border p-5 ${cardClass}`}>
+                  <div className="flex items-center gap-2">
+                    <span
+                      className="inline-block h-2.5 w-2.5 rounded-full bg-[#d97706]"
+                      aria-hidden="true"
                     />
-                    <path
-                      d="M315 27 L320 33 L325 27"
-                      stroke="currentColor"
-                      strokeWidth="1.25"
-                      opacity="0.8"
-                    />
-                  </svg>
-                </div>
-
-                <div
-                  className={`flex flex-col justify-between gap-2 rounded-xl border px-5 py-3.5 sm:flex-row sm:items-center ${subtleCardClass}`}
-                >
-                  <p
-                    className={`text-xs font-semibold uppercase tracking-wider ${accentTextClass}`}
-                  >
-                    Why it matters
-                  </p>
-                  <p className="text-sm sm:text-right">
-                    One lean team pulled at two speeds, while the sharpest
-                    insight stays stuck in underwriters’ heads.
-                  </p>
-                </div>
-              </div>
-            ) : (
-              <div
-                role="tabpanel"
-                className={`space-y-5 rounded-xl border p-5 sm:p-6 ${cardClass}`}
-              >
-                <div
-                  className={`flex flex-wrap items-center justify-between gap-3 border-b pb-4 ${softDividerClass}`}
-                >
-                  <div className="space-y-1">
-                    <p
-                      className={`text-xs font-semibold uppercase tracking-wider ${successTextClass}`}
-                    >
-                      Six weeks later
-                    </p>
-                    <h3 className="text-base font-semibold sm:text-lg">
-                      One simple way from underwriter insight to broker-ready
-                      work
+                    <h3 className="text-sm font-semibold">
+                      Three weeks per campaign
                     </h3>
                   </div>
-                  <div className={`flex flex-wrap items-center gap-2 text-xs ${mutedClass}`}>
-                    <span className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 ${subtleCardClass}`}>
-                      <span className="h-2 w-2 rounded-full bg-[#2563eb]" aria-hidden="true" />
-                      London Lead
-                    </span>
-                    <span className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 ${subtleCardClass}`}>
-                      <span className="h-2 w-2 rounded-full bg-[#0d9488]" aria-hidden="true" />
-                      Brit Re
-                    </span>
-                    <span className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 ${subtleCardClass}`}>
-                      <span className="h-2 w-2 rounded-full bg-[#d97706]" aria-hidden="true" />
-                      Marketing
-                    </span>
-                  </div>
+                  <p className={`text-sm leading-relaxed ${mutedClass}`}>
+                    Drafts bounced back and forth waiting for specialist
+                    sign-off.
+                  </p>
                 </div>
 
-                <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-                  <div className={`space-y-2 rounded-lg border p-4 ${subtleCardClass}`}>
-                    <p className={`font-mono text-xs ${mutedClass}`}>01</p>
-                    <h4 className="text-sm font-semibold">
-                      15 minutes with an underwriter
-                    </h4>
-                    <p className={`text-sm leading-relaxed ${mutedClass}`}>
-                      A quick, structured way to get what’s in their head onto
-                      the page without taking them off the box.
-                    </p>
+                <div className={`space-y-2 rounded-xl border p-5 ${cardClass}`}>
+                  <div className="flex items-center gap-2">
+                    <span
+                      className="inline-block h-2.5 w-2.5 rounded-full bg-[#2563eb]"
+                      aria-hidden="true"
+                    />
+                    <h3 className="text-sm font-semibold">
+                      Faster writing didn’t fix it
+                    </h3>
                   </div>
-                  <div className={`space-y-2 rounded-lg border p-4 ${subtleCardClass}`}>
-                    <p className={`font-mono text-xs ${mutedClass}`}>02</p>
-                    <h4 className="text-sm font-semibold">
-                      Safe, sensible AI drafting
-                    </h4>
-                    <p className={`text-sm leading-relaxed ${mutedClass}`}>
-                      Human-checked drafts tuned to Brit’s voice and technical
-                      accuracy, so compliance and underwriters aren’t rewriting
-                      from scratch.
-                    </p>
-                  </div>
-                  <div className={`space-y-2 rounded-lg border p-4 ${subtleCardClass}`}>
-                    <p className={`font-mono text-xs ${mutedClass}`}>03</p>
-                    <h4 className="text-sm font-semibold">
-                      One rhythm across London and Bermuda
-                    </h4>
-                    <p className={`text-sm leading-relaxed ${mutedClass}`}>
-                      Both sides working off the same brief and sign-off process
-                      instead of duplicate loops.
-                    </p>
-                  </div>
+                  <p className={`text-sm leading-relaxed ${mutedClass}`}>
+                    Producing copy faster only added more work to the same
+                    review bottleneck.
+                  </p>
                 </div>
               </div>
-            )}
-          </div>
 
-          {/* Module B: Clickable 6-Week Stepper */}
-          <div className="space-y-4 pt-4">
-            <h3 className="text-sm font-semibold">How we’d get there</h3>
-
-            <div
-              className="grid grid-cols-1 gap-2.5 sm:grid-cols-3"
-              role="tablist"
-              aria-label="Six week steps"
-            >
-              {PHASES.map((phase, idx) => {
-                const active = idx === phaseIdx;
-                return (
-                  <button
-                    key={phase.label}
-                    type="button"
-                    role="tab"
-                    aria-selected={active}
-                    onClick={() => setPhaseIdx(idx)}
-                    className={`cursor-pointer rounded-xl border p-3.5 text-left transition-colors ${
-                      active
-                        ? `${cardClass} ${dark ? "border-[#f59e0b]" : "border-[#14171f]"}`
-                        : `${subtleCardClass} hover:opacity-90`
-                    }`}
-                  >
-                    <p className={`font-mono text-xs ${mutedClass}`}>
-                      {phase.label}
-                    </p>
-                    <p className="mt-0.5 text-sm font-medium">{phase.title}</p>
-                  </button>
-                );
-              })}
-            </div>
-
-            <div className={`space-y-4 rounded-xl border p-5 sm:p-6 ${cardClass}`}>
-              <div className="space-y-1.5">
-                <p className={`font-mono text-xs ${mutedClass}`}>
-                  {activePhase.label} · {activePhase.title}
-                </p>
-                <p className="text-sm leading-relaxed sm:text-base">
-                  {activePhase.summary}
-                </p>
+              <div className="hidden px-12 sm:block" aria-hidden="true">
+                <svg
+                  viewBox="0 0 600 32"
+                  className={`h-8 w-full ${mutedClass}`}
+                  fill="none"
+                >
+                  <path
+                    d="M150 0 V16 H300 M450 0 V16 H300 M300 16 V28"
+                    stroke="currentColor"
+                    strokeWidth="1.25"
+                    strokeDasharray="4 4"
+                    opacity="0.55"
+                  />
+                  <path
+                    d="M295 23 L300 29 L305 23"
+                    stroke="currentColor"
+                    strokeWidth="1.25"
+                    opacity="0.8"
+                  />
+                </svg>
               </div>
+
               <div
-                className={`grid grid-cols-1 gap-3 border-t pt-3.5 sm:grid-cols-2 ${softDividerClass}`}
+                className={`flex flex-col justify-between gap-2 rounded-xl border px-5 py-3.5 sm:flex-row sm:items-center ${subtleCardClass}`}
               >
-                <div className="space-y-0.5">
-                  <p className={`text-xs ${mutedClass}`}>What you get</p>
-                  <p className="text-sm font-medium">{activePhase.output}</p>
-                </div>
-                <div className="space-y-0.5">
-                  <p className={`text-xs ${mutedClass}`}>Time from your team</p>
-                  <p className="text-sm font-medium">{activePhase.teamTime}</p>
-                </div>
+                <p
+                  className={`shrink-0 text-xs font-semibold uppercase tracking-wider ${accentTextClass}`}
+                >
+                  What happened
+                </p>
+                <p className="text-sm sm:text-right">
+                  Speed got stuck at sign-off, not creation.
+                </p>
               </div>
             </div>
-          </div>
+          ) : (
+            <div
+              role="tabpanel"
+              className={`space-y-4 rounded-xl border p-6 sm:p-7 ${cardClass}`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <p
+                  className={`text-xs font-semibold uppercase tracking-wider ${successTextClass}`}
+                >
+                  What changed
+                </p>
+                <span
+                  className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs ${subtleCardClass} ${mutedClass}`}
+                >
+                  <span
+                    className="h-2 w-2 rounded-full bg-[#15803d]"
+                    aria-hidden="true"
+                  />
+                  3 weeks → 6 days
+                </span>
+              </div>
+
+              <div className="max-w-xl space-y-2">
+                <h3 className="text-lg font-semibold sm:text-xl">
+                  Campaigns went from three weeks to six days
+                </h3>
+                <p className={`text-sm leading-relaxed sm:text-base ${mutedClass}`}>
+                  One clear sign-off workflow agreed upfront meant checks stayed
+                  thorough without the endless back-and-forth.
+                </p>
+              </div>
+            </div>
+          )}
         </section>
 
-        {/* 3. Lightweight 1-Click Response Strip (Simulated) */}
+        {/* 3. Low-Decision-Load Close */}
         <section
           aria-labelledby="respond-heading"
-          className={`space-y-4 border-t pt-10 ${dividerClass}`}
+          className={`space-y-5 border-t pt-10 ${dividerClass}`}
         >
           <div className="space-y-1">
             <h2 id="respond-heading" className="text-lg font-semibold">
@@ -757,70 +566,25 @@ export function BritPreviewClient({
               </p>
             </div>
           )}
+
+          <p className={`pt-2 text-sm ${mutedClass}`}>
+            Or just write to Tim directly —{" "}
+            <a
+              href="mailto:tim@committedcitizens.co.uk"
+              className={`font-medium hover:underline ${linkClass}`}
+            >
+              tim@committedcitizens.co.uk
+            </a>
+          </p>
         </section>
 
-        {/* 4. Unhurried Close */}
-        <footer className={`space-y-8 border-t pt-10 ${dividerClass}`}>
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <div className={`space-y-2 rounded-xl border p-5 ${cardClass}`}>
-              <p className={`text-xs uppercase tracking-wider ${mutedClass}`}>
-                Email Tim
-              </p>
-              <p className="text-sm leading-relaxed">
-                Easier to just reply? Write to Tim directly.
-              </p>
-              <a
-                href="mailto:tim@committedcitizens.co.uk"
-                className={`inline-block pt-1 text-sm font-medium hover:underline ${linkClass}`}
-              >
-                tim@committedcitizens.co.uk
-              </a>
-            </div>
-
-            <div className={`space-y-2 rounded-xl border p-5 ${cardClass}`}>
-              <p className={`text-xs uppercase tracking-wider ${mutedClass}`}>
-                London CMO Breakfast
-              </p>
-              <p className="text-sm leading-relaxed">
-                We host small, informal breakfasts in London for CMOs to compare
-                notes off the record.
-              </p>
-              <button
-                type="button"
-                onClick={() => setBreakfastMarked((prev) => !prev)}
-                className={`mt-1 inline-flex cursor-pointer items-center gap-2 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors ${
-                  breakfastMarked
-                    ? `${subtleCardClass} ${successBorderClass} ${successTextClass}`
-                    : `${subtleCardClass} hover:opacity-85`
-                }`}
-              >
-                {breakfastMarked && (
-                  <Check className="h-3.5 w-3.5" aria-hidden="true" />
-                )}
-                {breakfastMarked
-                  ? "Got it — we’ll let you know about the next one"
-                  : "Let me know about the next one"}
-              </button>
-              <p className={`text-xs ${mutedClass}`}>
-                Founder note: can be hidden via <code>showBreakfastCta: false</code>{" "}
-                if Lois already has an active invite.
-              </p>
-              {breakfastMarked && (
-                <p className={`text-xs ${successTextClass}`}>
-                  Preview only — in the live version this goes to /reviews.
-                </p>
-              )}
-            </div>
-          </div>
-
-          <div
-            className={`flex flex-wrap items-center justify-between gap-2 pb-4 pt-2 text-xs ${mutedClass}`}
-          >
-            <span>Private link · Not listed on Google · Committed Citizens</span>
-            <span className="font-mono">
-              committedcitizens.co.uk/for/&lt;opaque-code&gt;
-            </span>
-          </div>
+        <footer
+          className={`flex flex-wrap items-center justify-between gap-2 border-t pb-4 pt-6 text-xs ${dividerClass} ${mutedClass}`}
+        >
+          <span>Private link · Not listed on Google · Committed Citizens</span>
+          <span className="font-mono">
+            committedcitizens.co.uk/for/&lt;opaque-code&gt;
+          </span>
         </footer>
       </main>
     </div>
