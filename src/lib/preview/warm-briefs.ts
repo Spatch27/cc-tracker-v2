@@ -8,12 +8,15 @@ export type WarmBriefSlug =
 
 export type CardReaction = "spot_on" | "not_quite" | "different_priority";
 
+export type CardResponseMode = "reaction" | "open_answer";
+
 export type SendTimingTone = "ready" | "pre_call" | "hold";
 
 export interface WarmBriefCard {
   id: string;
   tag: string;
   title: string;
+  responseMode: CardResponseMode;
   leadLabel: string;
   leadText: string;
   hunchLabel?: string;
@@ -124,6 +127,7 @@ export const WARM_BRIEFS: readonly WarmBriefData[] = [
         id: "fn2-turnaround",
         tag: "Public fact + Our hunch",
         title: "Moving from financial turnaround into three-year implementation",
+        responseMode: "reaction",
         leadLabel: "What’s public",
         leadText:
           "University Council approved the Final Business Case for Future Nottingham 2 in October 2026, beginning a three-year implementation phase, followed in December by 2025/26 accounts showing a return from deficit to surplus and positive cash flow for the first time in four years.¹ ²",
@@ -135,6 +139,7 @@ export const WARM_BRIEFS: readonly WarmBriefData[] = [
         id: "changing-without-stopping",
         tag: "From our conversation + Our hunch",
         title: "Changing how the team works without stopping the day job",
+        responseMode: "reaction",
         leadLabel: "From our conversation",
         leadText:
           "When we spoke in July, one theme stood out clearly: senior leaders know they need to modernise ways of working and make shared tools easier for busy teams to use, but day-to-day delivery leaves very little space to pause.",
@@ -146,6 +151,7 @@ export const WARM_BRIEFS: readonly WarmBriefData[] = [
         id: "operational-drag",
         tag: "Open question",
         title: "Where is operational drag costing the most hours?",
+        responseMode: "open_answer",
         leadLabel: "Open question",
         leadText:
           "Six months into the role, where is the biggest gap between what your teams are trying to do and how the underlying process, workflows, or data support them?",
@@ -246,6 +252,7 @@ export const WARM_BRIEFS: readonly WarmBriefData[] = [
         id: "integrating-teams",
         tag: "Public fact + From our conversation",
         title: "Integrating acquired teams at pace",
+        responseMode: "reaction",
         leadLabel: "What’s public & from our call",
         leadText:
           "Affinia has grown rapidly into a UK Top 20 firm of around 1,600 colleagues across 33 offices following the UHY Hacker Young and Wilson Partners deals in 2026.¹ ² When we spoke in September, bringing multiple marketing teams, systems, and ways of working into one joined-up operating model sounded like a live priority.",
@@ -257,6 +264,7 @@ export const WARM_BRIEFS: readonly WarmBriefData[] = [
         id: "shared-view-bd",
         tag: "Public fact + Our hunch",
         title: "One shared view between marketing and business development",
+        responseMode: "reaction",
         leadLabel: "What’s public",
         leadText:
           "With more than 25,000 clients across tax, audit, corporate finance, and advisory, cross-selling across newly combined offices is a clear prize.³",
@@ -268,6 +276,7 @@ export const WARM_BRIEFS: readonly WarmBriefData[] = [
         id: "practical-ai",
         tag: "Open question",
         title: "Where practical AI saves hours right now",
+        responseMode: "open_answer",
         leadLabel: "What’s public & open question",
         leadText:
           "Affinia’s Wilson Partners announcement notes continued investment in shared technology platforms and embracing technology responsibly, while RedBird Capital Partners pointed to deploying AI across the company.¹ ⁴ Where is your team seeing genuine hours saved in day-to-day marketing work, and where is new tooling still creating extra review drag?",
@@ -381,6 +390,7 @@ export const WARM_BRIEFS: readonly WarmBriefData[] = [
         id: "flex-growth",
         tag: "Public fact + Our hunch",
         title: "Supporting rapid Flex growth with a lean team",
+        responseMode: "reaction",
         leadLabel: "What’s public",
         leadText:
           "GPE’s half-year results to September 2026 showed Fully Managed services income rising to £16.7m and the committed Flex portfolio reaching 598,000 sq ft (28.3% of the office portfolio).¹",
@@ -392,6 +402,7 @@ export const WARM_BRIEFS: readonly WarmBriefData[] = [
         id: "first-practical-fix",
         tag: "From our conversation + Public fact",
         title: "Moving faster from plan to first practical fix",
+        responseMode: "reaction",
         leadLabel: "From our conversation & what’s public",
         leadText:
           "When you shared your draft AI plan in October, the fundamentals were clear: keeping people accountable and proving value before scaling.",
@@ -403,6 +414,7 @@ export const WARM_BRIEFS: readonly WarmBriefData[] = [
         id: "time-saved",
         tag: "Open question",
         title: "What would you do with the time saved?",
+        responseMode: "open_answer",
         leadLabel: "Open question",
         leadText:
           "If your team got a full day a week back from routine production, reporting, or approvals in Q1, where would you point that time first across Fully Managed, brand, or upcoming developments?",
@@ -501,6 +513,7 @@ export const WARM_BRIEFS: readonly WarmBriefData[] = [
         id: "fit-for-impact",
         tag: "Public fact + Our hunch",
         title: "Landing Fit for Impact inside brand and marketing",
+        responseMode: "reaction",
         leadLabel: "What’s public",
         leadText:
           "Triodos Bank’s 2026 Half Year Results confirmed that Fit for Impact is on schedule, with a redesigned operating model built around end-to-end customer journeys and multidisciplinary teams now operational.¹",
@@ -512,6 +525,7 @@ export const WARM_BRIEFS: readonly WarmBriefData[] = [
         id: "cost-discipline",
         tag: "Public fact + Our hunch",
         title: "Doing distinctive work within tighter cost discipline",
+        responseMode: "reaction",
         leadLabel: "What’s public",
         leadText:
           "Through Fit for Impact, Triodos is targeting EUR 25–30m in annual cost savings and aiming for the lower end of a 70–75% cost-to-income ratio by the end of 2028.¹ ²",
@@ -523,6 +537,7 @@ export const WARM_BRIEFS: readonly WarmBriefData[] = [
         id: "responsible-ai",
         tag: "Open question",
         title: "Responsible AI without losing the Triodos voice",
+        responseMode: "open_answer",
         leadLabel: "What’s public & open question",
         leadText:
           "The half-year update highlights investment in digitalisation and the responsible use of AI.¹ In brand and marketing specifically, where could practical AI save your teams real hours in 2027 without compromising Triodos’s tone, ethics, or regulatory standards?",
@@ -617,6 +632,7 @@ export const WARM_BRIEFS: readonly WarmBriefData[] = [
         id: "international-growth",
         tag: "Public fact + Our hunch",
         title: "Growing international demand alongside fresh leadership",
+        responseMode: "reaction",
         leadLabel: "What’s public",
         leadText:
           "In Q3 2026, AIG’s International Commercial net premiums written grew 13% year-on-year to $2,387m, alongside newer leadership across International Commercial and Global Personal Insurance.¹ ² ³",
@@ -628,6 +644,7 @@ export const WARM_BRIEFS: readonly WarmBriefData[] = [
         id: "ai-hours-saved",
         tag: "From our conversation + Our hunch",
         title: "Turning new marketing and AI tools into real hours saved",
+        responseMode: "reaction",
         leadLabel: "From our conversation",
         leadText:
           "When we spoke in August, landing new marketing and AI tools across very different international teams sounded like a major piece of change management.",
@@ -639,6 +656,7 @@ export const WARM_BRIEFS: readonly WarmBriefData[] = [
         id: "global-vs-local",
         tag: "Open question",
         title: "Global narrative vs. local market reality",
+        responseMode: "open_answer",
         leadLabel: "Open question",
         leadText:
           "As you move from a historically federated setup toward global consistency with local accountability, where is the sharpest friction right now: intake and prioritisation, local adaptation, or getting consistent sign-off across regulated markets?",
@@ -744,6 +762,7 @@ export const WARM_BRIEFS: readonly WarmBriefData[] = [
         id: "sojitz-ownership",
         tag: "Public fact + Our hunch",
         title: "New owners, bigger European ambition",
+        responseMode: "reaction",
         leadLabel: "What’s public",
         leadText:
           "Sojitz Corporation’s acquisition of Sealaska Foods International Holdings in October 2026 positions NESI as a strategic European hub, with a stated focus on higher value-added lines such as ready-to-eat, ready-to-heat, and sushi across the UK and Europe.¹",
@@ -755,6 +774,7 @@ export const WARM_BRIEFS: readonly WarmBriefData[] = [
         id: "team-and-agency",
         tag: "From our conversation + Our hunch",
         title: "Team shape and the agency vs. in-house split",
+        responseMode: "reaction",
         leadLabel: "From our conversation",
         leadText:
           "When we spoke in the summer, turning your brand strategy into a clear roadmap for team shape, content production, and where external creative partners add the most value was front of mind.",
@@ -766,6 +786,7 @@ export const WARM_BRIEFS: readonly WarmBriefData[] = [
         id: "ai-earns-keep",
         tag: "Open question",
         title: "Where AI actually earns its keep",
+        responseMode: "open_answer",
         leadLabel: "Open question",
         leadText:
           "If you are building a lean marketing team for 2027, which parts of content planning, retail support, or campaign production would you happily automate first, and which parts must stay firmly human?",

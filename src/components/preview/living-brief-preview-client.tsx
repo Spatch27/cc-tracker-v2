@@ -22,7 +22,7 @@ import {
 } from "@/lib/preview/warm-briefs";
 
 interface CardFeedback {
-  reaction: CardReaction;
+  reaction?: CardReaction;
   note: string;
   via: "click" | "chat";
 }
@@ -68,6 +68,12 @@ export function LivingBriefPreviewClient({
   const [editingCardId, setEditingCardId] = useState<string | null>(null);
   const [draftReaction, setDraftReaction] = useState<CardReaction>("spot_on");
   const [draftNote, setDraftNote] = useState("");
+  const [openAnswerDrafts, setOpenAnswerDrafts] = useState<
+    Record<string, string>
+  >({});
+  const [editingOpenCardId, setEditingOpenCardId] = useState<string | null>(
+    null,
+  );
   const [feedbackByCard, setFeedbackByCard] = useState<
     Record<string, CardFeedback>
   >({});
@@ -132,6 +138,27 @@ export function LivingBriefPreviewClient({
     }));
     setEditingCardId(null);
     setDraftNote("");
+  }
+
+  function saveOpenAnswer(cardId: string) {
+    const trimmed = (openAnswerDrafts[cardId] ?? "").trim();
+    if (!trimmed) return;
+    setFeedbackByCard((prev) => ({
+      ...prev,
+      [cardId]: {
+        note: trimmed,
+        via: "click",
+      },
+    }));
+    setEditingOpenCardId(null);
+  }
+
+  function openOpenAnswerEditor(cardId: string) {
+    setOpenAnswerDrafts((prev) => ({
+      ...prev,
+      [cardId]: feedbackByCard[cardId]?.note ?? "",
+    }));
+    setEditingOpenCardId(cardId);
   }
 
   function runStarterChip(chip: WarmBriefStarterChip) {
@@ -398,8 +425,8 @@ export function LivingBriefPreviewClient({
               />
               <span className="font-medium">
                 {sharpenedCount > 0 || profileCount > 0
-                  ? `Updated from your view · ${sharpenedCount} of ${brief.cards.length} notes sharpened`
-                  : `${brief.cards.length} notes · 0 sharpened yet`}
+                  ? `Updated from your view · ${sharpenedCount} of ${brief.cards.length} notes updated`
+                  : `${brief.cards.length} notes · 0 updated yet`}
               </span>
             </div>
 
@@ -434,7 +461,17 @@ export function LivingBriefPreviewClient({
           <div className="space-y-4">
             {brief.cards.map((card, idx) => {
               const fb = feedbackByCard[card.id];
+              const isOpenQuestion = card.responseMode === "open_answer";
               const isEditing = editingCardId === card.id;
+              const isEditingOpen = editingOpenCardId === card.id;
+              const openDraft = openAnswerDrafts[card.id] ?? "";
+              const badgeLabel = isOpenQuestion
+                ? fb?.via === "chat"
+                  ? "Updated from chat"
+                  : "Answered by you"
+                : `${
+                    fb?.via === "chat" ? "Updated from chat" : "Updated by you"
+                  }${fb?.reaction ? ` · ${CARD_REACTION_LABELS[fb.reaction]}` : ""}`;
 
               return (
                 <article
@@ -460,11 +497,7 @@ export function LivingBriefPreviewClient({
                         className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-xs font-medium ${successBorderClass} ${successBgClass} ${successTextClass}`}
                       >
                         <Check className="h-3 w-3" aria-hidden="true" />
-                        {fb.via === "chat"
-                          ? "Updated from chat"
-                          : "Updated by you"}
-                        {" · "}
-                        {CARD_REACTION_LABELS[fb.reaction]}
+                        {badgeLabel}
                       </span>
                     )}
                   </div>
@@ -490,92 +523,167 @@ export function LivingBriefPreviewClient({
                     )}
                   </div>
 
-                  {fb && fb.note && !isEditing && (
-                    <div
-                      className={`rounded-lg border px-4 py-2.5 text-sm ${successBorderClass} ${successBgClass}`}
-                    >
-                      <p className={`text-xs font-medium ${successTextClass}`}>
-                        {fb.via === "chat" ? "Added from your reply" : "Your note"}
-                      </p>
-                      <p className="mt-0.5">“{fb.note}”</p>
-                    </div>
-                  )}
-
-                  <div
-                    className={`flex flex-wrap items-center gap-2 border-t pt-3.5 ${softDividerClass}`}
-                  >
-                    {(
-                      ["spot_on", "not_quite", "different_priority"] as const
-                    ).map((r) => {
-                      const active =
-                        (isEditing && draftReaction === r) ||
-                        (!isEditing && fb?.reaction === r);
-                      return (
-                        <button
-                          key={r}
-                          type="button"
-                          onClick={() => openCardEditor(card.id, r)}
-                          className={`cursor-pointer rounded-md border px-3 py-1.5 text-xs font-medium transition-colors ${
-                            active
-                              ? `${activePillClass} border-transparent`
-                              : `${subtleCardClass} hover:opacity-85`
-                          }`}
-                        >
-                          {CARD_REACTION_LABELS[r]}
-                        </button>
-                      );
-                    })}
-                    {fb && !isEditing && (
-                      <button
-                        type="button"
-                        onClick={() => openCardEditor(card.id, fb.reaction)}
-                        className={`ml-auto cursor-pointer text-xs hover:underline ${mutedClass}`}
+                  {fb &&
+                    fb.note &&
+                    (isOpenQuestion ? !isEditingOpen : !isEditing) && (
+                      <div
+                        className={`rounded-lg border px-4 py-2.5 text-sm ${successBorderClass} ${successBgClass}`}
                       >
-                        Edit note
-                      </button>
+                        <p className={`text-xs font-medium ${successTextClass}`}>
+                          {fb.via === "chat"
+                            ? "Added from your reply"
+                            : isOpenQuestion
+                              ? "Your answer"
+                              : "Your note"}
+                        </p>
+                        <p className="mt-0.5">“{fb.note}”</p>
+                      </div>
                     )}
-                  </div>
 
-                  {isEditing && (
-                    <div
-                      className={`space-y-3 rounded-lg border p-3.5 ${subtleCardClass}`}
-                    >
-                      <label
-                        htmlFor={`note-${brief.slug}-${card.id}`}
-                        className={`block text-xs ${mutedClass}`}
-                      >
-                        Optional — add a line to sharpen this note
-                      </label>
-                      <input
-                        id={`note-${brief.slug}-${card.id}`}
-                        type="text"
-                        value={draftNote}
-                        onChange={(e) => setDraftNote(e.target.value)}
-                        placeholder="Add a quick line of context…"
-                        className={`w-full rounded-lg border px-3 py-2 text-sm outline-none transition-colors ${inputClass}`}
-                      />
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className={`text-xs ${mutedClass}`}>
-                          Preview only — live version queues in /reviews
-                        </span>
-                        <div className="flex items-center gap-2">
+                  {isOpenQuestion ? (
+                    <div className={`border-t pt-3.5 ${softDividerClass}`}>
+                      {fb && !isEditingOpen ? (
+                        <div className="flex items-center justify-between gap-2">
+                          <span className={`text-xs ${mutedClass}`}>
+                            Preview only — live version queues in /reviews
+                          </span>
                           <button
                             type="button"
-                            onClick={() => setEditingCardId(null)}
-                            className={`cursor-pointer rounded-md px-2.5 py-1.5 text-xs hover:underline ${mutedClass}`}
+                            onClick={() => openOpenAnswerEditor(card.id)}
+                            className={`cursor-pointer text-xs font-medium hover:underline ${mutedClass}`}
                           >
-                            Cancel
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => saveCardUpdate(card.id)}
-                            className={`cursor-pointer rounded-md px-3 py-1.5 text-xs font-medium transition-opacity hover:opacity-90 ${activePillClass}`}
-                          >
-                            Update note
+                            Edit answer
                           </button>
                         </div>
-                      </div>
+                      ) : (
+                        <form
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            saveOpenAnswer(card.id);
+                          }}
+                          className="space-y-2.5"
+                        >
+                          <div className="flex flex-wrap items-center gap-2 sm:flex-nowrap">
+                            <input
+                              id={`answer-${brief.slug}-${card.id}`}
+                              type="text"
+                              value={openDraft}
+                              onChange={(e) =>
+                                setOpenAnswerDrafts((prev) => ({
+                                  ...prev,
+                                  [card.id]: e.target.value,
+                                }))
+                              }
+                              aria-label={`Answer for: ${card.title}`}
+                              placeholder="Share a quick thought…"
+                              className={`min-w-0 flex-1 rounded-lg border px-3 py-2 text-sm outline-none transition-colors ${inputClass}`}
+                            />
+                            <div className="flex shrink-0 items-center gap-2">
+                              {fb && isEditingOpen && (
+                                <button
+                                  type="button"
+                                  onClick={() => setEditingOpenCardId(null)}
+                                  className={`cursor-pointer rounded-md px-2.5 py-2 text-xs hover:underline ${mutedClass}`}
+                                >
+                                  Cancel
+                                </button>
+                              )}
+                              <button
+                                type="submit"
+                                disabled={!openDraft.trim()}
+                                className={`cursor-pointer rounded-lg px-3.5 py-2 text-xs font-medium transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-45 ${activePillClass}`}
+                              >
+                                Save
+                              </button>
+                            </div>
+                          </div>
+                          <p className={`text-xs ${mutedClass}`}>
+                            Preview only — live version queues in /reviews
+                          </p>
+                        </form>
+                      )}
                     </div>
+                  ) : (
+                    <>
+                      <div
+                        className={`flex flex-wrap items-center gap-2 border-t pt-3.5 ${softDividerClass}`}
+                      >
+                        {(
+                          ["spot_on", "not_quite", "different_priority"] as const
+                        ).map((r) => {
+                          const active =
+                            (isEditing && draftReaction === r) ||
+                            (!isEditing && fb?.reaction === r);
+                          return (
+                            <button
+                              key={r}
+                              type="button"
+                              onClick={() => openCardEditor(card.id, r)}
+                              className={`cursor-pointer rounded-md border px-3 py-1.5 text-xs font-medium transition-colors ${
+                                active
+                                  ? `${activePillClass} border-transparent`
+                                  : `${subtleCardClass} hover:opacity-85`
+                              }`}
+                            >
+                              {CARD_REACTION_LABELS[r]}
+                            </button>
+                          );
+                        })}
+                        {fb && !isEditing && fb.reaction && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              openCardEditor(card.id, fb.reaction as CardReaction)
+                            }
+                            className={`ml-auto cursor-pointer text-xs hover:underline ${mutedClass}`}
+                          >
+                            Edit note
+                          </button>
+                        )}
+                      </div>
+
+                      {isEditing && (
+                        <div
+                          className={`space-y-3 rounded-lg border p-3.5 ${subtleCardClass}`}
+                        >
+                          <label
+                            htmlFor={`note-${brief.slug}-${card.id}`}
+                            className={`block text-xs ${mutedClass}`}
+                          >
+                            Optional — add a line to sharpen this note
+                          </label>
+                          <input
+                            id={`note-${brief.slug}-${card.id}`}
+                            type="text"
+                            value={draftNote}
+                            onChange={(e) => setDraftNote(e.target.value)}
+                            placeholder="Add a quick line of context…"
+                            className={`w-full rounded-lg border px-3 py-2 text-sm outline-none transition-colors ${inputClass}`}
+                          />
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className={`text-xs ${mutedClass}`}>
+                              Preview only — live version queues in /reviews
+                            </span>
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => setEditingCardId(null)}
+                                className={`cursor-pointer rounded-md px-2.5 py-1.5 text-xs hover:underline ${mutedClass}`}
+                              >
+                                Cancel
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => saveCardUpdate(card.id)}
+                                className={`cursor-pointer rounded-md px-3 py-1.5 text-xs font-medium transition-opacity hover:opacity-90 ${activePillClass}`}
+                              >
+                                Update note
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      )}
+                    </>
                   )}
                 </article>
               );
