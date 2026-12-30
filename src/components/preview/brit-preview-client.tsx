@@ -79,15 +79,6 @@ const CARD_REACTION_LABELS: Record<CardReaction, string> = {
   different_priority: "Different priority",
 };
 
-const TEAM_SIZES = ["Under 10", "10–25", "25+"] as const;
-const DRAG_OPTIONS = [
-  "Underwriter time",
-  "Technical sign-offs",
-  "London & Bermuda alignment",
-  "Making AI genuinely useful",
-  "Something else",
-] as const;
-
 const INITIAL_MESSAGES: ChatMessage[] = [
   {
     role: "agent",
@@ -110,8 +101,7 @@ export function BritPreviewClient({
     Record<string, CardFeedback>
   >({});
 
-  // Progressive profiling state
-  const [teamSize, setTeamSize] = useState<string | null>(null);
+  // Focus captured naturally via the Voice / Text agent
   const [biggestDrag, setBiggestDrag] = useState<string | null>(null);
 
   // Interactive Voice / Text agent demo state
@@ -132,7 +122,7 @@ export function BritPreviewClient({
   const [breakfastEmail, setBreakfastEmail] = useState("");
 
   const sharpenedCount = Object.keys(feedbackByCard).length;
-  const profileCount = (teamSize ? 1 : 0) + (biggestDrag ? 1 : 0);
+  const profileCount = biggestDrag ? 1 : 0;
 
   const shellClass = dark
     ? "bg-[#090b0f] text-[#f4f6fb]"
@@ -199,7 +189,7 @@ export function BritPreviewClient({
         {
           role: "agent",
           text: "Helpful correction — I’ve updated the team card and flagged technical sign-offs as the main drag heading into 2027. I’ll keep that in the note for Tim so you don’t have to repeat yourself.",
-          updatedBadge: "Updated Card 1, Card 3 & profile",
+          updatedBadge: "Updated Card 1, Card 3 & focus",
         },
       ]);
       setFeedbackByCard((prev) => ({
@@ -271,7 +261,7 @@ export function BritPreviewClient({
       reply =
         "I’ve noted technical sign-offs as the main drag in your working picture above. Before starting Committed Citizens, Tim and Ben helped a regulated home security business cut campaign turnaround from three weeks to six days by fixing the review flow upfront.";
       setBiggestDrag("Technical sign-offs");
-      badge = "Updated profile: Technical sign-offs";
+      badge = "Focus noted: Technical sign-offs";
     } else if (lower.includes("bermuda") || lower.includes("brit re") || lower.includes("dedicated")) {
       reply =
         "Got it — I’ve marked that note as updated on the team card so Tim sees the right picture straight away.";
@@ -414,13 +404,6 @@ export function BritPreviewClient({
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              {teamSize && (
-                <span
-                  className={`rounded-full border px-2.5 py-0.5 font-medium ${cardClass}`}
-                >
-                  Team: {teamSize}
-                </span>
-              )}
               {biggestDrag && (
                 <span
                   className={`rounded-full border px-2.5 py-0.5 font-medium ${cardClass}`}
@@ -428,7 +411,7 @@ export function BritPreviewClient({
                   Focus: {biggestDrag}
                 </span>
               )}
-              {!teamSize && !biggestDrag && (
+              {!biggestDrag && (
                 <span className={mutedClass}>
                   Updates live as you click or talk
                 </span>
@@ -632,95 +615,7 @@ export function BritPreviewClient({
           </div>
         </section>
 
-        {/* 3. Lightweight Progressive Profiling */}
-        <section
-          aria-labelledby="profile-heading"
-          className={`space-y-5 rounded-xl border p-5 sm:p-6 ${cardClass}`}
-        >
-          <div className="flex flex-wrap items-start justify-between gap-2">
-            <div className="space-y-1">
-              <h2 id="profile-heading" className="text-base font-semibold">
-                Help us sharpen the picture
-              </h2>
-              <p className={`text-xs sm:text-sm ${mutedClass}`}>
-                Optional — two quick clicks so any follow-up actually fits Brit.
-              </p>
-            </div>
-            {(teamSize || biggestDrag) && (
-              <span
-                className={`inline-flex items-center gap-1 text-xs font-medium ${successTextClass}`}
-              >
-                <Check className="h-3.5 w-3.5" aria-hidden="true" />
-                Saved to preview
-              </span>
-            )}
-          </div>
-
-          <div className="space-y-4">
-            <div className="space-y-2">
-              <p className={`text-xs font-medium ${mutedClass}`}>
-                Marketing team size
-              </p>
-              <div className="flex flex-wrap gap-2">
-                {TEAM_SIZES.map((size) => {
-                  const active = teamSize === size;
-                  return (
-                    <button
-                      key={size}
-                      type="button"
-                      onClick={() =>
-                        setTeamSize((prev) => (prev === size ? null : size))
-                      }
-                      className={`cursor-pointer rounded-lg border px-3.5 py-1.5 text-xs font-medium transition-colors ${
-                        active
-                          ? `${activePillClass} border-transparent`
-                          : `${subtleCardClass} hover:opacity-85`
-                      }`}
-                    >
-                      {size}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            <div className="space-y-2">
-              <p className={`text-xs font-medium ${mutedClass}`}>
-                Biggest drag heading into 2027
-              </p>
-              <div className="flex flex-wrap gap-2">
-                {DRAG_OPTIONS.map((opt) => {
-                  const active = biggestDrag === opt;
-                  return (
-                    <button
-                      key={opt}
-                      type="button"
-                      onClick={() =>
-                        setBiggestDrag((prev) => (prev === opt ? null : opt))
-                      }
-                      className={`cursor-pointer rounded-lg border px-3.5 py-1.5 text-xs font-medium transition-colors ${
-                        active
-                          ? `${activePillClass} border-transparent`
-                          : `${subtleCardClass} hover:opacity-85`
-                      }`}
-                    >
-                      {opt}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          </div>
-
-          {(teamSize || biggestDrag) && (
-            <p className={`font-mono text-xs ${mutedClass}`}>
-              Simulated: queued for Tim in Tracker /reviews (never auto-writes
-              to Folk CRM).
-            </p>
-          )}
-        </section>
-
-        {/* 4. Interactive Voice & Text Agent Preview */}
+        {/* 3. Interactive Voice & Text Agent Preview */}
         <section
           aria-labelledby="agent-heading"
           className={`space-y-5 border-t pt-10 ${dividerClass}`}
@@ -905,7 +800,7 @@ export function BritPreviewClient({
           </div>
         </section>
 
-        {/* 5. Why We Think We Could Help (Real Proof + Collapsible 6-Week Peek) */}
+        {/* 4. Why We Think We Could Help (Real Proof + Collapsible 6-Week Peek) */}
         <section
           aria-labelledby="proof-heading"
           className={`space-y-5 border-t pt-10 ${dividerClass}`}
@@ -980,7 +875,7 @@ export function BritPreviewClient({
           </div>
         </section>
 
-        {/* 6. Quiet Close: London CMO Breakfast + Direct to Tim */}
+        {/* 5. Quiet Close: London CMO Breakfast + Direct to Tim */}
         <footer className={`space-y-8 border-t pt-10 ${dividerClass}`}>
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             {/* London CMO Breakfast */}
