@@ -135,10 +135,26 @@ export function BrewdogPreviewClient({
             </span>
           </div>
 
-          <div className="flex items-center gap-3">
-            <span className="hidden font-mono opacity-80 sm:inline">
-              v3.0 · No unlock · Simulated
-            </span>
+          <div className="flex flex-wrap items-center gap-3">
+            <nav
+              aria-label="Preview switcher"
+              className={`inline-flex items-center rounded-md border p-0.5 ${cardClass}`}
+            >
+              <Link
+                href="/preview/brewdog"
+                aria-current="page"
+                className={`rounded px-2 py-0.5 font-medium transition-colors ${activePillClass}`}
+              >
+                BrewDog
+              </Link>
+              <Link
+                href="/preview/brit"
+                className={`rounded px-2 py-0.5 font-medium transition-colors ${inactivePillClass}`}
+              >
+                Brit
+              </Link>
+            </nav>
+
             <button
               type="button"
               onClick={() => setDark((prev) => !prev)}
