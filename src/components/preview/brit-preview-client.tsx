@@ -10,27 +10,27 @@ type ReactionKey = "got_it_covered" | "worth_a_chat" | "different_issue";
 const PHASES = [
   {
     label: "Weeks 1–2",
-    title: "Map where sign-off actually drags",
+    title: "See where drafts get stuck",
     summary:
-      "Short 1:1s (30 mins) with Marketing, a London lead underwriter, and a Brit Re lead tracing three recent broker pieces from idea to sign-off.",
-    output: "1-page “Where time gets stuck” map",
-    teamTime: "~2.5 hrs total",
+      "Half an hour each with Marketing, a London underwriter, and a Brit Re lead, tracing three recent broker pieces from start to sign-off.",
+    output: "One page showing where time actually goes",
+    teamTime: "About 2.5 hours in total",
   },
   {
     label: "Weeks 3–4",
-    title: "Build one governed capture-to-draft flow",
+    title: "Build one simpler way of working",
     summary:
-      "Design and test a disciplined, human-reviewed workflow (with house-style AI guardrails) on two real London and Bermuda broker briefs.",
-    output: "Working workflow + tone & compliance checklist",
-    teamTime: "One 90-min working session",
+      "Set up and test a clear capture-to-draft workflow (including sensible AI rules) on two real London and Bermuda briefs.",
+    output: "A working process and tone checklist",
+    teamTime: "One 90-minute session",
   },
   {
     label: "Weeks 5–6",
-    title: "Ship live pieces & hand over the rhythm",
+    title: "Run two real pieces through it",
     summary:
-      "Take two real line or market updates from underwriter capture to broker-ready release, measure turnaround drop, and hand over cleanly.",
-    output: "Repeatable cross-market cadence your team owns",
-    teamTime: "Normal review + 30-min tune-up",
+      "Take two live updates from underwriter chat to finished broker material, check how much faster it runs, and hand it over.",
+    output: "A way of working your team owns",
+    teamTime: "Your normal reviews, plus 30 minutes to tidy up",
   },
 ] as const;
 
@@ -41,17 +41,17 @@ const REACTION_META: Record<
   got_it_covered: {
     label: "We’ve got this covered",
     prompt:
-      "Glad to hear it — feel free to add a line on how you cracked it, or just log it.",
+      "Good to hear. If you feel like sharing how you sorted it, add a line below.",
   },
   worth_a_chat: {
     label: "Worth 30 mins",
     prompt:
-      "Great — leave a name/email if you’d like Tim to follow up, or just reply to his email directly.",
+      "Great — drop your details below if you’d like Tim to get in touch, or just email him directly.",
   },
   different_issue: {
     label: "Different issue",
     prompt:
-      "Helpful to know — if you want to flag what’s actually top of mind, drop a line below.",
+      "Fair enough. If there’s something else taking up your time at the moment, feel free to say.",
   },
 };
 
@@ -187,28 +187,28 @@ export function BritPreviewClient({
             className={`flex flex-wrap items-center justify-between gap-2 text-xs ${mutedClass}`}
           >
             <span className="uppercase tracking-wider">
-              Committed Citizens · Working Note for Brit
+              Committed Citizens · A note for Brit
             </span>
             <span>From Tim Burley</span>
           </div>
 
           <h1 className="text-3xl font-semibold leading-tight tracking-tight sm:text-4xl">
-            Growing in Bermuda while London softens — without splitting the team
-            in two
+            Growing in Bermuda while London softens
           </h1>
 
           <article className="max-w-2xl space-y-4 pt-2 text-[15px] leading-relaxed sm:text-base">
             <p>Lois,</p>
 
             <p>
-              Scaling Brit Re at pace while London specialty rates soften
+              Growing Brit Re quickly in Bermuda while London specialty rates
+              soften
               <sup className={`ml-0.5 text-xs ${mutedClass}`}>
                 <a href="#source-1" className={`${linkClass} hover:underline`}>
                   1
                 </a>
               </sup>{" "}
-              is a strong position to be in — especially alongside your push for
-              disciplined AI rather than marketing noise
+              is a good position to be in — especially alongside your push for
+              sensible, disciplined AI rather than more marketing noise
               <sup className={`ml-0.5 text-xs ${mutedClass}`}>
                 <a href="#source-2" className={`${linkClass} hover:underline`}>
                   2
@@ -218,11 +218,11 @@ export function BritPreviewClient({
             </p>
 
             <p>
-              Looking from the outside, I’d guess the operational squeeze isn’t
-              strategy, it’s bandwidth: one lean marketing team turning
-              specialist underwriting insight into sharp broker material across
-              two markets moving at different speeds, without pulling
-              underwriters off the box.
+              From the outside, I’d guess the squeeze isn’t strategy, it’s time:
+              one lean marketing team trying to turn specialist underwriting
+              knowledge into sharp material for brokers across two markets
+              moving at different speeds — without pulling underwriters off the
+              box.
             </p>
 
             {/* Explicit Founder Placeholder for Beat 3 */}
@@ -237,23 +237,23 @@ export function BritPreviewClient({
                 before sharing
               </p>
               <p className={mutedClass}>
-                Intended beat: a complex B2B business where two fast-diverging
-                divisions created duplicate briefing loops and slow technical
-                sign-offs. Adding content volume or AI tools made it worse; a
-                single governed SME-to-marketing workflow cut turnaround in six
-                weeks without losing precision.
+                Intended beat: a B2B business where two fast-moving divisions
+                ended up duplicating briefs and getting stuck in slow technical
+                sign-offs. More content and AI tools made it worse; one simple,
+                agreed way of getting expert input to marketing sped things up
+                in six weeks without losing accuracy.
               </p>
             </aside>
 
             <p>
-              If I were starting anywhere, I’d map where technical sign-off and
-              cross-market briefing actually drag today — before adding another
-              tool or asking underwriters for more time.
+              If I were starting anywhere, I’d look at where technical sign-offs
+              and cross-market briefs actually slow down today — before adding
+              another tool or asking underwriters for more time.
             </p>
 
             <p>
-              You may already have this running cleanly. If so, I’d love to hear
-              how. If not, come and compare notes at our London CMO Breakfast,
+              You may have this running smoothly already. If so, I’d love to
+              hear how. If not, come and compare notes at our London breakfast,
               or give us half an hour.
             </p>
 
@@ -300,29 +300,28 @@ export function BritPreviewClient({
         >
           <div className="max-w-2xl space-y-2">
             <p className={`text-xs uppercase tracking-wider ${mutedClass}`}>
-              What 6 weeks actually looks like
+              What six weeks looks like
             </p>
             <h2
               id="visual-heading"
               className="text-xl font-semibold tracking-tight sm:text-2xl"
             >
-              Two speeds, one team — turning briefing drag into one governed
-              flow
+              Two speeds, one team
             </h2>
             <p className={`text-sm leading-relaxed ${mutedClass}`}>
-              In case this is useful to compare with underwriting or Brit Re
-              leads, here is the shape of what changes between today and week
-              six — without adding noise or pulling underwriters off the box.
+              If it helps to share this with underwriting or Brit Re, here’s how
+              we’d speed up broker material without losing precision or pulling
+              underwriters off the box.
             </p>
           </div>
 
-          {/* Module A: Today vs. Week 6 Toggle */}
+          {/* Module A: Now vs. Six weeks later */}
           <div className="space-y-5">
-            <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-3">
               <div
                 className={`inline-flex rounded-lg border p-1 text-xs ${cardClass}`}
                 role="tablist"
-                aria-label="Compare current state and week six state"
+                aria-label="Compare now and six weeks later"
               >
                 <button
                   type="button"
@@ -333,7 +332,7 @@ export function BritPreviewClient({
                     comparison === "today" ? activePillClass : inactivePillClass
                   }`}
                 >
-                  Today: Quiet bandwidth squeeze
+                  Now
                 </button>
                 <button
                   type="button"
@@ -344,14 +343,9 @@ export function BritPreviewClient({
                     comparison === "week6" ? activePillClass : inactivePillClass
                   }`}
                 >
-                  Week 6: One governed flow
+                  Six weeks later
                 </button>
               </div>
-              <span className={`text-xs ${mutedClass}`}>
-                {comparison === "today"
-                  ? "Toggle to see the week-six shift"
-                  : "Built in six weeks without disrupting underwriting"}
-              </span>
             </div>
 
             {comparison === "today" ? (
@@ -366,23 +360,23 @@ export function BritPreviewClient({
                           className="inline-block h-2.5 w-2.5 rounded-full bg-[#2563eb]"
                           aria-hidden="true"
                         />
-                        <h3 className="text-sm font-semibold">
-                          London Lead Lines
-                        </h3>
+                        <h3 className="text-sm font-semibold">London Lead</h3>
                       </div>
                       <div className="space-y-1">
                         <p className={`text-xs ${mutedClass}`}>What they need</p>
                         <p className="text-sm leading-snug">
-                          Crisp proof of lead-underwriting &amp; claims
-                          consistency as rates soften.
+                          Clear proof of underwriting and claims strength as
+                          rates soften.
                         </p>
                       </div>
                     </div>
                     <div className={`space-y-0.5 border-t pt-3 ${softDividerClass}`}>
-                      <p className={`text-xs ${mutedClass}`}>Where it drags</p>
+                      <p className={`text-xs ${mutedClass}`}>
+                        Where it slows down
+                      </p>
                       <p className="text-xs font-medium">
-                        Senior underwriters stay on the box; drafts bounce
-                        through slow technical rewrites.
+                        Senior underwriters are busy on the box, so drafts
+                        bounce back and forth.
                       </p>
                     </div>
                   </div>
@@ -403,16 +397,18 @@ export function BritPreviewClient({
                       <div className="space-y-1">
                         <p className={`text-xs ${mutedClass}`}>What they need</p>
                         <p className="text-sm leading-snug">
-                          Fast-turnaround positioning for expanding US/Global
-                          D&amp;F and Casualty Treaty lines.
+                          Fast turnaround for newer US and global lines where
+                          brokers know Brit less well.
                         </p>
                       </div>
                     </div>
                     <div className={`space-y-0.5 border-t pt-3 ${softDividerClass}`}>
-                      <p className={`text-xs ${mutedClass}`}>Where it drags</p>
+                      <p className={`text-xs ${mutedClass}`}>
+                        Where it slows down
+                      </p>
                       <p className="text-xs font-medium">
-                        Faster expansion pulls marketing into ad-hoc requests
-                        and separate decks.
+                        Faster growth pulls marketing into one-off requests and
+                        separate decks.
                       </p>
                     </div>
                   </div>
@@ -426,23 +422,25 @@ export function BritPreviewClient({
                           className="inline-block h-2.5 w-2.5 rounded-full bg-[#d97706]"
                           aria-hidden="true"
                         />
-                        <h3 className="text-sm font-semibold">
-                          Marketing &amp; AI Tools
-                        </h3>
+                        <h3 className="text-sm font-semibold">Marketing</h3>
                       </div>
                       <div className="space-y-1">
-                        <p className={`text-xs ${mutedClass}`}>What they face</p>
+                        <p className={`text-xs ${mutedClass}`}>
+                          What they’re balancing
+                        </p>
                         <p className="text-sm leading-snug">
-                          Pressure to move faster without diluting London-market
-                          precision.
+                          Moving faster without dropping London-market
+                          standards.
                         </p>
                       </div>
                     </div>
                     <div className={`space-y-0.5 border-t pt-3 ${softDividerClass}`}>
-                      <p className={`text-xs ${mutedClass}`}>Where it drags</p>
+                      <p className={`text-xs ${mutedClass}`}>
+                        Where it slows down
+                      </p>
                       <p className="text-xs font-medium">
-                        Generic AI output creates more editing and compliance
-                        friction than it saves.
+                        Generic AI drafts take longer to fix and sign off than
+                        writing from scratch.
                       </p>
                     </div>
                   </div>
@@ -477,11 +475,11 @@ export function BritPreviewClient({
                   <p
                     className={`text-xs font-semibold uppercase tracking-wider ${accentTextClass}`}
                   >
-                    Tension
+                    Why it matters
                   </p>
                   <p className="text-sm sm:text-right">
-                    One lean team stretched across two speeds — while technical
-                    expertise stays trapped in underwriters’ heads.
+                    One lean team pulled at two speeds, while the sharpest
+                    insight stays stuck in underwriters’ heads.
                   </p>
                 </div>
               </div>
@@ -497,10 +495,11 @@ export function BritPreviewClient({
                     <p
                       className={`text-xs font-semibold uppercase tracking-wider ${successTextClass}`}
                     >
-                      Week 6 outcome
+                      Six weeks later
                     </p>
                     <h3 className="text-base font-semibold sm:text-lg">
-                      One Governed Workflow — built for London-market precision
+                      One simple way from underwriter insight to broker-ready
+                      work
                     </h3>
                   </div>
                   <div className={`flex flex-wrap items-center gap-2 text-xs ${mutedClass}`}>
@@ -523,31 +522,32 @@ export function BritPreviewClient({
                   <div className={`space-y-2 rounded-lg border p-4 ${subtleCardClass}`}>
                     <p className={`font-mono text-xs ${mutedClass}`}>01</p>
                     <h4 className="text-sm font-semibold">
-                      15-Minute Underwriter Capture
+                      15 minutes with an underwriter
                     </h4>
                     <p className={`text-sm leading-relaxed ${mutedClass}`}>
-                      Structured, low-friction intake that extracts specialist
-                      insight without pulling underwriters off the box.
+                      A quick, structured way to get what’s in their head onto
+                      the page without taking them off the box.
                     </p>
                   </div>
                   <div className={`space-y-2 rounded-lg border p-4 ${subtleCardClass}`}>
                     <p className={`font-mono text-xs ${mutedClass}`}>02</p>
                     <h4 className="text-sm font-semibold">
-                      Disciplined AI + Technical Guardrails
+                      Safe, sensible AI drafting
                     </h4>
                     <p className={`text-sm leading-relaxed ${mutedClass}`}>
-                      Human-reviewed drafting calibrated to Brit’s voice and
-                      London-market precision — zero generic noise.
+                      Human-checked drafts tuned to Brit’s voice and technical
+                      accuracy, so compliance and underwriters aren’t rewriting
+                      from scratch.
                     </p>
                   </div>
                   <div className={`space-y-2 rounded-lg border p-4 ${subtleCardClass}`}>
                     <p className={`font-mono text-xs ${mutedClass}`}>03</p>
                     <h4 className="text-sm font-semibold">
-                      One Cross-Market Cadence
+                      One rhythm across London and Bermuda
                     </h4>
                     <p className={`text-sm leading-relaxed ${mutedClass}`}>
-                      London lead lines and Bermuda growth running off one
-                      briefing and sign-off rhythm instead of duplicate loops.
+                      Both sides working off the same brief and sign-off process
+                      instead of duplicate loops.
                     </p>
                   </div>
                 </div>
@@ -555,19 +555,14 @@ export function BritPreviewClient({
             )}
           </div>
 
-          {/* Module B: Clickable 6-Week Cadence */}
+          {/* Module B: Clickable 6-Week Stepper */}
           <div className="space-y-4 pt-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h3 className="text-sm font-semibold">
-                How it gets done in 6 weeks
-              </h3>
-              <span className={`text-xs ${mutedClass}`}>Select a phase</span>
-            </div>
+            <h3 className="text-sm font-semibold">How we’d get there</h3>
 
             <div
               className="grid grid-cols-1 gap-2.5 sm:grid-cols-3"
               role="tablist"
-              aria-label="Six week cadence phases"
+              aria-label="Six week steps"
             >
               {PHASES.map((phase, idx) => {
                 const active = idx === phaseIdx;
@@ -606,11 +601,11 @@ export function BritPreviewClient({
                 className={`grid grid-cols-1 gap-3 border-t pt-3.5 sm:grid-cols-2 ${softDividerClass}`}
               >
                 <div className="space-y-0.5">
-                  <p className={`text-xs ${mutedClass}`}>Concrete output</p>
+                  <p className={`text-xs ${mutedClass}`}>What you get</p>
                   <p className="text-sm font-medium">{activePhase.output}</p>
                 </div>
                 <div className="space-y-0.5">
-                  <p className={`text-xs ${mutedClass}`}>Your team’s time</p>
+                  <p className={`text-xs ${mutedClass}`}>Time from your team</p>
                   <p className="text-sm font-medium">{activePhase.teamTime}</p>
                 </div>
               </div>
@@ -625,12 +620,9 @@ export function BritPreviewClient({
         >
           <div className="space-y-1">
             <h2 id="respond-heading" className="text-lg font-semibold">
-              How does this sit from your side?
+              Where are you with this?
             </h2>
-            <p className={`text-sm ${mutedClass}`}>
-              One click is plenty — no form required unless you’d like Tim to
-              reply.
-            </p>
+            <p className={`text-sm ${mutedClass}`}>A quick click is plenty.</p>
           </div>
 
           <div className="flex flex-wrap gap-2.5">
@@ -687,7 +679,7 @@ export function BritPreviewClient({
                     rows={2}
                     value={note}
                     onChange={(e) => setNote(e.target.value)}
-                    placeholder="A line or two if helpful — otherwise just click send."
+                    placeholder="Add a quick line if you like, or just hit send."
                     className={`w-full rounded-lg border px-3 py-2 text-sm outline-none transition-colors ${inputClass}`}
                   />
                 </div>
@@ -772,11 +764,10 @@ export function BritPreviewClient({
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div className={`space-y-2 rounded-xl border p-5 ${cardClass}`}>
               <p className={`text-xs uppercase tracking-wider ${mutedClass}`}>
-                Direct to Tim
+                Email Tim
               </p>
               <p className="text-sm leading-relaxed">
-                Prefer to just reply? Drop Tim a line directly — no calendar
-                hoop or funnel.
+                Easier to just reply? Write to Tim directly.
               </p>
               <a
                 href="mailto:tim@committedcitizens.co.uk"
@@ -791,8 +782,8 @@ export function BritPreviewClient({
                 London CMO Breakfast
               </p>
               <p className="text-sm leading-relaxed">
-                Compare notes off the record with a small table of CMOs debating
-                knots like this one.
+                We host small, informal breakfasts in London for CMOs to compare
+                notes off the record.
               </p>
               <button
                 type="button"
@@ -807,8 +798,8 @@ export function BritPreviewClient({
                   <Check className="h-3.5 w-3.5" aria-hidden="true" />
                 )}
                 {breakfastMarked
-                  ? "Interest noted — next London table"
-                  : "Keep me in mind for the next London table"}
+                  ? "Got it — we’ll let you know about the next one"
+                  : "Let me know about the next one"}
               </button>
               <p className={`text-xs ${mutedClass}`}>
                 Founder note: can be hidden via <code>showBreakfastCta: false</code>{" "}
@@ -816,8 +807,7 @@ export function BritPreviewClient({
               </p>
               {breakfastMarked && (
                 <p className={`text-xs ${successTextClass}`}>
-                  Simulated: queued as breakfast_interest in /reviews (no seat
-                  auto-confirmed).
+                  Preview only — in the live version this goes to /reviews.
                 </p>
               )}
             </div>
@@ -826,10 +816,7 @@ export function BritPreviewClient({
           <div
             className={`flex flex-wrap items-center justify-between gap-2 pb-4 pt-2 text-xs ${mutedClass}`}
           >
-            <span>
-              Private unindexed note · No tracking cookies · Prepared by
-              Committed Citizens
-            </span>
+            <span>Private link · Not listed on Google · Committed Citizens</span>
             <span className="font-mono">
               committedcitizens.co.uk/for/&lt;opaque-code&gt;
             </span>

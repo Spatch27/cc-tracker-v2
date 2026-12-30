@@ -10,27 +10,27 @@ type ReactionKey = "got_it_covered" | "worth_a_chat" | "different_issue";
 const PHASES = [
   {
     label: "Weeks 1–2",
-    title: "Surface the competing numbers",
+    title: "Put the numbers side by side",
     summary:
-      "Short 1:1 sessions (30–45 mins) with Marketing, Off-Trade Sales, and Bars leads using the exact reports they already trust — no data migration or rebuild.",
-    output: "1-page “Where the numbers disagree” map",
-    teamTime: "~3 hrs total across leads",
+      "Half an hour each with Marketing, Off-Trade Sales, and Bars using the reports they already trust. No new tools, no rebuild.",
+    output: "One page showing where the numbers disagree",
+    teamTime: "About 3 hours in total",
   },
   {
     label: "Weeks 3–4",
-    title: "Agree what counts as “it worked”",
+    title: "Agree what “it worked” means",
     summary:
-      "One 90-minute cross-functional working session to agree 5–6 shared commercial metrics separating listings, promos, and sustained velocity.",
-    output: "Signed-off “One View” definitions",
-    teamTime: "90 mins",
+      "One 90-minute session with all three teams to pick the five or six numbers that separate listings, promos, and repeat sales.",
+    output: "One shared set of definitions everyone signs off",
+    teamTime: "One 90-minute session",
   },
   {
     label: "Weeks 5–6",
-    title: "Run one live review on it",
+    title: "Use it in a real review",
     summary:
-      "Use the shared pack in one real monthly trading review while trading is strong, tune any friction, lock next-quarter budget triggers, and hand over cleanly.",
-    output: "Repeatable monthly cadence your team owns",
-    teamTime: "Normal trading review + 30-min tune-up",
+      "Run one real monthly trading meeting off the new pack, tidy up anything clunky, and hand it over to your team.",
+    output: "A monthly review your team owns",
+    teamTime: "Your normal meeting, plus 30 minutes to tidy up",
   },
 ] as const;
 
@@ -41,17 +41,17 @@ const REACTION_META: Record<
   got_it_covered: {
     label: "We’ve got this covered",
     prompt:
-      "Glad to hear it — feel free to add a line on how you cracked it, or just log it.",
+      "Good to hear. If you feel like sharing how you sorted it, add a line below.",
   },
   worth_a_chat: {
     label: "Worth 30 mins",
     prompt:
-      "Great — leave a name/email if you’d like Ben to follow up, or just reply to his email directly.",
+      "Great — drop your details below if you’d like Ben to get in touch, or just email him directly.",
   },
   different_issue: {
     label: "Different issue",
     prompt:
-      "Helpful to know — if you want to flag what’s actually top of mind, drop a line below.",
+      "Fair enough. If there’s something else taking up your time at the moment, feel free to say.",
   },
 };
 
@@ -184,7 +184,7 @@ export function BrewdogPreviewClient({
             className={`flex flex-wrap items-center justify-between gap-2 text-xs ${mutedClass}`}
           >
             <span className="uppercase tracking-wider">
-              Committed Citizens · Working Note for BrewDog
+              Committed Citizens · A note for BrewDog
             </span>
             <span>From Ben Scoggins</span>
           </div>
@@ -258,28 +258,27 @@ export function BrewdogPreviewClient({
         >
           <div className="max-w-2xl space-y-2">
             <p className={`text-xs uppercase tracking-wider ${mutedClass}`}>
-              What 6 weeks actually looks like
+              What six weeks looks like
             </p>
             <h2
               id="visual-heading"
               className="text-xl font-semibold tracking-tight sm:text-2xl"
             >
-              Three rooms, one lift — turning competing stories into one view
+              Three teams, one number
             </h2>
             <p className={`text-sm leading-relaxed ${mutedClass}`}>
-              In case this is useful to share with Sales or Bars, here is the
-              shape of what changes between today and week six — without
-              building another dashboard.
+              If it helps to share this with Sales or Bars, here’s how we’d get
+              everyone onto the same page without building another dashboard.
             </p>
           </div>
 
-          {/* Module A: Today vs. Week 6 Toggle */}
+          {/* Module A: Now vs. Six weeks later */}
           <div className="space-y-5">
-            <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-3">
               <div
                 className={`inline-flex rounded-lg border p-1 text-xs ${cardClass}`}
                 role="tablist"
-                aria-label="Compare current state and week six state"
+                aria-label="Compare now and six weeks later"
               >
                 <button
                   type="button"
@@ -290,7 +289,7 @@ export function BrewdogPreviewClient({
                     comparison === "today" ? activePillClass : inactivePillClass
                   }`}
                 >
-                  Today: Competing theories
+                  Now
                 </button>
                 <button
                   type="button"
@@ -301,14 +300,9 @@ export function BrewdogPreviewClient({
                     comparison === "week6" ? activePillClass : inactivePillClass
                   }`}
                 >
-                  Week 6: One shared view
+                  Six weeks later
                 </button>
               </div>
-              <span className={`text-xs ${mutedClass}`}>
-                {comparison === "today"
-                  ? "Toggle to see the week-six shift"
-                  : "Built in six weeks using existing reports"}
-              </span>
             </div>
 
             {comparison === "today" ? (
@@ -326,7 +320,7 @@ export function BrewdogPreviewClient({
                         <h3 className="text-sm font-semibold">Marketing</h3>
                       </div>
                       <div className="space-y-1">
-                        <p className={`text-xs ${mutedClass}`}>What they see</p>
+                        <p className={`text-xs ${mutedClass}`}>Their view</p>
                         <p className="text-sm leading-snug">
                           “The reset and <em>Choose Craft</em> brought drinkers
                           back.”
@@ -335,11 +329,9 @@ export function BrewdogPreviewClient({
                     </div>
                     <div className={`space-y-0.5 border-t pt-3 ${softDividerClass}`}>
                       <p className={`text-xs ${mutedClass}`}>
-                        Where they pull budget
+                        Where they’d spend
                       </p>
-                      <p className="text-xs font-medium">
-                        Brand &amp; creative reach
-                      </p>
+                      <p className="text-xs font-medium">Brand and creative</p>
                     </div>
                   </div>
 
@@ -357,19 +349,18 @@ export function BrewdogPreviewClient({
                         </h3>
                       </div>
                       <div className="space-y-1">
-                        <p className={`text-xs ${mutedClass}`}>What they see</p>
+                        <p className={`text-xs ${mutedClass}`}>Their view</p>
                         <p className="text-sm leading-snug">
-                          “Promotional depth and new listings drove the 2.87×
-                          lift.”
+                          “Promos and new listings drove the 2.87× lift.”
                         </p>
                       </div>
                     </div>
                     <div className={`space-y-0.5 border-t pt-3 ${softDividerClass}`}>
                       <p className={`text-xs ${mutedClass}`}>
-                        Where they pull budget
+                        Where they’d spend
                       </p>
                       <p className="text-xs font-medium">
-                        Price promo &amp; trade funding
+                        Price promos and trade support
                       </p>
                     </div>
                   </div>
@@ -383,23 +374,21 @@ export function BrewdogPreviewClient({
                           className="inline-block h-2.5 w-2.5 rounded-full bg-[#0d9488]"
                           aria-hidden="true"
                         />
-                        <h3 className="text-sm font-semibold">
-                          Bars &amp; Venues
-                        </h3>
+                        <h3 className="text-sm font-semibold">Bars</h3>
                       </div>
                       <div className="space-y-1">
-                        <p className={`text-xs ${mutedClass}`}>What they see</p>
+                        <p className={`text-xs ${mutedClass}`}>Their view</p>
                         <p className="text-sm leading-snug">
-                          “Core venues and tap visibility rebuilt trial.”
+                          “Our venues and taps got people trying it again.”
                         </p>
                       </div>
                     </div>
                     <div className={`space-y-0.5 border-t pt-3 ${softDividerClass}`}>
                       <p className={`text-xs ${mutedClass}`}>
-                        Where they pull budget
+                        Where they’d spend
                       </p>
                       <p className="text-xs font-medium">
-                        On-trade &amp; venue activation
+                        Bars and local activity
                       </p>
                     </div>
                   </div>
@@ -434,10 +423,10 @@ export function BrewdogPreviewClient({
                   <p
                     className={`text-xs font-semibold uppercase tracking-wider ${accentTextClass}`}
                   >
-                    Tension
+                    Why it matters
                   </p>
                   <p className="text-sm sm:text-right">
-                    Separate decks, separate numbers — budget follows whoever
+                    Three decks, three stories — and budget goes to whoever
                     argues hardest.
                   </p>
                 </div>
@@ -454,10 +443,10 @@ export function BrewdogPreviewClient({
                     <p
                       className={`text-xs font-semibold uppercase tracking-wider ${successTextClass}`}
                     >
-                      Week 6 outcome
+                      Six weeks later
                     </p>
                     <h3 className="text-base font-semibold sm:text-lg">
-                      One View Scorecard — defended by all three rooms
+                      One set of numbers all three teams will stand behind
                     </h3>
                   </div>
                   <div className={`flex flex-wrap items-center gap-2 text-xs ${mutedClass}`}>
@@ -480,30 +469,29 @@ export function BrewdogPreviewClient({
                   <div className={`space-y-2 rounded-lg border p-4 ${subtleCardClass}`}>
                     <p className={`font-mono text-xs ${mutedClass}`}>01</p>
                     <h4 className="text-sm font-semibold">
-                      Agreed Attribution Rules
+                      Agreed ground rules
                     </h4>
                     <p className={`text-sm leading-relaxed ${mutedClass}`}>
-                      Separating distribution gains, promo spikes, and
-                      underlying repeat rate-of-sale so credit is shared on
-                      agreed terms.
+                      How you split out new listings, promos, and regular repeat
+                      sales, so everyone shares the credit fairly.
                     </p>
                   </div>
                   <div className={`space-y-2 rounded-lg border p-4 ${subtleCardClass}`}>
                     <p className={`font-mono text-xs ${mutedClass}`}>02</p>
-                    <h4 className="text-sm font-semibold">One Trading Pack</h4>
+                    <h4 className="text-sm font-semibold">One trading pack</h4>
                     <p className={`text-sm leading-relaxed ${mutedClass}`}>
-                      Not another dashboard — one shared set of 5–6 numbers used
-                      in both Marketing and Commercial reviews.
+                      Not another dashboard. Just five or six numbers used in
+                      both marketing and commercial meetings.
                     </p>
                   </div>
                   <div className={`space-y-2 rounded-lg border p-4 ${subtleCardClass}`}>
                     <p className={`font-mono text-xs ${mutedClass}`}>03</p>
                     <h4 className="text-sm font-semibold">
-                      Pre-Agreed Budget Triggers
+                      Clear rules for next quarter
                     </h4>
                     <p className={`text-sm leading-relaxed ${mutedClass}`}>
-                      Clear rules for shifting spend next quarter, agreed{" "}
-                      <em>while the news is good</em> rather than after a soft
+                      What would make you shift budget next time, agreed{" "}
+                      <em>while trading is good</em> rather than after a tough
                       month.
                     </p>
                   </div>
@@ -512,19 +500,14 @@ export function BrewdogPreviewClient({
             )}
           </div>
 
-          {/* Module B: Clickable 6-Week Cadence */}
+          {/* Module B: Clickable 6-Week Stepper */}
           <div className="space-y-4 pt-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h3 className="text-sm font-semibold">
-                How it gets done in 6 weeks
-              </h3>
-              <span className={`text-xs ${mutedClass}`}>Select a phase</span>
-            </div>
+            <h3 className="text-sm font-semibold">How we’d get there</h3>
 
             <div
               className="grid grid-cols-1 gap-2.5 sm:grid-cols-3"
               role="tablist"
-              aria-label="Six week cadence phases"
+              aria-label="Six week steps"
             >
               {PHASES.map((phase, idx) => {
                 const active = idx === phaseIdx;
@@ -563,11 +546,11 @@ export function BrewdogPreviewClient({
                 className={`grid grid-cols-1 gap-3 border-t pt-3.5 sm:grid-cols-2 ${softDividerClass}`}
               >
                 <div className="space-y-0.5">
-                  <p className={`text-xs ${mutedClass}`}>Concrete output</p>
+                  <p className={`text-xs ${mutedClass}`}>What you get</p>
                   <p className="text-sm font-medium">{activePhase.output}</p>
                 </div>
                 <div className="space-y-0.5">
-                  <p className={`text-xs ${mutedClass}`}>Your team’s time</p>
+                  <p className={`text-xs ${mutedClass}`}>Time from your team</p>
                   <p className="text-sm font-medium">{activePhase.teamTime}</p>
                 </div>
               </div>
@@ -582,12 +565,9 @@ export function BrewdogPreviewClient({
         >
           <div className="space-y-1">
             <h2 id="respond-heading" className="text-lg font-semibold">
-              How does this sit from your side?
+              Where are you with this?
             </h2>
-            <p className={`text-sm ${mutedClass}`}>
-              One click is plenty — no form required unless you’d like Ben to
-              reply.
-            </p>
+            <p className={`text-sm ${mutedClass}`}>A quick click is plenty.</p>
           </div>
 
           <div className="flex flex-wrap gap-2.5">
@@ -644,7 +624,7 @@ export function BrewdogPreviewClient({
                     rows={2}
                     value={note}
                     onChange={(e) => setNote(e.target.value)}
-                    placeholder="A line or two if helpful — otherwise just click send."
+                    placeholder="Add a quick line if you like, or just hit send."
                     className={`w-full rounded-lg border px-3 py-2 text-sm outline-none transition-colors ${inputClass}`}
                   />
                 </div>
@@ -729,11 +709,10 @@ export function BrewdogPreviewClient({
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div className={`space-y-2 rounded-xl border p-5 ${cardClass}`}>
               <p className={`text-xs uppercase tracking-wider ${mutedClass}`}>
-                Direct to Ben
+                Email Ben
               </p>
               <p className="text-sm leading-relaxed">
-                Prefer to just reply? Drop Ben a line directly — no calendar
-                hoop or funnel.
+                Easier to just reply? Write to Ben directly.
               </p>
               <a
                 href="mailto:ben@committedcitizens.co.uk"
@@ -748,8 +727,8 @@ export function BrewdogPreviewClient({
                 CMO Breakfast
               </p>
               <p className="text-sm leading-relaxed">
-                Compare notes off the record with a small table of CMOs debating
-                knots like this one.
+                We host small, informal breakfasts for CMOs to compare notes off
+                the record.
               </p>
               <button
                 type="button"
@@ -764,13 +743,12 @@ export function BrewdogPreviewClient({
                   <Check className="h-3.5 w-3.5" aria-hidden="true" />
                 )}
                 {breakfastMarked
-                  ? "Interest noted — next London / UK table"
-                  : "Keep me in mind for the next London / UK table"}
+                  ? "Got it — we’ll let you know about the next one"
+                  : "Let me know about the next one"}
               </button>
               {breakfastMarked && (
                 <p className={`text-xs ${successTextClass}`}>
-                  Simulated: queued as breakfast_interest in /reviews (no seat
-                  auto-confirmed).
+                  Preview only — in the live version this goes to /reviews.
                 </p>
               )}
             </div>
@@ -779,10 +757,7 @@ export function BrewdogPreviewClient({
           <div
             className={`flex flex-wrap items-center justify-between gap-2 pb-4 pt-2 text-xs ${mutedClass}`}
           >
-            <span>
-              Private unindexed note · No tracking cookies · Prepared by
-              Committed Citizens
-            </span>
+            <span>Private link · Not listed on Google · Committed Citizens</span>
             <span className="font-mono">
               committedcitizens.co.uk/for/&lt;opaque-code&gt;
             </span>
