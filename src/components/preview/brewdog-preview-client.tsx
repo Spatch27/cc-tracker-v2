@@ -114,13 +114,13 @@ export function BrewdogPreviewClient({
                 aria-current="page"
                 className={`rounded px-2 py-0.5 font-medium transition-colors ${activePillClass}`}
               >
-                BrewDog
+                BrewDog (Ben’s)
               </Link>
               <Link
                 href="/preview/brit"
                 className={`rounded px-2 py-0.5 font-medium transition-colors ${inactivePillClass}`}
               >
-                Brit
+                Brit (Tim’s)
               </Link>
             </nav>
 
