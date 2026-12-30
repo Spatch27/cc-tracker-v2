@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { ArrowLeft, ArrowRight } from "lucide-react";
+import { CcBrandHeader } from "@/components/preview/cc-brand-header";
 import { getFounderAccessState } from "@/lib/auth";
 import {
   WARM_BRIEFS,
@@ -21,12 +22,12 @@ export const metadata: Metadata = {
 
 function badgeClass(tone: SendTimingTone): string {
   if (tone === "ready") {
-    return "border-[#15803d]/40 bg-[#f0fdf4] text-[#166534]";
+    return "border-[#181716] bg-[#ffeb3e] text-[#181716]";
   }
   if (tone === "pre_call") {
-    return "border-[#b45309]/35 bg-[#fffbeb] text-[#92400e]";
+    return "border-[#181716] bg-[#fc66a7] text-[#181716]";
   }
-  return "border-[#d6d3c8] bg-[#f3f1ea] text-[#4b5563]";
+  return "border-[#181716]/25 bg-[#f6f4f4] text-[#5a5654]";
 }
 
 const COLD_PREVIEWS = [
@@ -42,7 +43,7 @@ const COLD_PREVIEWS = [
     title: "Brit Insurance — Lois Ireson",
     subtitle: "Tim’s outside-in version",
     description:
-      "First-touch outside-in Living Working Brief with three co-editable cards, text-only conversation box, and London CMO Breakfast card.",
+      "First-touch outside-in Living Working Brief styled with the Committed Citizens Editorial Dossier Hero, reaction cards, open answer, and London CMO Breakfast card.",
   },
 ] as const;
 
@@ -55,154 +56,185 @@ export default async function PreviewHubPage() {
     access.status === "authenticated" ? access.founder.name : null;
 
   return (
-    <div className="min-h-screen w-full bg-[#fafaf7] text-[#14171f]">
-      {/* Private Founder Bar */}
-      <div className="border-b border-[#e5e2d9] bg-[#f3f1ea] text-[#5c626f]">
-        <div className="mx-auto flex max-w-4xl flex-wrap items-center justify-between gap-3 px-4 py-2.5 text-xs sm:px-6">
+    <div className="min-h-screen w-full bg-[#e3dcdc] text-[#181716]">
+      {/* Slim Dark Private Founder Bar */}
+      <div className="bg-[#181716] text-[#e3dcdc]">
+        <div className="mx-auto flex max-w-[1180px] flex-wrap items-center justify-between gap-3 px-6 py-2.5 text-xs lg:px-8">
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
             <Link
               href="/"
-              className="inline-flex items-center gap-1.5 font-medium transition-opacity hover:opacity-80"
+              className="inline-flex items-center gap-1.5 font-medium text-[#e3dcdc] transition-opacity hover:opacity-75"
             >
               <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
               Back to Tracker
             </Link>
-            <span aria-hidden="true" className="opacity-40">
+            <span aria-hidden="true" className="text-[#9a9490]">
               |
             </span>
-            <span>
+            <span className="text-[#cbc4c4]">
               Founder Preview Hub · Private to Tim &amp; Ben
               {viewerName ? ` (${viewerName})` : ""}
             </span>
           </div>
-          <span className="font-mono text-[11px]">noindex · Clerk-protected</span>
+          <span className="font-mono text-[11px] text-[#9a9490]">
+            noindex · Clerk-protected
+          </span>
         </div>
       </div>
 
-      <main className="mx-auto max-w-4xl space-y-12 px-4 py-10 sm:px-6 sm:py-14">
-        <header className="space-y-2">
-          <p className="text-xs uppercase tracking-wider text-[#5c626f]">
-            Committed Citizens · Living Working Briefs
-          </p>
-          <h1 className="text-3xl font-semibold tracking-tight sm:text-4xl">
-            All founder previews
-          </h1>
-          <p className="max-w-2xl text-sm leading-relaxed text-[#5c626f] sm:text-[15px]">
-            Private drafts for internal review before creating live{" "}
-            <code className="rounded bg-[#efece3] px-1.5 py-0.5 text-xs text-[#14171f]">
-              committedcitizens.co.uk/for/&lt;opaque-code&gt;
-            </code>{" "}
-            pages. Every warm brief includes a collapsible{" "}
-            <strong>Founder notes</strong> strip at the top with send timing,
-            cadence, and redacted context.
-          </p>
-        </header>
+      <CcBrandHeader />
+      <div className="h-1 w-full bg-[#fc66a7]" aria-hidden="true" />
 
-        {/* Warm Prospect Cohort (6) */}
-        <section aria-labelledby="warm-heading" className="space-y-4">
-          <div className="flex flex-wrap items-baseline justify-between gap-2">
-            <h2 id="warm-heading" className="text-lg font-semibold sm:text-xl">
-              Warm Prospect Cohort ({WARM_BRIEFS.length})
-            </h2>
-            <p className="text-xs text-[#5c626f]">
-              Ordered by recommended rollout sequence (v2, 30 Dec 2026)
+      <main className="w-full">
+        {/* Intro Band */}
+        <section className="w-full bg-[#e3dcdc] py-12 lg:py-16">
+          <div className="mx-auto max-w-[1180px] space-y-3 px-6 lg:px-8">
+            <p className="text-xs font-semibold uppercase tracking-[0.18em] text-[#5a5654]">
+              Committed Citizens · Living Working Briefs
+            </p>
+            <h1 className="font-cc-display text-4xl font-bold leading-[0.96] tracking-[-0.025em] sm:text-5xl">
+              All founder previews
+            </h1>
+            <p className="max-w-2xl text-sm leading-relaxed text-[#5a5654] sm:text-base">
+              Private drafts styled on the{" "}
+              <strong className="text-[#181716]">committedcitizens.co.uk</strong>{" "}
+              brand system for review before wiring live{" "}
+              <code className="bg-white px-1.5 py-0.5 font-mono text-xs text-[#181716]">
+                /for/&lt;opaque-code&gt;
+              </code>{" "}
+              pages. Every warm brief includes a collapsible{" "}
+              <strong className="text-[#181716]">Founder notes</strong> bar with
+              send timing, cadence, and redacted context.
             </p>
           </div>
+        </section>
 
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-            {WARM_BRIEFS.map((brief, idx) => (
-              <article
-                key={brief.slug}
-                className="flex flex-col justify-between gap-4 rounded-xl border border-[#e5e2d9] bg-white p-5"
+        {/* Warm Prospect Cohort (6) */}
+        <section
+          aria-labelledby="warm-heading"
+          className="w-full bg-white py-14 lg:py-16"
+        >
+          <div className="mx-auto max-w-[1180px] space-y-6 px-6 lg:px-8">
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <h2
+                id="warm-heading"
+                className="font-cc-display text-2xl font-bold tracking-[-0.02em] sm:text-3xl"
               >
-                <div className="space-y-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="font-mono text-xs text-[#5c626f]">
-                      0{idx + 1} · /preview/{brief.slug}
-                    </span>
-                    <span
-                      className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${badgeClass(
-                        brief.founderNotes.sendTimingTone,
-                      )}`}
-                    >
-                      {brief.founderNotes.sendTimingBadge}
-                    </span>
-                  </div>
+                Warm Prospect Cohort ({WARM_BRIEFS.length})
+              </h2>
+              <p className="text-xs font-medium text-[#5a5654]">
+                Ordered by recommended rollout sequence (v2, 30 Dec 2026)
+              </p>
+            </div>
 
-                  <div>
-                    <h3 className="text-base font-semibold">
-                      {brief.recipientName}
-                    </h3>
-                    <p className="text-xs text-[#5c626f]">
-                      {brief.role} · {brief.company}
+            <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
+              {WARM_BRIEFS.map((brief, idx) => (
+                <article
+                  key={brief.slug}
+                  className="flex flex-col justify-between gap-5 border border-[#cbc4c4] border-l-4 border-l-[#fc66a7] bg-white p-6"
+                >
+                  <div className="space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-mono text-xs text-[#5a5654]">
+                        0{idx + 1} · /preview/{brief.slug}
+                      </span>
+                      <span
+                        className={`inline-flex items-center rounded-[4px] border px-2.5 py-0.5 text-[11px] font-semibold ${badgeClass(
+                          brief.founderNotes.sendTimingTone,
+                        )}`}
+                      >
+                        {brief.founderNotes.sendTimingBadge}
+                      </span>
+                    </div>
+
+                    <div>
+                      <h3 className="font-cc-display text-xl font-bold tracking-[-0.02em] text-[#181716]">
+                        {brief.recipientName}
+                      </h3>
+                      <p className="text-xs text-[#5a5654]">
+                        {brief.role} · {brief.company}
+                      </p>
+                    </div>
+
+                    <p className="text-sm leading-relaxed text-[#5a5654]">
+                      {brief.founderNotes.topAngle}
+                    </p>
+
+                    <p className="text-xs text-[#5a5654]">
+                      <strong className="text-[#181716]">Breakfast:</strong>{" "}
+                      {brief.founderNotes.breakfastStatus}
                     </p>
                   </div>
 
-                  <p className="text-sm leading-relaxed text-[#374151]">
-                    {brief.founderNotes.topAngle}
-                  </p>
-
-                  <p className="text-xs text-[#5c626f]">
-                    <strong>Breakfast:</strong>{" "}
-                    {brief.founderNotes.breakfastStatus}
-                  </p>
-                </div>
-
-                <div className="border-t border-[#ebe8df] pt-3">
-                  <Link
-                    href={`/preview/${brief.slug}`}
-                    className="inline-flex items-center gap-1.5 text-sm font-medium text-[#b45309] hover:text-[#92400e] hover:underline"
-                  >
-                    Open preview
-                    <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-                  </Link>
-                </div>
-              </article>
-            ))}
+                  <div className="border-t border-[#181716]/10 pt-4">
+                    <Link
+                      href={`/preview/${brief.slug}`}
+                      className="group inline-flex items-center gap-2 rounded-[4px] border-2 border-[#181716] bg-[#e3dcdc] px-4 py-2 text-xs font-semibold text-[#181716] transition-colors hover:bg-white"
+                    >
+                      <span>Open preview</span>
+                      <ArrowRight
+                        className="h-3.5 w-3.5 transition-transform group-hover:translate-x-0.5"
+                        aria-hidden="true"
+                      />
+                    </Link>
+                  </div>
+                </article>
+              ))}
+            </div>
           </div>
         </section>
 
         {/* Cold Proof-of-Concept Previews (2) */}
         <section
           aria-labelledby="cold-heading"
-          className="space-y-4 border-t border-[#e5e2d9] pt-10"
+          className="w-full border-t border-[#181716]/10 bg-[#e3dcdc] py-14 lg:py-16"
         >
-          <div className="flex flex-wrap items-baseline justify-between gap-2">
-            <h2 id="cold-heading" className="text-lg font-semibold sm:text-xl">
-              Cold Proof-of-Concept Previews ({COLD_PREVIEWS.length})
-            </h2>
-            <p className="text-xs text-[#5c626f]">
-              Original format comparison for Tim &amp; Ben
-            </p>
-          </div>
-
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-            {COLD_PREVIEWS.map((item) => (
-              <article
-                key={item.href}
-                className="flex flex-col justify-between gap-4 rounded-xl border border-[#e5e2d9] bg-white p-5"
+          <div className="mx-auto max-w-[1180px] space-y-6 px-6 lg:px-8">
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <h2
+                id="cold-heading"
+                className="font-cc-display text-2xl font-bold tracking-[-0.02em] sm:text-3xl"
               >
-                <div className="space-y-2">
-                  <p className="text-xs font-medium text-[#5c626f]">
-                    {item.subtitle}
-                  </p>
-                  <h3 className="text-base font-semibold">{item.title}</h3>
-                  <p className="text-sm leading-relaxed text-[#374151]">
-                    {item.description}
-                  </p>
-                </div>
+                Cold Proof-of-Concept Previews ({COLD_PREVIEWS.length})
+              </h2>
+              <p className="text-xs font-medium text-[#5a5654]">
+                Original format comparison for Tim &amp; Ben
+              </p>
+            </div>
 
-                <div className="border-t border-[#ebe8df] pt-3">
-                  <Link
-                    href={item.href}
-                    className="inline-flex items-center gap-1.5 text-sm font-medium text-[#b45309] hover:text-[#92400e] hover:underline"
-                  >
-                    Open preview
-                    <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-                  </Link>
-                </div>
-              </article>
-            ))}
+            <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
+              {COLD_PREVIEWS.map((item) => (
+                <article
+                  key={item.href}
+                  className="flex flex-col justify-between gap-5 border border-[#cbc4c4] border-l-4 border-l-[#181716] bg-white p-6"
+                >
+                  <div className="space-y-2">
+                    <p className="text-xs font-semibold uppercase tracking-[0.14em] text-[#5a5654]">
+                      {item.subtitle}
+                    </p>
+                    <h3 className="font-cc-display text-xl font-bold tracking-[-0.02em] text-[#181716]">
+                      {item.title}
+                    </h3>
+                    <p className="text-sm leading-relaxed text-[#5a5654]">
+                      {item.description}
+                    </p>
+                  </div>
+
+                  <div className="border-t border-[#181716]/10 pt-4">
+                    <Link
+                      href={item.href}
+                      className="group inline-flex items-center gap-2 rounded-[4px] border-2 border-[#181716] bg-[#e3dcdc] px-4 py-2 text-xs font-semibold text-[#181716] transition-colors hover:bg-white"
+                    >
+                      <span>Open preview</span>
+                      <ArrowRight
+                        className="h-3.5 w-3.5 transition-transform group-hover:translate-x-0.5"
+                        aria-hidden="true"
+                      />
+                    </Link>
+                  </div>
+                </article>
+              ))}
+            </div>
           </div>
         </section>
       </main>

@@ -9,10 +9,9 @@ import {
   ChevronUp,
   Eye,
   EyeOff,
-  Moon,
   Send,
-  Sun,
 } from "lucide-react";
+import { CcBrandHeader } from "@/components/preview/cc-brand-header";
 import {
   WARM_BRIEFS,
   type CardReaction,
@@ -39,20 +38,14 @@ const CARD_REACTION_LABELS: Record<CardReaction, string> = {
   different_priority: "Different priority",
 };
 
-function timingPillClasses(tone: SendTimingTone, dark: boolean): string {
+function timingPillClasses(tone: SendTimingTone): string {
   if (tone === "ready") {
-    return dark
-      ? "border-[#22c55e]/50 bg-[#22c55e]/10 text-[#86efac]"
-      : "border-[#15803d]/40 bg-[#f0fdf4] text-[#166534]";
+    return "border-[#ffeb3e]/70 bg-[#ffeb3e] text-[#181716]";
   }
   if (tone === "pre_call") {
-    return dark
-      ? "border-[#f59e0b]/50 bg-[#f59e0b]/10 text-[#fcd34d]"
-      : "border-[#b45309]/35 bg-[#fffbeb] text-[#92400e]";
+    return "border-[#fc66a7]/70 bg-[#fc66a7] text-[#181716]";
   }
-  return dark
-    ? "border-[#334155] bg-[#1e293b]/70 text-[#cbd5e1]"
-    : "border-[#d6d3c8] bg-[#f3f1ea] text-[#4b5563]";
+  return "border-[#e3dcdc]/30 bg-transparent text-[#e3dcdc]";
 }
 
 export function LivingBriefPreviewClient({
@@ -62,7 +55,6 @@ export function LivingBriefPreviewClient({
   brief: WarmBriefData;
   viewerName: string | null;
 }) {
-  const [dark, setDark] = useState(false);
   const [showFounderNotes, setShowFounderNotes] = useState(false);
 
   const [editingCardId, setEditingCardId] = useState<string | null>(null);
@@ -89,36 +81,9 @@ export function LivingBriefPreviewClient({
   const [chatInput, setChatInput] = useState("");
   const [showSixWeeks, setShowSixWeeks] = useState(false);
 
-  const sharpenedCount = Object.keys(feedbackByCard).length;
-  const profileCount = focusLabel ? 1 : 0;
-
-  const shellClass = dark
-    ? "bg-[#090b0f] text-[#f4f6fb]"
-    : "bg-[#fafaf7] text-[#14171f]";
-  const barClass = dark
-    ? "border-[#232a38] bg-[#11151d] text-[#8b95a7]"
-    : "border-[#e5e2d9] bg-[#f3f1ea] text-[#5c626f]";
-  const cardClass = dark
-    ? "border-[#232a38] bg-[#11151d]"
-    : "border-[#e5e2d9] bg-white";
-  const subtleCardClass = dark
-    ? "border-[#1d2432] bg-[#0e1219]"
-    : "border-[#ebe8df] bg-[#f7f5ef]";
-  const dividerClass = dark ? "border-[#232a38]" : "border-[#e5e2d9]";
-  const softDividerClass = dark ? "border-[#1d2432]" : "border-[#ebe8df]";
-  const mutedClass = dark ? "text-[#8b95a7]" : "text-[#5c626f]";
-  const linkClass = dark
-    ? "text-[#f59e0b] hover:text-[#fbbf24]"
-    : "text-[#b45309] hover:text-[#92400e]";
-  const activePillClass = dark
-    ? "bg-[#f4f6fb] text-[#090b0f]"
-    : "bg-[#14171f] text-[#fafaf7]";
-  const inputClass = dark
-    ? "border-[#232a38] bg-[#0e1219] text-[#f4f6fb] placeholder:text-[#647084] focus:border-[#f59e0b]"
-    : "border-[#dcd8cd] bg-[#fafaf7] text-[#14171f] placeholder:text-[#8b8f99] focus:border-[#14171f]";
-  const successBorderClass = dark ? "border-[#22c55e]/60" : "border-[#15803d]/45";
-  const successBgClass = dark ? "bg-[#22c55e]/10" : "bg-[#f0fdf4]";
-  const successTextClass = dark ? "text-[#22c55e]" : "text-[#15803d]";
+  const updatedCount = Object.keys(feedbackByCard).length;
+  const hasUpdates = updatedCount > 0 || Boolean(focusLabel);
+  const senderFirstName = brief.senderName.split(" ")[0];
 
   function openCardEditor(cardId: string, preset: CardReaction) {
     const existing = feedbackByCard[cardId];
@@ -205,12 +170,12 @@ export function LivingBriefPreviewClient({
       lower.includes("charge");
 
     let reply =
-      "Thanks for sharing that — I’ve noted it for Tim so he sees it directly. Feel free to sharpen any of the notes above or email him directly below.";
+      "Thanks for sharing that. I’ve noted it for Tim so he sees it directly. Feel free to sharpen any of the notes above or email him directly below.";
 
     if (isPricingQuestion) {
       reply = brief.allowWaypointMention
-        ? "Tim will happily talk through scope, fees, or a Waypoint session directly — drop him a line below or at tim@committedcitizens.co.uk."
-        : "Tim will happily talk through scope and fees directly — drop him a line below or at tim@committedcitizens.co.uk.";
+        ? "Tim will happily talk through scope, fees, or a Waypoint session directly. Drop him a line below or at tim@committedcitizens.co.uk."
+        : "Tim will happily talk through scope and fees directly. Drop him a line below or at tim@committedcitizens.co.uk.";
     }
 
     setMessages((prev) => [
@@ -221,33 +186,31 @@ export function LivingBriefPreviewClient({
   }
 
   return (
-    <div
-      className={`min-h-screen w-full transition-colors duration-200 ${shellClass}`}
-    >
-      {/* Private Founder Bar */}
-      <div className={`border-b ${barClass}`}>
-        <div className="mx-auto flex max-w-3xl flex-wrap items-center justify-between gap-3 px-4 py-2.5 text-xs sm:px-6">
+    <div className="min-h-screen w-full bg-[#e3dcdc] text-[#181716]">
+      {/* Slim Dark Private Founder Bar */}
+      <div className="bg-[#181716] text-[#e3dcdc]">
+        <div className="mx-auto flex max-w-[1180px] flex-wrap items-center justify-between gap-3 px-6 py-2.5 text-xs lg:px-8">
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
             <Link
               href="/"
-              className="inline-flex items-center gap-1.5 font-medium transition-opacity hover:opacity-80"
+              className="inline-flex items-center gap-1.5 font-medium text-[#e3dcdc] transition-opacity hover:opacity-75"
             >
               <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
               Back to Tracker
             </Link>
-            <span aria-hidden="true" className="opacity-40">
+            <span aria-hidden="true" className="text-[#9a9490]">
               |
             </span>
             <Link
               href="/preview"
-              className="font-medium transition-opacity hover:opacity-80"
+              className="font-medium text-[#e3dcdc] transition-opacity hover:opacity-75"
             >
               All previews
             </Link>
-            <span aria-hidden="true" className="opacity-40">
+            <span aria-hidden="true" className="text-[#9a9490]">
               |
             </span>
-            <span>
+            <span className="text-[#cbc4c4]">
               Founder Preview · Private to Tim &amp; Ben
               {viewerName ? ` (${viewerName})` : ""}
             </span>
@@ -255,9 +218,8 @@ export function LivingBriefPreviewClient({
 
           <div className="flex flex-wrap items-center gap-2">
             <span
-              className={`inline-flex items-center rounded-full border px-2 py-0.5 font-medium ${timingPillClasses(
+              className={`inline-flex items-center rounded-[4px] border px-2 py-0.5 font-medium ${timingPillClasses(
                 brief.founderNotes.sendTimingTone,
-                dark,
               )}`}
             >
               {brief.founderNotes.sendTimingBadge}
@@ -267,7 +229,7 @@ export function LivingBriefPreviewClient({
               type="button"
               onClick={() => setShowFounderNotes((prev) => !prev)}
               aria-expanded={showFounderNotes}
-              className={`inline-flex cursor-pointer items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${cardClass}`}
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-[4px] border border-[#e3dcdc]/35 px-2.5 py-1 text-xs font-medium text-[#e3dcdc] transition-colors hover:bg-[#e3dcdc] hover:text-[#181716]"
             >
               {showFounderNotes ? (
                 <>
@@ -281,36 +243,15 @@ export function LivingBriefPreviewClient({
                 </>
               )}
             </button>
-
-            <button
-              type="button"
-              onClick={() => setDark((prev) => !prev)}
-              className={`inline-flex cursor-pointer items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${cardClass}`}
-              aria-label={
-                dark ? "Switch to light paper theme" : "Switch to dark theme"
-              }
-            >
-              {dark ? (
-                <>
-                  <Sun className="h-3.5 w-3.5" aria-hidden="true" />
-                  Light paper
-                </>
-              ) : (
-                <>
-                  <Moon className="h-3.5 w-3.5" aria-hidden="true" />
-                  Dark
-                </>
-              )}
-            </button>
           </div>
         </div>
 
         {/* Collapsible Private Founder Notes Panel */}
         {showFounderNotes && (
-          <div className={`border-t ${dividerClass} ${subtleCardClass}`}>
-            <div className="mx-auto max-w-3xl space-y-4 px-4 py-5 text-xs sm:px-6">
+          <div className="border-t border-[#e3dcdc]/15 bg-[#22201e]">
+            <div className="mx-auto max-w-[1180px] space-y-4 px-6 py-5 text-xs text-[#e3dcdc] lg:px-8">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <p className="font-semibold uppercase tracking-wider">
+                <p className="font-semibold uppercase tracking-[0.18em] text-[#ffeb3e]">
                   Private founder notes — not visible to prospect
                 </p>
                 <nav
@@ -324,10 +265,10 @@ export function LivingBriefPreviewClient({
                         key={item.slug}
                         href={`/preview/${item.slug}`}
                         aria-current={isCurrent ? "page" : undefined}
-                        className={`rounded border px-2 py-0.5 font-medium transition-colors ${
+                        className={`rounded-[4px] border px-2 py-0.5 font-medium transition-colors ${
                           isCurrent
-                            ? `${activePillClass} border-transparent`
-                            : `${cardClass} hover:opacity-80`
+                            ? "border-[#ffeb3e] bg-[#ffeb3e] text-[#181716]"
+                            : "border-[#e3dcdc]/25 text-[#e3dcdc] hover:border-[#e3dcdc]"
                         }`}
                       >
                         {item.shortCompany}
@@ -338,16 +279,16 @@ export function LivingBriefPreviewClient({
               </div>
 
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <div className={`space-y-1 rounded-lg border p-3 ${cardClass}`}>
-                  <p className={`font-medium ${mutedClass}`}>
+                <div className="space-y-1 border border-[#e3dcdc]/15 bg-[#181716] p-3.5">
+                  <p className="font-semibold uppercase tracking-wide text-[#9a9490]">
                     Send timing &amp; cadence
                   </p>
                   <p className="leading-relaxed">
                     {brief.founderNotes.cadenceSummary}
                   </p>
                 </div>
-                <div className={`space-y-1 rounded-lg border p-3 ${cardClass}`}>
-                  <p className={`font-medium ${mutedClass}`}>
+                <div className="space-y-1 border border-[#e3dcdc]/15 bg-[#181716] p-3.5">
+                  <p className="font-semibold uppercase tracking-wide text-[#9a9490]">
                     Breakfast &amp; top angle
                   </p>
                   <p className="leading-relaxed">
@@ -361,8 +302,8 @@ export function LivingBriefPreviewClient({
               </div>
 
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <div className={`space-y-1.5 rounded-lg border p-3 ${cardClass}`}>
-                  <p className={`font-medium ${mutedClass}`}>
+                <div className="space-y-1.5 border border-[#e3dcdc]/15 bg-[#181716] p-3.5">
+                  <p className="font-semibold uppercase tracking-wide text-[#9a9490]">
                     Kept private / redacted
                   </p>
                   <ul className="list-disc space-y-1 pl-4 leading-relaxed">
@@ -371,8 +312,10 @@ export function LivingBriefPreviewClient({
                     ))}
                   </ul>
                 </div>
-                <div className={`space-y-1.5 rounded-lg border p-3 ${cardClass}`}>
-                  <p className={`font-medium ${mutedClass}`}>Reminders</p>
+                <div className="space-y-1.5 border border-[#e3dcdc]/15 bg-[#181716] p-3.5">
+                  <p className="font-semibold uppercase tracking-wide text-[#9a9490]">
+                    Reminders
+                  </p>
                   <ul className="list-disc space-y-1 pl-4 leading-relaxed">
                     {brief.founderNotes.reminders.map((item) => (
                       <li key={item}>{item}</li>
@@ -385,80 +328,147 @@ export function LivingBriefPreviewClient({
         )}
       </div>
 
-      <main className="mx-auto max-w-3xl space-y-12 px-4 py-10 sm:space-y-14 sm:px-6 sm:py-16">
-        {/* 1. Calm Opening + Live Picture Meter */}
-        <header className="space-y-6">
-          <div
-            className={`flex flex-wrap items-center justify-between gap-2 text-xs ${mutedClass}`}
-          >
-            <span className="uppercase tracking-wider">
-              Committed Citizens · Live Working Brief for {brief.shortCompany}
-            </span>
-            <span>From {brief.senderName}</span>
-          </div>
+      {/* Committed Citizens Brand Header + Pink Accent Bar */}
+      <CcBrandHeader />
+      <div className="h-1 w-full bg-[#fc66a7]" aria-hidden="true" />
 
-          <h1 className="text-3xl font-semibold leading-tight tracking-tight sm:text-4xl">
-            {brief.headline}
-          </h1>
+      {/* 1. Editorial Dossier Hero Band (Warm Stone #e3dcdc) */}
+      <section className="w-full bg-[#e3dcdc] text-[#181716]">
+        <div className="mx-auto max-w-[1180px] space-y-10 px-6 pb-10 pt-10 lg:px-8 lg:pb-14 lg:pt-14">
+          <div className="grid grid-cols-1 items-start gap-8 lg:grid-cols-[minmax(0,1.2fr)_minmax(19rem,0.8fr)] lg:gap-12">
+            {/* Left: Eyebrow, Headline, Warm Opening */}
+            <div className="space-y-5">
+              <p className="text-xs font-medium uppercase tracking-[0.18em] text-[#5a5654]">
+                Living Working Brief · Private
+              </p>
 
-          <div className="max-w-2xl space-y-3 text-[15px] leading-relaxed sm:text-base">
-            <p>{brief.openingPrimary}</p>
-            <p className={mutedClass}>{brief.openingSecondary}</p>
-          </div>
+              <h1 className="font-cc-display text-4xl font-bold leading-[0.96] tracking-[-0.025em] [text-wrap:balance] sm:text-5xl lg:text-[3.4rem]">
+                {brief.headline}
+              </h1>
 
-          {/* Live Picture Meter */}
-          <div
-            className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3 text-xs sm:px-5 ${
-              sharpenedCount > 0 || profileCount > 0
-                ? `${successBorderClass} ${successBgClass}`
-                : subtleCardClass
-            }`}
-          >
-            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-              <span
-                className={`inline-block h-2 w-2 rounded-full ${
-                  sharpenedCount > 0 || profileCount > 0
-                    ? "bg-[#15803d]"
-                    : "bg-[#94a3b8]"
-                }`}
-                aria-hidden="true"
-              />
-              <span className="font-medium">
-                {sharpenedCount > 0 || profileCount > 0
-                  ? `Updated from your view · ${sharpenedCount} of ${brief.cards.length} notes updated`
-                  : `${brief.cards.length} notes · 0 updated yet`}
-              </span>
+              <div className="max-w-[60ch] space-y-3 text-base leading-relaxed lg:text-lg">
+                <p className="text-[#181716]">{brief.openingPrimary}</p>
+                <p className="text-[15px] text-[#5a5654] lg:text-base">
+                  {brief.openingSecondary}
+                </p>
+              </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
-              {focusLabel ? (
-                <span
-                  className={`rounded-full border px-2.5 py-0.5 font-medium ${cardClass}`}
+            {/* Right: Sharp 'Prepared for' Dossier Plaque */}
+            <aside
+              aria-label="Brief details"
+              className="border border-[#181716]/15 border-l-4 border-l-[#fc66a7] bg-white p-6"
+            >
+              <p className="text-[11px] font-semibold uppercase tracking-[0.18em] text-[#5a5654]">
+                Prepared for
+              </p>
+              <p className="font-cc-display mt-2 text-2xl font-bold leading-tight tracking-[-0.02em] text-[#181716]">
+                {brief.company}
+              </p>
+              <div className="mt-2 space-y-0.5 text-sm">
+                <p className="font-semibold text-[#181716]">
+                  {brief.recipientName}
+                </p>
+                <p className="text-[#5a5654]">{brief.role}</p>
+              </div>
+
+              <div className="mt-5 space-y-3 border-t border-[#181716]/10 pt-4 text-xs">
+                <div className="flex flex-wrap items-baseline justify-between gap-2">
+                  <span className="font-semibold uppercase tracking-[0.14em] text-[#5a5654]">
+                    From
+                  </span>
+                  <span className="font-medium text-[#181716]">
+                    {brief.senderName} · Committed Citizens
+                  </span>
+                </div>
+
+                <div
+                  className={`flex flex-wrap items-center justify-between gap-2 border px-3 py-2 ${
+                    hasUpdates
+                      ? "border-[#181716] bg-[#ffeb3e] text-[#181716]"
+                      : "border-[#cbc4c4] bg-[#faf9f8] text-[#181716]"
+                  }`}
                 >
-                  Focus: {focusLabel}
-                </span>
-              ) : (
-                <span className={mutedClass}>
-                  Updates live as you click or reply
-                </span>
-              )}
-            </div>
-          </div>
-        </header>
+                  <span className="inline-flex items-center gap-1.5 font-medium">
+                    {hasUpdates ? (
+                      <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                    ) : (
+                      <span
+                        className="inline-block h-2 w-2 rounded-full bg-[#fc66a7]"
+                        aria-hidden="true"
+                      />
+                    )}
+                    {hasUpdates
+                      ? `Updated · ${updatedCount} of ${brief.cards.length} notes`
+                      : `${brief.cards.length} notes · 0 updated yet`}
+                  </span>
+                  {!hasUpdates && (
+                    <span className="text-[#5a5654]">Updates live</span>
+                  )}
+                </div>
 
-        {/* 2. Co-Editable Conversation Cards */}
-        <section aria-labelledby="picture-heading" className="space-y-5">
-          <div className="space-y-1">
-            <h2 id="picture-heading" className="text-lg font-semibold sm:text-xl">
+                {focusLabel && (
+                  <p className="text-xs text-[#181716]">
+                    <span className="font-semibold">Focus:</span> {focusLabel}
+                  </p>
+                )}
+              </div>
+            </aside>
+          </div>
+
+          {/* Bottom Editorial Rule Strip (matches /gap .gap-hero-rule) */}
+          <dl className="grid grid-cols-1 gap-6 border-y border-[#181716] py-5 sm:grid-cols-3 sm:gap-8">
+            <div className="flex flex-col gap-1">
+              <dt className="order-2 text-xs font-medium uppercase tracking-[0.06em] text-[#5a5654]">
+                working notes
+              </dt>
+              <dd className="font-cc-display order-1 text-[2rem] font-bold leading-none tabular-nums text-[#181716]">
+                {brief.cards.length}
+              </dd>
+            </div>
+            <div className="flex flex-col gap-1 sm:border-l sm:border-[#181716]/20 sm:pl-8">
+              <dt className="order-2 text-xs font-medium uppercase tracking-[0.06em] text-[#5a5654]">
+                to skim or correct
+              </dt>
+              <dd className="font-cc-display order-1 text-[2rem] font-bold leading-none tabular-nums text-[#181716]">
+                2 min
+              </dd>
+            </div>
+            <div className="flex flex-col gap-1 sm:border-l sm:border-[#181716]/20 sm:pl-8">
+              <dt className="order-2 text-xs font-medium uppercase tracking-[0.06em] text-[#5a5654]">
+                not indexed or shared
+              </dt>
+              <dd className="font-cc-display order-1 text-[2rem] font-bold leading-none text-[#181716]">
+                Private
+              </dd>
+            </div>
+          </dl>
+        </div>
+      </section>
+
+      {/* 2. What We Think We Know Band (White #ffffff) */}
+      <section
+        aria-labelledby="picture-heading"
+        className="w-full bg-white py-14 sm:py-20"
+      >
+        <div className="mx-auto max-w-[1180px] space-y-8 px-6 lg:px-8">
+          <div className="max-w-2xl space-y-2">
+            <p className="text-xs font-semibold uppercase tracking-[0.18em] text-[#5a5654]">
+              Outside-in picture
+            </p>
+            <h2
+              id="picture-heading"
+              className="font-cc-display text-3xl font-bold tracking-[-0.025em] text-[#181716] sm:text-4xl"
+            >
               What we think we know
             </h2>
-            <p className={`text-sm ${mutedClass}`}>
+            <p className="text-sm leading-relaxed text-[#5a5654] sm:text-base">
               We’ve kept public facts separate from our hunches and open
               questions. Correct anything that’s out of date or off-target.
             </p>
           </div>
 
-          <div className="space-y-4">
+          <div className="space-y-5">
             {brief.cards.map((card, idx) => {
               const fb = feedbackByCard[card.id];
               const isOpenQuestion = card.responseMode === "open_answer";
@@ -476,49 +486,45 @@ export function LivingBriefPreviewClient({
               return (
                 <article
                   key={card.id}
-                  className={`space-y-4 rounded-xl border p-5 sm:p-6 ${cardClass} ${
-                    fb ? successBorderClass : ""
+                  className={`space-y-5 border border-[#cbc4c4] border-l-4 bg-white p-6 transition-shadow sm:p-8 ${
+                    fb ? "border-l-[#181716]" : "border-l-[#fc66a7]"
                   }`}
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className={`font-mono text-xs ${mutedClass}`}>
+                    <div className="flex flex-wrap items-center gap-3">
+                      <span className="text-xs font-semibold uppercase tracking-[0.14em] text-[#5a5654]">
                         0{idx + 1}
                       </span>
-                      <span
-                        className={`rounded-full border px-2.5 py-0.5 text-xs ${subtleCardClass} ${mutedClass}`}
-                      >
+                      <span className="text-xs font-medium uppercase tracking-[0.12em] text-[#5a5654]">
                         {card.tag}
                       </span>
                     </div>
 
                     {fb && (
-                      <span
-                        className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-xs font-medium ${successBorderClass} ${successBgClass} ${successTextClass}`}
-                      >
-                        <Check className="h-3 w-3" aria-hidden="true" />
+                      <span className="inline-flex items-center gap-1 rounded-[4px] border border-[#181716] bg-[#ffeb3e] px-2.5 py-1 text-xs font-semibold text-[#181716]">
+                        <Check className="h-3.5 w-3.5" aria-hidden="true" />
                         {badgeLabel}
                       </span>
                     )}
                   </div>
 
-                  <h3 className="text-base font-semibold sm:text-lg">
+                  <h3 className="font-cc-display text-xl font-bold leading-snug tracking-[-0.02em] text-[#181716] sm:text-2xl">
                     {card.title}
                   </h3>
 
-                  <div className="space-y-3 text-sm leading-relaxed sm:text-[15px]">
+                  <div className="max-w-3xl space-y-4 text-sm leading-relaxed sm:text-[15px]">
                     <div>
-                      <p className={`mb-0.5 text-xs font-medium ${mutedClass}`}>
+                      <p className="mb-1 text-xs font-semibold uppercase tracking-[0.12em] text-[#5a5654]">
                         {card.leadLabel}
                       </p>
-                      <p>{card.leadText}</p>
+                      <p className="text-[#181716]">{card.leadText}</p>
                     </div>
                     {card.hunchText && (
                       <div>
-                        <p className={`mb-0.5 text-xs font-medium ${mutedClass}`}>
+                        <p className="mb-1 text-xs font-semibold uppercase tracking-[0.12em] text-[#5a5654]">
                           {card.hunchLabel ?? "Our hunch"}
                         </p>
-                        <p className={mutedClass}>{card.hunchText}</p>
+                        <p className="text-[#5a5654]">{card.hunchText}</p>
                       </div>
                     )}
                   </div>
@@ -526,31 +532,29 @@ export function LivingBriefPreviewClient({
                   {fb &&
                     fb.note &&
                     (isOpenQuestion ? !isEditingOpen : !isEditing) && (
-                      <div
-                        className={`rounded-lg border px-4 py-2.5 text-sm ${successBorderClass} ${successBgClass}`}
-                      >
-                        <p className={`text-xs font-medium ${successTextClass}`}>
+                      <div className="border-l-4 border-[#ffeb3e] bg-[#faf9f4] px-4 py-3 text-sm text-[#181716]">
+                        <p className="text-xs font-semibold uppercase tracking-[0.1em] text-[#5a5654]">
                           {fb.via === "chat"
                             ? "Added from your reply"
                             : isOpenQuestion
                               ? "Your answer"
                               : "Your note"}
                         </p>
-                        <p className="mt-0.5">“{fb.note}”</p>
+                        <p className="mt-1">“{fb.note}”</p>
                       </div>
                     )}
 
                   {isOpenQuestion ? (
-                    <div className={`border-t pt-3.5 ${softDividerClass}`}>
+                    <div className="border-t border-[#181716]/10 pt-5">
                       {fb && !isEditingOpen ? (
-                        <div className="flex items-center justify-between gap-2">
-                          <span className={`text-xs ${mutedClass}`}>
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-xs text-[#5a5654]">
                             Preview only — live version queues in /reviews
                           </span>
                           <button
                             type="button"
                             onClick={() => openOpenAnswerEditor(card.id)}
-                            className={`cursor-pointer text-xs font-medium hover:underline ${mutedClass}`}
+                            className="cursor-pointer text-xs font-semibold text-[#181716] underline decoration-[#fc66a7] decoration-2 underline-offset-4 hover:decoration-[#181716]"
                           >
                             Edit answer
                           </button>
@@ -561,9 +565,9 @@ export function LivingBriefPreviewClient({
                             e.preventDefault();
                             saveOpenAnswer(card.id);
                           }}
-                          className="space-y-2.5"
+                          className="space-y-3"
                         >
-                          <div className="flex flex-wrap items-center gap-2 sm:flex-nowrap">
+                          <div className="flex flex-wrap items-end gap-4 sm:flex-nowrap">
                             <input
                               id={`answer-${brief.slug}-${card.id}`}
                               type="text"
@@ -576,14 +580,14 @@ export function LivingBriefPreviewClient({
                               }
                               aria-label={`Answer for: ${card.title}`}
                               placeholder="Share a quick thought…"
-                              className={`min-w-0 flex-1 rounded-lg border px-3 py-2 text-sm outline-none transition-colors ${inputClass}`}
+                              className="min-w-0 flex-1 border-0 border-b-2 border-[#181716]/20 bg-transparent px-0 py-2.5 text-sm text-[#181716] placeholder:text-[#5a5654]/75 focus:border-[#fc66a7] focus:outline-none sm:text-[15px]"
                             />
-                            <div className="flex shrink-0 items-center gap-2">
+                            <div className="flex shrink-0 items-center gap-3">
                               {fb && isEditingOpen && (
                                 <button
                                   type="button"
                                   onClick={() => setEditingOpenCardId(null)}
-                                  className={`cursor-pointer rounded-md px-2.5 py-2 text-xs hover:underline ${mutedClass}`}
+                                  className="cursor-pointer text-xs font-medium text-[#5a5654] hover:text-[#181716] hover:underline"
                                 >
                                   Cancel
                                 </button>
@@ -591,13 +595,13 @@ export function LivingBriefPreviewClient({
                               <button
                                 type="submit"
                                 disabled={!openDraft.trim()}
-                                className={`cursor-pointer rounded-lg px-3.5 py-2 text-xs font-medium transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-45 ${activePillClass}`}
+                                className="cursor-pointer rounded-[4px] border-2 border-[#181716] bg-[#e3dcdc] px-5 py-2 text-sm font-semibold text-[#181716] transition-colors hover:bg-white disabled:cursor-not-allowed disabled:opacity-45"
                               >
                                 Save
                               </button>
                             </div>
                           </div>
-                          <p className={`text-xs ${mutedClass}`}>
+                          <p className="text-xs text-[#5a5654]">
                             Preview only — live version queues in /reviews
                           </p>
                         </form>
@@ -605,9 +609,7 @@ export function LivingBriefPreviewClient({
                     </div>
                   ) : (
                     <>
-                      <div
-                        className={`flex flex-wrap items-center gap-2 border-t pt-3.5 ${softDividerClass}`}
-                      >
+                      <div className="flex flex-wrap items-center gap-2 border-t border-[#181716]/10 pt-5">
                         {(
                           ["spot_on", "not_quite", "different_priority"] as const
                         ).map((r) => {
@@ -618,11 +620,12 @@ export function LivingBriefPreviewClient({
                             <button
                               key={r}
                               type="button"
+                              aria-pressed={active}
                               onClick={() => openCardEditor(card.id, r)}
-                              className={`cursor-pointer rounded-md border px-3 py-1.5 text-xs font-medium transition-colors ${
+                              className={`cursor-pointer rounded-[4px] border px-3.5 py-2 text-xs font-semibold transition-colors ${
                                 active
-                                  ? `${activePillClass} border-transparent`
-                                  : `${subtleCardClass} hover:opacity-85`
+                                  ? "border-[#181716] bg-[#181716] text-white"
+                                  : "border-[#181716]/25 bg-[#faf9f8] text-[#181716] hover:border-[#181716] hover:bg-[#e3dcdc]"
                               }`}
                             >
                               {CARD_REACTION_LABELS[r]}
@@ -635,7 +638,7 @@ export function LivingBriefPreviewClient({
                             onClick={() =>
                               openCardEditor(card.id, fb.reaction as CardReaction)
                             }
-                            className={`ml-auto cursor-pointer text-xs hover:underline ${mutedClass}`}
+                            className="ml-auto cursor-pointer text-xs font-semibold text-[#181716] underline decoration-[#fc66a7] decoration-2 underline-offset-4 hover:decoration-[#181716]"
                           >
                             Edit note
                           </button>
@@ -643,14 +646,12 @@ export function LivingBriefPreviewClient({
                       </div>
 
                       {isEditing && (
-                        <div
-                          className={`space-y-3 rounded-lg border p-3.5 ${subtleCardClass}`}
-                        >
+                        <div className="space-y-4 border-t border-[#181716]/10 bg-[#faf9f8] p-4 sm:p-5">
                           <label
                             htmlFor={`note-${brief.slug}-${card.id}`}
-                            className={`block text-xs ${mutedClass}`}
+                            className="block text-xs font-medium text-[#5a5654]"
                           >
-                            Optional — add a line to sharpen this note
+                            Optional: add a line to sharpen this note
                           </label>
                           <input
                             id={`note-${brief.slug}-${card.id}`}
@@ -658,24 +659,24 @@ export function LivingBriefPreviewClient({
                             value={draftNote}
                             onChange={(e) => setDraftNote(e.target.value)}
                             placeholder="Add a quick line of context…"
-                            className={`w-full rounded-lg border px-3 py-2 text-sm outline-none transition-colors ${inputClass}`}
+                            className="w-full border-0 border-b-2 border-[#181716]/20 bg-transparent px-0 py-2 text-sm text-[#181716] placeholder:text-[#5a5654]/75 focus:border-[#fc66a7] focus:outline-none"
                           />
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <span className={`text-xs ${mutedClass}`}>
+                          <div className="flex flex-wrap items-center justify-between gap-3">
+                            <span className="text-xs text-[#5a5654]">
                               Preview only — live version queues in /reviews
                             </span>
-                            <div className="flex items-center gap-2">
+                            <div className="flex items-center gap-3">
                               <button
                                 type="button"
                                 onClick={() => setEditingCardId(null)}
-                                className={`cursor-pointer rounded-md px-2.5 py-1.5 text-xs hover:underline ${mutedClass}`}
+                                className="cursor-pointer text-xs font-medium text-[#5a5654] hover:text-[#181716] hover:underline"
                               >
                                 Cancel
                               </button>
                               <button
                                 type="button"
                                 onClick={() => saveCardUpdate(card.id)}
-                                className={`cursor-pointer rounded-md px-3 py-1.5 text-xs font-medium transition-opacity hover:opacity-90 ${activePillClass}`}
+                                className="cursor-pointer rounded-[4px] border-2 border-[#181716] bg-[#e3dcdc] px-4 py-1.5 text-xs font-semibold text-[#181716] transition-colors hover:bg-white"
                               >
                                 Update note
                               </button>
@@ -692,15 +693,17 @@ export function LivingBriefPreviewClient({
 
           {/* Primary-source footnote legend wired 1-for-1 */}
           {brief.sources.length > 0 && (
-            <div className={`space-y-1.5 pt-1 text-xs leading-relaxed ${mutedClass}`}>
+            <div className="space-y-1.5 border-t border-[#181716]/10 pt-5 text-xs leading-relaxed text-[#5a5654]">
               {brief.sources.map((source) => (
                 <p key={source.marker}>
-                  <span className="mr-1 font-medium">{source.marker}</span>
+                  <span className="mr-1.5 font-semibold text-[#181716]">
+                    {source.marker}
+                  </span>
                   <a
                     href={source.url}
                     target="_blank"
                     rel="noreferrer"
-                    className={`${linkClass} hover:underline`}
+                    className="text-[#181716] underline decoration-[#fc66a7] underline-offset-4 transition-colors hover:decoration-[#181716]"
                   >
                     {source.label}
                   </a>
@@ -708,45 +711,48 @@ export function LivingBriefPreviewClient({
               ))}
             </div>
           )}
-        </section>
+        </div>
+      </section>
 
-        {/* 3. Set us straight — or ask us anything */}
-        <section
-          aria-labelledby="agent-heading"
-          className={`space-y-5 border-t pt-10 ${dividerClass}`}
-        >
-          <div className="max-w-2xl space-y-1.5">
-            <p className={`text-xs uppercase tracking-wider ${mutedClass}`}>
+      {/* 3. Set Us Straight — or Ask Us Anything Band (Warm Stone #e3dcdc) */}
+      <section
+        aria-labelledby="agent-heading"
+        className="w-full border-y border-[#181716]/10 bg-[#e3dcdc] py-14 sm:py-20"
+      >
+        <div className="mx-auto max-w-[1180px] space-y-6 px-6 lg:px-8">
+          <div className="max-w-2xl space-y-2">
+            <p className="text-xs font-semibold uppercase tracking-[0.18em] text-[#5a5654]">
               Add context · Set us straight · Ask a question
             </p>
-            <h2 id="agent-heading" className="text-xl font-semibold">
-              Set us straight — or ask us anything
+            <h2
+              id="agent-heading"
+              className="font-cc-display text-3xl font-bold tracking-[-0.025em] text-[#181716] sm:text-4xl"
+            >
+              Set us straight, or ask us anything
             </h2>
-            <p className={`text-sm leading-relaxed ${mutedClass}`}>
+            <p className="text-sm leading-relaxed text-[#5a5654] sm:text-base">
               Share how your team is actually set up, tell us where we’ve got
               the wrong end of the stick, or ask how we work with other teams.
             </p>
           </div>
 
-          <div className={`space-y-4 rounded-xl border p-5 sm:p-6 ${cardClass}`}>
+          <div className="space-y-5 border border-[#cbc4c4] bg-white p-6 sm:p-8">
             <div className="space-y-3">
               {messages.map((m, i) => (
                 <div
                   key={i}
-                  className={`rounded-xl border px-4 py-3 text-sm leading-relaxed ${
+                  className={`border p-4 text-sm leading-relaxed ${
                     m.role === "user"
-                      ? `ml-auto max-w-[85%] ${subtleCardClass}`
-                      : `max-w-[92%] ${cardClass}`
+                      ? "ml-auto max-w-[85%] border-[#181716]/15 bg-[#f6f4f4] text-[#181716]"
+                      : "max-w-[92%] border-[#cbc4c4] border-l-4 border-l-[#fc66a7] bg-white text-[#181716]"
                   }`}
                 >
-                  <p className={`mb-1 text-xs font-medium ${mutedClass}`}>
+                  <p className="mb-1 text-[11px] font-semibold uppercase tracking-[0.14em] text-[#5a5654]">
                     {m.role === "user" ? "You" : "Committed Citizens"}
                   </p>
                   <p>{m.text}</p>
                   {m.updatedBadge && (
-                    <p
-                      className={`mt-2 inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-xs font-medium ${successBorderClass} ${successBgClass} ${successTextClass}`}
-                    >
+                    <p className="mt-2.5 inline-flex items-center gap-1 rounded-[4px] border border-[#181716] bg-[#ffeb3e] px-2.5 py-0.5 text-xs font-semibold text-[#181716]">
                       <Check className="h-3 w-3" aria-hidden="true" />
                       {m.updatedBadge}
                     </p>
@@ -757,21 +763,24 @@ export function LivingBriefPreviewClient({
 
             <form
               onSubmit={handleChatSubmit}
-              className={`flex items-center gap-2 border-t pt-4 ${softDividerClass}`}
+              className="flex flex-wrap items-end gap-4 border-t border-[#181716]/10 pt-5 sm:flex-nowrap"
             >
               <input
                 type="text"
                 value={chatInput}
                 onChange={(e) => setChatInput(e.target.value)}
                 placeholder="Add context, set us straight, or ask a question…"
-                className={`min-w-0 flex-1 rounded-lg border px-3 py-2 text-sm outline-none transition-colors ${inputClass}`}
+                className="min-w-0 flex-1 border-0 border-b-2 border-[#181716]/20 bg-transparent px-0 py-2.5 text-sm text-[#181716] placeholder:text-[#5a5654]/75 focus:border-[#fc66a7] focus:outline-none sm:text-[15px]"
               />
               <button
                 type="submit"
-                className={`inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg px-3.5 py-2 text-sm font-medium transition-opacity hover:opacity-90 ${activePillClass}`}
+                className="group inline-flex shrink-0 cursor-pointer items-center gap-2.5 rounded-[4px] border-2 border-[#181716] bg-[#e3dcdc] px-6 py-2.5 text-sm font-semibold text-[#181716] transition-colors hover:bg-white"
               >
-                <Send className="h-3.5 w-3.5" aria-hidden="true" />
-                Send
+                <span>Send</span>
+                <Send
+                  className="h-4 w-4 transition-transform group-hover:translate-x-0.5"
+                  aria-hidden="true"
+                />
               </button>
             </form>
 
@@ -781,7 +790,7 @@ export function LivingBriefPreviewClient({
                   key={chip.intent}
                   type="button"
                   onClick={() => runStarterChip(chip)}
-                  className={`cursor-pointer rounded-lg border px-3 py-2 text-left text-xs transition-colors ${subtleCardClass} hover:opacity-85`}
+                  className="cursor-pointer rounded-[4px] border border-[#181716]/20 bg-[#f6f4f4] px-3.5 py-2 text-left text-xs leading-relaxed text-[#181716] transition-colors hover:border-[#181716] hover:bg-[#ffeb3e]/40"
                 >
                   <span className="mr-1.5 font-semibold">{chip.intent}:</span>“
                   {chip.prompt}”
@@ -790,61 +799,63 @@ export function LivingBriefPreviewClient({
             </div>
           </div>
 
-          <p className={`text-xs ${mutedClass}`}>
+          <p className="text-xs text-[#5a5654]">
             Founder preview — responses are simulated here; live version routes
-            to <code>/reviews</code>.
+            to <code className="font-mono text-[#181716]">/reviews</code>.
           </p>
-        </section>
+        </div>
+      </section>
 
-        {/* 4. Why We Think We Could Help */}
-        <section
-          aria-labelledby="proof-heading"
-          className={`space-y-5 border-t pt-10 ${dividerClass}`}
-        >
-          <div className="max-w-2xl space-y-2">
-            <p className={`text-xs uppercase tracking-wider ${mutedClass}`}>
+      {/* 4. Why We Think We Could Help Band (White #ffffff) */}
+      <section
+        aria-labelledby="proof-heading"
+        className="w-full bg-white py-14 sm:py-20"
+      >
+        <div className="mx-auto max-w-[1180px] space-y-8 px-6 lg:px-8">
+          <div className="max-w-2xl space-y-3">
+            <p className="text-xs font-semibold uppercase tracking-[0.18em] text-[#5a5654]">
               Why we think we could help
             </p>
-            <h2 id="proof-heading" className="text-xl font-semibold">
+            <h2
+              id="proof-heading"
+              className="font-cc-display text-3xl font-bold tracking-[-0.025em] text-[#181716] sm:text-4xl"
+            >
               {brief.proofHeading}
             </h2>
-            <p className={`text-sm leading-relaxed ${mutedClass}`}>
+            <p className="text-base leading-relaxed text-[#5a5654]">
               {brief.proofBody}
             </p>
           </div>
 
-          <div className={`rounded-xl border ${cardClass}`}>
+          {/* CC Signature Yellow Accordion */}
+          <div className="border border-[#181716]">
             <button
               type="button"
               onClick={() => setShowSixWeeks((prev) => !prev)}
               aria-expanded={showSixWeeks}
-              className="flex w-full cursor-pointer items-center justify-between gap-3 px-5 py-4 text-left text-sm font-medium"
+              className="flex w-full cursor-pointer items-center justify-between gap-3 bg-[#ffeb3e] px-6 py-4 text-left text-sm font-semibold text-[#181716] transition-colors hover:bg-[#ffd100] sm:text-base"
             >
-              <span>Curious how we’d tackle this in six weeks?</span>
+              <span className="font-cc-display font-bold">
+                Curious how we’d tackle this in six weeks?
+              </span>
               {showSixWeeks ? (
-                <ChevronUp
-                  className={`h-4 w-4 ${mutedClass}`}
-                  aria-hidden="true"
-                />
+                <ChevronUp className="h-5 w-5 shrink-0" aria-hidden="true" />
               ) : (
-                <ChevronDown
-                  className={`h-4 w-4 ${mutedClass}`}
-                  aria-hidden="true"
-                />
+                <ChevronDown className="h-5 w-5 shrink-0" aria-hidden="true" />
               )}
             </button>
 
             {showSixWeeks && (
-              <div
-                className={`grid grid-cols-1 gap-4 border-t p-5 sm:grid-cols-3 ${softDividerClass}`}
-              >
+              <div className="grid grid-cols-1 gap-6 border-t border-[#181716] bg-white p-6 sm:grid-cols-3 sm:p-8">
                 {brief.sixWeekSteps.map((step) => (
-                  <div key={step.label} className="space-y-1">
-                    <p className={`font-mono text-xs ${mutedClass}`}>
+                  <div key={step.label} className="space-y-1.5">
+                    <p className="text-xs font-semibold uppercase tracking-[0.14em] text-[#5a5654]">
                       {step.label}
                     </p>
-                    <p className="text-sm font-semibold">{step.title}</p>
-                    <p className={`text-xs leading-relaxed ${mutedClass}`}>
+                    <p className="font-cc-display text-lg font-bold text-[#181716]">
+                      {step.title}
+                    </p>
+                    <p className="text-sm leading-relaxed text-[#5a5654]">
                       {step.detail}
                     </p>
                   </div>
@@ -852,65 +863,68 @@ export function LivingBriefPreviewClient({
               </div>
             )}
           </div>
-        </section>
+        </div>
+      </section>
 
-        {/* 5. Quiet Close */}
-        <footer className={`space-y-8 border-t pt-10 ${dividerClass}`}>
+      {/* 5. Quiet Close Band (Warm Stone #e3dcdc) */}
+      <footer className="w-full border-t border-[#181716]/10 bg-[#e3dcdc] py-12 text-[#181716] sm:py-16">
+        <div className="mx-auto max-w-[1180px] space-y-10 px-6 lg:px-8">
           {brief.secondaryCloseCard ? (
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <div className={`space-y-3 rounded-xl border p-5 ${cardClass}`}>
-                <p className={`text-xs uppercase tracking-wider ${mutedClass}`}>
+            <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
+              <div className="space-y-3 border border-[#cbc4c4] border-l-4 border-l-[#181716] bg-white p-6">
+                <p className="text-xs font-semibold uppercase tracking-[0.18em] text-[#5a5654]">
                   {brief.secondaryCloseCard.eyebrow}
                 </p>
-                <p className="text-sm leading-relaxed">
+                <p className="text-sm leading-relaxed text-[#181716] sm:text-base">
                   {brief.secondaryCloseCard.body}
                 </p>
               </div>
 
-              <div className={`space-y-3 rounded-xl border p-5 ${cardClass}`}>
-                <p className={`text-xs uppercase tracking-wider ${mutedClass}`}>
-                  Email {brief.senderName.split(" ")[0]}
+              <div className="space-y-3 border border-[#cbc4c4] border-l-4 border-l-[#fc66a7] bg-white p-6">
+                <p className="text-xs font-semibold uppercase tracking-[0.18em] text-[#5a5654]">
+                  Email {senderFirstName}
                 </p>
-                <p className="text-sm leading-relaxed">
-                  Easier to just reply? Write to{" "}
-                  {brief.senderName.split(" ")[0]} directly.
+                <p className="text-sm leading-relaxed text-[#181716] sm:text-base">
+                  Easier to just reply? Write to {senderFirstName} directly.
                 </p>
                 <a
                   href={`mailto:${brief.senderEmail}`}
-                  className={`inline-block text-sm font-medium hover:underline ${linkClass}`}
+                  className="inline-flex items-center rounded-[4px] border-2 border-[#181716] bg-[#e3dcdc] px-4 py-2 text-sm font-semibold text-[#181716] transition-colors hover:bg-white"
                 >
                   {brief.senderEmail}
                 </a>
               </div>
             </div>
           ) : (
-            <div className={`space-y-3 rounded-xl border p-5 ${cardClass}`}>
-              <p className={`text-xs uppercase tracking-wider ${mutedClass}`}>
-                Email {brief.senderName.split(" ")[0]}
+            <div className="max-w-xl space-y-3 border border-[#cbc4c4] border-l-4 border-l-[#fc66a7] bg-white p-6">
+              <p className="text-xs font-semibold uppercase tracking-[0.18em] text-[#5a5654]">
+                Email {senderFirstName}
               </p>
-              <p className="text-sm leading-relaxed">
-                Easier to just reply? Write to {brief.senderName.split(" ")[0]}{" "}
-                directly.
+              <p className="text-sm leading-relaxed text-[#181716] sm:text-base">
+                Easier to just reply? Write to {senderFirstName} directly.
               </p>
               <a
                 href={`mailto:${brief.senderEmail}`}
-                className={`inline-block text-sm font-medium hover:underline ${linkClass}`}
+                className="inline-flex items-center rounded-[4px] border-2 border-[#181716] bg-[#e3dcdc] px-4 py-2 text-sm font-semibold text-[#181716] transition-colors hover:bg-white"
               >
                 {brief.senderEmail}
               </a>
             </div>
           )}
 
-          <div
-            className={`flex flex-wrap items-center justify-between gap-2 pb-4 pt-2 text-xs ${mutedClass}`}
-          >
+          <p className="mx-auto max-w-xl text-center text-xs leading-relaxed text-[#5a5654]">
+            Your notes stay between us. We don’t share them, we don’t publish
+            them, and we don’t put you on a mailing list.
+          </p>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#181716]/10 pt-5 text-xs text-[#5a5654]">
             <span>Private link · Not listed on Google · Committed Citizens</span>
-            <span className="font-mono">
+            <span className="font-mono text-[#181716]">
               committedcitizens.co.uk/for/&lt;opaque-code&gt;
             </span>
           </div>
-        </footer>
-      </main>
+        </div>
+      </footer>
     </div>
   );
 }
