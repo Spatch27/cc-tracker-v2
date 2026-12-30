@@ -39,7 +39,14 @@ describe("Clerk proxy route policy", () => {
     expect(protect).toHaveBeenCalledOnce();
     expect(auth).not.toHaveBeenCalled();
   });
-  it.each(["/sign-in", "/api/health", "/api/mcp", "/api/contacts/sync-folk"])(
+  it.each([
+    "/sign-in",
+    "/api/health",
+    "/api/mcp",
+    "/api/contacts/sync-folk",
+    "/api/public-briefs/abc123def456",
+    "/api/public-briefs/abc123def456/respond",
+  ])(
     "retains existing public-route policy for %s", async (path) => {
       await request(path);
       expect(protect).not.toHaveBeenCalled();

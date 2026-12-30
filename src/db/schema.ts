@@ -798,3 +798,126 @@ export const opportunityDecisions = pgTable("opportunity_decisions", {
   revision: integer("revision").notNull().default(1),
   updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
 }, t => [uniqueIndex("opportunity_founder_evidence").on(t.userId,t.fingerprint)]);
+
+export interface PublicBriefSnapshotCard {
+  id: string;
+  tag: string;
+  title: string;
+  responseMode: "reaction" | "open_answer";
+  leadText: string;
+  hunchText?: string;
+}
+
+export interface PublicBriefSnapshotSource {
+  marker: string;
+  label: string;
+  url: string;
+}
+
+export interface PublicBriefSnapshot {
+  company: string;
+  shortCompany: string;
+  recipientName: string;
+  role: string;
+  senderName: string;
+  senderEmail: string;
+  headline: string;
+  openingPrimary: string;
+  openingSecondary: string;
+  cards: PublicBriefSnapshotCard[];
+  sources: PublicBriefSnapshotSource[];
+  chatOpeningMessage: string;
+  starterChips: Array<{
+    intent: "Set us straight" | "Add context" | "Ask a question";
+    prompt: string;
+  }>;
+  proofHeading: string;
+  proofBody: string;
+  sixWeekSteps: Array<{
+    label: string;
+    title: string;
+    detail: string;
+  }>;
+  showBreakfastCta: boolean;
+  closeNote?: string;
+}
+
+export const publicBriefs = pgTable(
+  "public_briefs",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    opaqueSlug: text("opaque_slug").notNull().unique(),
+    previewSlug: text("preview_slug").unique(),
+    goldAccountId: uuid("gold_account_id").references(() => goldAccounts.id, {
+      onDelete: "set null",
+    }),
+    warmListItemId: uuid("warm_list_item_id").references(
+      () => warmListItems.id,
+      { onDelete: "set null" },
+    ),
+    ownerUserId: uuid("owner_user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    companyName: text("company_name").notNull(),
+    recipientName: text("recipient_name").notNull(),
+    status: text("status")
+      .$type<"draft" | "published" | "paused">()
+      .notNull()
+      .default("draft"),
+    publishedRevision: integer("published_revision").notNull().default(0),
+    publishedSnapshotJson: jsonb("published_snapshot_json").$type<PublicBriefSnapshot | null>(),
+    publishedAt: timestamp("published_at", { withTimezone: true }),
+    publishedByUserId: uuid("published_by_user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    pausedReason: text("paused_reason"),
+    staleAfterAt: timestamp("stale_after_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index("public_briefs_status_idx").on(table.status),
+    index("public_briefs_gold_account_idx").on(table.goldAccountId),
+    index("public_briefs_warm_list_idx").on(table.warmListItemId),
+  ],
+);
+
+export const publicBriefResponses = pgTable(
+  "public_brief_responses",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    briefId: uuid("brief_id")
+      .notNull()
+      .references(() => publicBriefs.id, { onDelete: "cascade" }),
+    publishedRevision: integer("published_revision").notNull(),
+    kind: text("kind")
+      .$type<"card_reaction" | "open_answer" | "message" | "breakfast_interest">()
+      .notNull(),
+    cardId: text("card_id"),
+    cardTitle: text("card_title"),
+    reaction: text("reaction").$type<
+      "spot_on" | "not_quite" | "different_priority"
+    >(),
+    comment: text("comment"),
+    responderName: text("responder_name"),
+    responderEmail: text("responder_email"),
+    payloadJson: jsonb("payload_json").$type<Record<string, unknown> | null>(),
+    idempotencyKey: text("idempotency_key").notNull().unique(),
+    reviewStatus: text("review_status")
+      .$type<"new" | "reviewed" | "dismissed">()
+      .notNull()
+      .default("new"),
+    reviewedByUserId: uuid("reviewed_by_user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    reviewedAt: timestamp("reviewed_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index("public_brief_responses_review_idx").on(
+      table.reviewStatus,
+      table.createdAt,
+    ),
+    index("public_brief_responses_brief_idx").on(table.briefId),
+  ],
+);

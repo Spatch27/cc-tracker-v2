@@ -3,11 +3,18 @@ import Link from "next/link";
 import { redirect } from "next/navigation";
 import { ArrowLeft, ArrowRight } from "lucide-react";
 import { CcBrandHeader } from "@/components/preview/cc-brand-header";
+import { PreviewPublishControls } from "@/components/preview/preview-publish-controls";
+import { getDb, isDatabaseConfigured } from "@/db";
 import { getFounderAccessState } from "@/lib/auth";
 import {
   WARM_BRIEFS,
   type SendTimingTone,
 } from "@/lib/preview/warm-briefs";
+import {
+  getPublicSiteUrl,
+  listWarmBriefPublishStates,
+  type BriefPublishState,
+} from "@/lib/public-briefs";
 
 export const dynamic = "force-dynamic";
 
@@ -54,6 +61,19 @@ export default async function PreviewHubPage() {
 
   const viewerName =
     access.status === "authenticated" ? access.founder.name : null;
+
+  let publishStates: Record<string, BriefPublishState> = {};
+  let migrationsReady = false;
+  if (isDatabaseConfigured()) {
+    try {
+      publishStates = await listWarmBriefPublishStates(getDb());
+      migrationsReady = true;
+    } catch {
+      publishStates = {};
+      migrationsReady = false;
+    }
+  }
+  const publicSiteUrl = getPublicSiteUrl();
 
   return (
     <div className="min-h-screen w-full bg-[#e3dcdc] text-[#181716]">
@@ -166,7 +186,7 @@ export default async function PreviewHubPage() {
                     </p>
                   </div>
 
-                  <div className="border-t border-[#181716]/10 pt-4">
+                  <div className="space-y-3 border-t border-[#181716]/10 pt-4">
                     <Link
                       href={`/preview/${brief.slug}`}
                       className="group inline-flex items-center gap-2 rounded-[4px] border-2 border-[#181716] bg-[#e3dcdc] px-4 py-2 text-xs font-semibold text-[#181716] transition-colors hover:bg-white"
@@ -177,6 +197,13 @@ export default async function PreviewHubPage() {
                         aria-hidden="true"
                       />
                     </Link>
+
+                    <PreviewPublishControls
+                      previewSlug={brief.slug}
+                      initialState={publishStates[brief.slug] ?? null}
+                      publicSiteUrl={publicSiteUrl}
+                      migrationsReady={migrationsReady}
+                    />
                   </div>
                 </article>
               ))}

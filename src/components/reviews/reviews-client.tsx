@@ -1,5 +1,7 @@
 "use client";
 import { WeeklyReply } from "@/components/weekly/weekly-reply";
+import { BriefResponseItem } from "@/components/reviews/brief-response-item";
+import type { SerializedBriefResponse } from "@/lib/public-briefs";
 import type { WeeklyBriefingPayload } from "@/lib/weekly-briefing";
 import { meFirst, founderLabel, SyncDetails } from "@/components/founder-controls";
 
@@ -502,6 +504,7 @@ function getEntityLabelFallback(
 
 export function ReviewsClient({
   breakfastReplies,
+  briefResponses = [],
   initialProposals,
   initialContextById = {},
   initialLastReconcileRun,
@@ -513,6 +516,7 @@ export function ReviewsClient({
   folkConfigured,
 }: {
   breakfastReplies?: WeeklyBriefingPayload["breakfastReplies"] | null;
+  briefResponses?: SerializedBriefResponse[];
   initialProposals: SerializedProposal[];
   initialContextById?: Record<string, ProposalContext>;
   initialLastReconcileRun: SerializedSyncRun | null;
@@ -1488,6 +1492,34 @@ export function ReviewsClient({
           ))}
         </section>
       ) : null}
+
+      {(() => {
+        const newBriefResponses = briefResponses.filter(
+          (r) => r.reviewStatus === "new",
+        );
+        if (newBriefResponses.length === 0) return null;
+        return (
+          <section id="brief-responses" className="space-y-3">
+            <h2 className="font-semibold">
+              Brief responses to review · {newBriefResponses.length}
+            </h2>
+            <p className="text-sm text-muted">
+              Reactions, open answers, and messages sent from live prospect
+              briefs. Review each one before following up directly.
+            </p>
+            {newBriefResponses.map((item) => (
+              <BriefResponseItem
+                key={item.id}
+                item={item}
+                onUpdated={(message) => {
+                  setNotice(message);
+                  router.refresh();
+                }}
+              />
+            ))}
+          </section>
+        );
+      })()}
 
       <SyncDetails health={syncHealth} latest={lastRun}>
       <div

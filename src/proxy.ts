@@ -11,6 +11,7 @@ const isPublicRoute = createRouteMatcher([
   "/api/mcp(.*)",
   "/api/proposals(.*)",
   "/api/messages(.*)",
+  "/api/public-briefs(.*)",
   "/api/folk/reconcile",
   "/api/gold-lists/sync-folk",
   "/api/contacts/sync-folk",

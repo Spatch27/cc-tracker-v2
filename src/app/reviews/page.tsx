@@ -19,6 +19,10 @@ import {
   buildProposalContextMap,
   type ProposalContext,
 } from "@/lib/governance/review-context";
+import {
+  listBriefResponseQueue,
+  type SerializedBriefResponse,
+} from "@/lib/public-briefs";
 
 export const dynamic = "force-dynamic";
 
@@ -41,46 +45,55 @@ export default async function ReviewsPage({
   let syncHealth: SyncHealthSummary | null = null;
   let dbReady = false;
   let breakfastReplies: Awaited<ReturnType<typeof loadReplyQueue>> | null = null;
+  let briefResponses: SerializedBriefResponse[] = [];
 
   if (envStatus.databaseConfigured) {
     try {
       const db = getDb();
-      const [loadedFounders, activeRows, historyRows, reconcileRows, replies] =
-        await Promise.all([
-          ensureAllowlistedFounders(db),
-          db
-            .select()
-            .from(schema.changeProposals)
-            .where(
-              inArray(schema.changeProposals.status, [
-                "pending_review",
-                "conflict",
-                "approved",
-              ]),
-            )
-            .orderBy(desc(schema.changeProposals.createdAt)),
-          db
-            .select()
-            .from(schema.changeProposals)
-            .where(
-              inArray(schema.changeProposals.status, [
-                "applied",
-                "rejected",
-                "failed",
-              ]),
-            )
-            .orderBy(desc(schema.changeProposals.createdAt))
-            .limit(100),
-          db
-            .select()
-            .from(schema.syncRuns)
-            .where(and(eq(schema.syncRuns.source, "folk_reconcile")))
-            .orderBy(desc(schema.syncRuns.startedAt))
-            .limit(25),
-          loadReplyQueue(db).catch(() => null),
-        ]);
+      const [
+        loadedFounders,
+        activeRows,
+        historyRows,
+        reconcileRows,
+        replies,
+        loadedBriefResponses,
+      ] = await Promise.all([
+        ensureAllowlistedFounders(db),
+        db
+          .select()
+          .from(schema.changeProposals)
+          .where(
+            inArray(schema.changeProposals.status, [
+              "pending_review",
+              "conflict",
+              "approved",
+            ]),
+          )
+          .orderBy(desc(schema.changeProposals.createdAt)),
+        db
+          .select()
+          .from(schema.changeProposals)
+          .where(
+            inArray(schema.changeProposals.status, [
+              "applied",
+              "rejected",
+              "failed",
+            ]),
+          )
+          .orderBy(desc(schema.changeProposals.createdAt))
+          .limit(100),
+        db
+          .select()
+          .from(schema.syncRuns)
+          .where(and(eq(schema.syncRuns.source, "folk_reconcile")))
+          .orderBy(desc(schema.syncRuns.startedAt))
+          .limit(25),
+        loadReplyQueue(db).catch(() => null),
+        listBriefResponseQueue(db).catch(() => []),
+      ]);
       founders = loadedFounders;
       breakfastReplies = replies;
+      briefResponses = loadedBriefResponses;
       const proposalRows = [...activeRows, ...historyRows].sort(
         (a, b) => b.createdAt.getTime() - a.createdAt.getTime(),
       );
@@ -129,6 +142,7 @@ export default async function ReviewsPage({
     <AppShell activePath="/reviews" founder={founder}>
       <ReviewsClient
         breakfastReplies={breakfastReplies}
+        briefResponses={briefResponses}
         initialProposals={proposals}
         initialContextById={contextById}
         initialLastReconcileRun={lastReconcileRun}
