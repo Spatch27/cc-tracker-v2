@@ -9,7 +9,6 @@ import {
   ChevronUp,
   Moon,
   Send,
-  Sparkles,
   Sun,
 } from "lucide-react";
 
@@ -79,7 +78,7 @@ const CARD_REACTION_LABELS: Record<CardReaction, string> = {
 const INITIAL_MESSAGES: ChatMessage[] = [
   {
     role: "agent",
-    text: "Hi Lois — I’m a preview of Committed Citizens’ brief assistant. I only know the public notes above and how Tim and Ben work with marketing teams. To make any chat with Tim genuinely useful: how is your team currently set up across London and Bermuda, and what’s the biggest priority on your plate for 2027?",
+    text: "If you’d like to add a bit of context on how Brit’s team is set up, correct anything above, or ask how we work, just reply below. Anything you share goes straight to Tim.",
   },
 ];
 
@@ -171,7 +170,7 @@ export function BritPreviewClient({
   }
 
   function runDemoPrompt(
-    promptKey: "signoff" | "ai_priority" | "two_markets" | "breakfast",
+    promptKey: "signoff" | "ai_priority" | "how_we_work",
   ) {
     setAgentBreakfastOffer(false);
 
@@ -184,7 +183,7 @@ export function BritPreviewClient({
         },
         {
           role: "agent",
-          text: "Helpful correction — I’ve updated the notes above and flagged technical sign-offs as the focus. Where do drafts usually sit longest: with underwriters, compliance, or going back and forth with agencies?",
+          text: "Thanks — I’ve updated the notes above and noted technical sign-offs as the focus. Where do drafts usually sit longest: with underwriters, compliance, or agency handoffs?",
           updatedBadge: "Updated Card 1, Card 3 & focus",
         },
       ]);
@@ -222,33 +221,17 @@ export function BritPreviewClient({
       return;
     }
 
-    if (promptKey === "two_markets") {
-      setMessages((prev) => [
-        ...prev,
-        {
-          role: "user",
-          text: "How do other lean teams handle two markets moving at different speeds?",
-        },
-        {
-          role: "agent",
-          text: "Usually not by adding headcount or separate agencies — it’s getting team roles, briefing process, tech, and shared reporting aligned on one rhythm so work isn’t duplicated. How are London and Bermuda sharing briefs and reporting today?",
-        },
-      ]);
-      return;
-    }
-
     setMessages((prev) => [
       ...prev,
       {
         role: "user",
-        text: "Tell me about the London CMO Breakfasts.",
+        text: "How do you usually work with a team like ours?",
       },
       {
         role: "agent",
-        text: "They’re small, off-the-record tables of around 12–14 senior marketing leaders comparing notes on things like this — no pitches, no slides. The next London table is planned for Q1 2027. Would you like me to note your interest below?",
+        text: "We don’t take over the marketing — we support the team doing the work across team, process, tech, and data. For example, in a regulated home security business we worked with before starting Committed Citizens, fixing the sign-off process cut campaign turnaround from three weeks to six days. Happy to share more context on whatever feels most relevant to Brit.",
       },
     ]);
-    setAgentBreakfastOffer(true);
   }
 
   function handleChatSubmit(e: FormEvent<HTMLFormElement>) {
@@ -642,67 +625,27 @@ export function BritPreviewClient({
           </div>
         </section>
 
-        {/* 3. Interactive Brief Assistant (Setup & Priorities) */}
+        {/* 3. Add context, set us straight, or ask a question */}
         <section
           aria-labelledby="agent-heading"
           className={`space-y-5 border-t pt-10 ${dividerClass}`}
         >
           <div className="max-w-2xl space-y-1.5">
-            <p
-              className={`inline-flex items-center gap-1.5 text-xs uppercase tracking-wider ${mutedClass}`}
-            >
-              <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-              Interactive Preview · Ask or Share Context
+            <p className={`text-xs uppercase tracking-wider ${mutedClass}`}>
+              Add context · Set us straight · Ask a question
             </p>
             <h2 id="agent-heading" className="text-xl font-semibold">
-              Tell us how you’re set up — or ask a question
+              Set us straight — or ask us anything
             </h2>
-            <p className={`text-xs leading-relaxed sm:text-sm ${mutedClass}`}>
-              Grounded only in this public note and how Committed Citizens works
-              — no pricing quotes, no internal data. It asks a few questions
-              about your setup and priorities so any conversation with Tim
-              starts in the right place.
+            <p className={`text-sm leading-relaxed ${mutedClass}`}>
+              Share how your team is actually set up, tell us where we’ve got
+              the wrong end of the stick, or ask how we work with other teams.
             </p>
           </div>
 
           <div className={`space-y-4 rounded-xl border p-5 sm:p-6 ${cardClass}`}>
-            {/* Quick setup & priority prompts */}
-            <div className="space-y-2">
-              <p className={`text-xs ${mutedClass}`}>Try a reply or question:</p>
-              <div className="flex flex-wrap gap-2">
-                <button
-                  type="button"
-                  onClick={() => runDemoPrompt("signoff")}
-                  className={`cursor-pointer rounded-lg border px-3 py-1.5 text-left text-xs font-medium transition-colors ${subtleCardClass} hover:opacity-85`}
-                >
-                  “We already have a Brit Re lead — sign-off speed is the real headache.”
-                </button>
-                <button
-                  type="button"
-                  onClick={() => runDemoPrompt("ai_priority")}
-                  className={`cursor-pointer rounded-lg border px-3 py-1.5 text-left text-xs font-medium transition-colors ${subtleCardClass} hover:opacity-85`}
-                >
-                  “Our main 2027 priority is making AI useful without adding noise.”
-                </button>
-                <button
-                  type="button"
-                  onClick={() => runDemoPrompt("two_markets")}
-                  className={`cursor-pointer rounded-lg border px-3 py-1.5 text-left text-xs font-medium transition-colors ${subtleCardClass} hover:opacity-85`}
-                >
-                  “How do other lean teams handle two markets moving at different speeds?”
-                </button>
-                <button
-                  type="button"
-                  onClick={() => runDemoPrompt("breakfast")}
-                  className={`cursor-pointer rounded-lg border px-3 py-1.5 text-left text-xs font-medium transition-colors ${subtleCardClass} hover:opacity-85`}
-                >
-                  “Tell me about the London CMO Breakfasts.”
-                </button>
-              </div>
-            </div>
-
             {/* Conversation log */}
-            <div className="space-y-3 pt-1">
+            <div className="space-y-3">
               {messages.map((m, i) => (
                 <div
                   key={i}
@@ -712,10 +655,8 @@ export function BritPreviewClient({
                       : `max-w-[92%] ${cardClass}`
                   }`}
                 >
-                  <p
-                    className={`mb-1 text-xs font-medium ${mutedClass}`}
-                  >
-                    {m.role === "user" ? "You" : "Committed Citizens agent"}
+                  <p className={`mb-1 text-xs font-medium ${mutedClass}`}>
+                    {m.role === "user" ? "You" : "Committed Citizens"}
                   </p>
                   <p>{m.text}</p>
                   {m.updatedBadge && (
@@ -742,7 +683,7 @@ export function BritPreviewClient({
               </div>
             )}
 
-            {/* Working text chat input */}
+            {/* Text input */}
             <form
               onSubmit={handleChatSubmit}
               className={`flex items-center gap-2 border-t pt-4 ${softDividerClass}`}
@@ -751,7 +692,7 @@ export function BritPreviewClient({
                 type="text"
                 value={chatInput}
                 onChange={(e) => setChatInput(e.target.value)}
-                placeholder="Ask a question or test a guardrail (e.g. “What do you charge?”)…"
+                placeholder="Add context, set us straight, or ask a question…"
                 className={`min-w-0 flex-1 rounded-lg border px-3 py-2 text-sm outline-none transition-colors ${inputClass}`}
               />
               <button
@@ -762,7 +703,40 @@ export function BritPreviewClient({
                 Send
               </button>
             </form>
+
+            {/* Three tagged starter chips */}
+            <div className="flex flex-wrap gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => runDemoPrompt("signoff")}
+                className={`cursor-pointer rounded-lg border px-3 py-2 text-left text-xs transition-colors ${subtleCardClass} hover:opacity-85`}
+              >
+                <span className="mr-1.5 font-semibold">Set us straight:</span>
+                “We already have a Brit Re lead — sign-off speed is the real headache.”
+              </button>
+              <button
+                type="button"
+                onClick={() => runDemoPrompt("ai_priority")}
+                className={`cursor-pointer rounded-lg border px-3 py-2 text-left text-xs transition-colors ${subtleCardClass} hover:opacity-85`}
+              >
+                <span className="mr-1.5 font-semibold">Add context:</span>
+                “Our main 2027 priority is making AI useful without adding noise.”
+              </button>
+              <button
+                type="button"
+                onClick={() => runDemoPrompt("how_we_work")}
+                className={`cursor-pointer rounded-lg border px-3 py-2 text-left text-xs transition-colors ${subtleCardClass} hover:opacity-85`}
+              >
+                <span className="mr-1.5 font-semibold">Ask a question:</span>
+                “How do you usually work with a team like ours?”
+              </button>
+            </div>
           </div>
+
+          <p className={`text-xs ${mutedClass}`}>
+            Founder preview — responses are simulated here; live version routes
+            to <code>/reviews</code>.
+          </p>
         </section>
 
         {/* 4. Why We Think We Could Help (Real Proof + Collapsible 6-Week Peek) */}
